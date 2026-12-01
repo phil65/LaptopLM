@@ -79,6 +79,9 @@ export type IngestDeps = {
 
 const { source, chunk: chunkTable, job } = schema;
 
+// The one extraction whose Markdown carries page-break markers (./pages.ts).
+const PAGED_EXTRACTION = "docler:docling";
+
 // A source a job still has to settle.
 const PENDING: schema.Source["status"][] = ["queued", "processing"];
 type Source = schema.Source;
@@ -242,7 +245,13 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const startedAt = new Date();
       const extraction = await extract(await inputOf(row, storage), { signal });
       // Postgres refuses NUL in text; a document or page can hold one.
-      const { text, pages } = pageMap(extraction.markdown.replaceAll("\0", ""));
+      const markdown = extraction.markdown.replaceAll("\0", "");
+      // Page markers are docling's (PDFs). Anywhere else (a page, a note, pasted text, a
+      // DOCX) the same text is the source's own: kept, and no page numbers made of it.
+      const { text, pages } =
+        extraction.meta.extraction === PAGED_EXTRACTION
+          ? pageMap(markdown)
+          : { text: markdown, pages: [] };
       const hash = contentHash(text);
       // Early, so a duplicate isn't embedded first; the check that counts is the one in
       // the transaction below.

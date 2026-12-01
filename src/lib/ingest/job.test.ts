@@ -285,6 +285,22 @@ describe("the ready path", () => {
     expect(chunks.at(-1)).toMatchObject({ page: 2, pageLabel: "ii" });
   });
 
+  test("page markers mean something only in docling's output (M1 review)", async () => {
+    const { user, notebook } = await setup();
+    const marker = '<!-- docler:page_break {"next_page":42} -->';
+    const text = `${article(300)}\n\n${marker}\n\n${article(300)}`;
+    const pasted = await addTextSource(user.id, notebook.id, { text });
+    expect(await ingest(pasted.id)).toBe("done");
+    expect((await sourceRow(pasted.id))!.markdown).toContain(marker);
+    expect((await chunksOf(pasted.id)).every((row) => row.page === null)).toBe(true);
+
+    const page = await fileSource(notebook.id, "Slides.pptx");
+    await ingest(page.id, {
+      extract: extracted(text, { extraction: "docler:markitdown" }),
+    });
+    expect((await chunksOf(page.id)).every((row) => row.page === null)).toBe(true);
+  });
+
   test("a generic file name gives way to the document's title", async () => {
     const { notebook } = await setup();
     const source = await fileSource(notebook.id, "scan0001.pdf");
