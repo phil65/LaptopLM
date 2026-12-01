@@ -10,6 +10,16 @@ const PUBLIC_PATH =
   /^\/(?:(?:sign-in|api\/auth|api\/health)(?:\/|$)|_next\/|favicon\.ico$)/;
 const STATIC_FILE =
   /^\/(?!(?:api|notebooks)(?:\/|$)).*\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$/;
+// Routes that stream a large request body, kept away from the proxy: for a request the
+// proxy runs on, Next buffers the body (to let both read it) and cuts it at
+// `proxyClientMaxBodySize` (10 MB), so the route would see a truncated upload. Raising
+// that limit would buffer every upload in memory instead. Each of these checks the
+// session itself (requireApiUser, requireSameOrigin). A new one (a streamed import, say)
+// goes here and into the matcher.
+const STREAMED_BODY = [
+  // POST /api/notebooks/[id]/sources/upload
+  /^\/api\/notebooks\/[^/]+\/sources\/upload$/,
+];
 
 export type SignedOutAction = "pass" | "redirect" | "unauthorized";
 
@@ -18,7 +28,12 @@ export function signedOutAction(
   pathname: string,
   hasCookie: boolean,
 ): SignedOutAction {
-  if (hasCookie || PUBLIC_PATH.test(pathname) || STATIC_FILE.test(pathname))
+  if (
+    hasCookie ||
+    PUBLIC_PATH.test(pathname) ||
+    STATIC_FILE.test(pathname) ||
+    STREAMED_BODY.some((route) => route.test(pathname))
+  )
     return "pass";
   if (pathname === "/api" || pathname.startsWith("/api/")) return "unauthorized";
   // Server Action POSTs (and any other non-GET): requireUser() there answers with a
@@ -50,9 +65,9 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // The same paths as PUBLIC_PATH and STATIC_FILE (Next needs a literal); proxy.test.ts
-  // checks both against one table.
+  // The same paths as PUBLIC_PATH, STATIC_FILE and STREAMED_BODY (Next needs a literal);
+  // proxy.test.ts checks both against one table.
   matcher: [
-    "/((?!(?:sign-in|api/auth|api/health)(?:/|$)|_next/|favicon\\.ico$|(?!(?:api|notebooks)(?:/|$)).*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
+    "/((?!(?:sign-in|api/auth|api/health)(?:/|$)|_next/|favicon\\.ico$|api/notebooks/[^/]+/sources/upload$|(?!(?:api|notebooks)(?:/|$)).*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
   ],
 };

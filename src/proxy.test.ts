@@ -36,7 +36,16 @@ const APIS = [
   "/api/files/a.png",
   "/api/notebooks/abc/sources/notes.txt",
   "/api/x.js",
+  // Near the upload route, not it: still behind the proxy.
+  "/api/notebooks/sources/upload",
+  "/api/notebooks/a/b/sources/upload",
+  "/api/notebooks/abc/sources/upload/x",
+  "/api/notebooks/abc/sources/uploads",
+  "/api/notebooks/abc/sources/upload.txt",
 ];
+// Never reach the proxy, so Next doesn't buffer (and cut) their bodies; the route checks
+// the session itself and answers 401.
+const STREAMED = ["/api/notebooks/abc/sources/upload"];
 
 describe("signedOutAction", () => {
   test.each(PAGES)("GET %s goes to /sign-in", (path) => {
@@ -59,10 +68,18 @@ describe("signedOutAction", () => {
     expect(signedOutAction("GET", path, false)).toBe("pass");
   });
 
-  test.each([...PAGES, ...APIS, ...PUBLIC])("%s passes with a cookie", (path) => {
-    expect(signedOutAction("GET", path, true)).toBe("pass");
-    expect(signedOutAction("POST", path, true)).toBe("pass");
+  test.each(STREAMED)("%s passes, for the route to answer", (path) => {
+    expect(signedOutAction("GET", path, false)).toBe("pass");
+    expect(signedOutAction("POST", path, false)).toBe("pass");
   });
+
+  test.each([...PAGES, ...APIS, ...PUBLIC, ...STREAMED])(
+    "%s passes with a cookie",
+    (path) => {
+      expect(signedOutAction("GET", path, true)).toBe("pass");
+      expect(signedOutAction("POST", path, true)).toBe("pass");
+    },
+  );
 });
 
 // The matcher is a literal Next reads at build time, so it can't reuse signedOutAction's
@@ -72,7 +89,7 @@ describe("config.matcher", () => {
     expect(unstable_doesMiddlewareMatch({ config, url })).toBe(true);
   });
 
-  test.each(PUBLIC)("skips %s", (url) => {
+  test.each([...PUBLIC, ...STREAMED])("skips %s", (url) => {
     expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
   });
 });
