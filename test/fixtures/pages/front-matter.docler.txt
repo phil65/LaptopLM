@@ -1,0 +1,44 @@
+<!-- docler:page_break {"next_page":1} -->
+## Cover
+
+## A Small Book. Cover page without a number.
+
+
+<!-- docler:page_break {"next_page":2} -->
+
+
+## Contents
+
+Contents. Chapter One starts on page 1. Front matter page ii.
+
+
+<!-- docler:page_break {"next_page":3} -->
+
+
+## Preface
+
+Preface. This preface is on the page printed as iii.
+
+
+<!-- docler:page_break {"next_page":4} -->
+
+
+## Chapter One
+
+## Chapter One. The first page of the main text, printed as 1.
+
+
+<!-- docler:page_break {"next_page":5} -->
+
+
+## Chapter One, continued
+
+## The second page of the main text, printed as 2.
+
+
+<!-- docler:page_break {"next_page":6} -->
+
+
+## Chapter Two
+
+## Chapter Two. The third page of the main text, printed as 3.
