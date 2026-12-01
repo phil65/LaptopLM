@@ -1,0 +1,60 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// Resolves once the next Server Action call has answered: the title saves in the
+// background, without anything on the page that says when it's done.
+function nextActionResponse(page: Page) {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.request().headers()["next-action"] !== undefined,
+  );
+}
+
+test("a guest creates, renames and deletes a notebook", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveURL("/sign-in");
+  await page.getByRole("button", { name: "Try as guest" }).click();
+
+  await expect(page).toHaveURL("/");
+  await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();
+
+  // The header's button; the empty state has one too.
+  await page.getByRole("button", { name: "New notebook" }).first().click();
+  await expect(page).toHaveURL(/\/notebooks\/[0-9a-f-]{36}$/);
+  for (const column of ["Sources", "Chat", "Studio"]) {
+    await expect(page.getByRole("region", { name: column })).toBeVisible();
+  }
+
+  const title = page.getByRole("textbox", { name: "Notebook title" });
+  await expect(title).toHaveValue("Untitled notebook");
+  await title.fill("Plate tectonics");
+  const saved = nextActionResponse(page);
+  await title.press("Enter");
+  expect((await saved).ok()).toBe(true);
+  await expect(title).toHaveValue("Plate tectonics");
+
+  await page.getByRole("link", { name: "Back to notebooks" }).click();
+  await expect(page).toHaveURL("/");
+  const card = page.getByRole("link", { name: /Plate tectonics/ });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("0 sources");
+
+  // Rename through the card's menu.
+  await page.getByRole("button", { name: "Actions for Plate tectonics" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  const renameDialog = page.getByRole("dialog", { name: "Rename notebook" });
+  await renameDialog.getByRole("textbox", { name: "Title" }).fill("Volcanoes");
+  await renameDialog.getByRole("button", { name: "Save" }).click();
+  await expect(renameDialog).toBeHidden();
+  await expect(page.getByRole("link", { name: /Volcanoes/ })).toBeVisible();
+  await expect(card).toBeHidden();
+
+  // Delete through the card's menu, confirmed in the dialog.
+  await page.getByRole("button", { name: "Actions for Volcanoes" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const deleteDialog = page.getByRole("dialog", { name: "Delete notebook?" });
+  await deleteDialog.getByRole("button", { name: "Delete" }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Volcanoes/ })).toBeHidden();
+});

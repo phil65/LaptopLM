@@ -72,3 +72,51 @@ jobs:
       - run: bun install --frozen-lockfile
       # No environment at all: the build must not need secrets (AGENTS.md).
       - run: bun run build
+
+  e2e:
+    name: E2E
+    runs-on: [self-hosted, laptoplm]
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: laptoplm
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - id: playwright
+        run: echo "version=$(bunx playwright --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      # The browser only: root installed Chromium's system packages once (install-deps).
+      - run: bunx playwright install --only-shell chromium
+      # A step of its own, without any environment, as in the build job.
+      - run: bun run build
+      - run: bun e2e
+        env:
+          E2E_PREBUILT: "1"
+          # Step level, as in the test job. scripts/e2e.ts creates and drops the run's own
+          # database on this server and starts the app on a free port.
+          DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14

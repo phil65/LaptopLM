@@ -7,11 +7,11 @@
     "build": "bun --bun next build",
     "start": "bun --bun next start",
     "worker": "bun src/worker/index.ts",
-    "e2e": "bunx playwright test",
+    "e2e": "bun --no-env-file scripts/e2e.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/lib/db/migrate.ts",
     "prepare": "sh scripts/install-hooks.sh",
-    "lint": "oxlint --deny-warnings src test drizzle.config.ts next.config.ts"
+    "lint": "oxlint --deny-warnings src test e2e scripts drizzle.config.ts next.config.ts playwright.config.ts"
   },
   "dependencies": {
     "@sentry/bun": "11.21.0",
@@ -31,6 +31,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@tailwindcss/turbopack": "4.3.5",
     "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
