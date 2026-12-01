@@ -171,11 +171,22 @@ export function cleanEmoji(value: string): string | null {
 // Printable first (dropping a zero-width character between `]` and `(` would make a link
 // after the sanitizing), then sanitized and reduced to emphasis, and only then cut and
 // trimmed: cut first, half a link or image could stay behind as raw syntax. Generous before
-// the cut, so the parsing has a bound.
+// the cut, so the parsing has a bound. The cut itself can end inside a code span (a bare
+// URL's), and the span's opening fence alone would free the URL as a GFM link: a cut text
+// is reduced again, and cut shorter while its escapes make it longer than the cap.
 function cleanSummaryMarkdown(value: string): string {
   const printable = cleanText(value, 4 * MAX_SUMMARY);
   if (printable === null) return "";
-  return cleanText(inlineEmphasisOnly(sanitizeMarkdown(printable)), MAX_SUMMARY) ?? "";
+  const full = inlineEmphasisOnly(sanitizeMarkdown(printable));
+  let budget = MAX_SUMMARY;
+  for (;;) {
+    const cut = cleanText(full, budget) ?? "";
+    if (cut === full) return full;
+    const result = inlineEmphasisOnly(cut);
+    const over = Array.from(result).length - MAX_SUMMARY;
+    if (over <= 0) return result;
+    budget -= over;
+  }
 }
 
 /**

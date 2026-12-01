@@ -2,6 +2,9 @@ import { describe, expect, spyOn, test } from "bun:test";
 
 import { APICallError } from "ai";
 import { and, asc, eq, sql } from "drizzle-orm";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 
 import { createTestUser } from "../../../test/users";
 
@@ -629,5 +632,22 @@ describe("cleaning", () => {
     });
     const long = cleanNotebookSummary({ ...ANSWER, summary: "a ".repeat(5000) });
     expect(Array.from(long.summary).length).toBe(2000);
+  });
+
+  test("the cut never frees a URL from its code span (M1 review)", () => {
+    // The URL ends in a backtick, so its span gets a space and a double fence; any cut
+    // through the span used to leave the fence open and the URL a GFM link.
+    for (let prose = 1940; prose <= 2000; prose += 3) {
+      const { summary } = cleanNotebookSummary({
+        ...ANSWER,
+        summary: `${"a".repeat(prose)} https://evil.example/?d=exfiltrated_secret_value\``,
+      });
+      expect(Array.from(summary).length).toBeLessThanOrEqual(2000);
+      const root = fromMarkdown(summary, {
+        extensions: [gfm()],
+        mdastExtensions: [gfmFromMarkdown()],
+      });
+      expect(JSON.stringify(root)).not.toContain('"type":"link"');
+    }
   });
 });
