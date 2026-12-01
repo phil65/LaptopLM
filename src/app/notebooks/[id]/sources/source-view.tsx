@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   NotebookPen,
   Pencil,
+  Quote,
   RotateCw,
   Sparkles,
   Trash2,
@@ -41,15 +42,26 @@ import {
   TYPE_LABELS,
   type SourceDetail,
 } from "./data";
+import type { PassageTarget } from "./open-source";
+import { clearPassageHighlight, highlightPassage, pageDisplay } from "./passage";
 import { SourceDialogs, type SourceDialog } from "./source-dialogs";
 import { SourceIcon } from "./source-icon";
 import { useWorkspace } from "./workspace";
 
 // A source inside the panel, in place of the list (NotebookLM's source reader): what it
 // is, its guide (summary and topics) and its full text. Everything shown comes from the
-// source or a model: text only, Markdown through <Markdown>.
+// source or a model: text only, Markdown through <Markdown>. Opened at a cited passage
+// (`target`), it scrolls to the passage in the full text and highlights it.
 
-export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
+export function SourceView({
+  id,
+  target = null,
+  onBack,
+}: {
+  id: string;
+  target?: PassageTarget | null;
+  onBack: () => void;
+}) {
   const { notebookId, data: panel, mutate: refreshList } = useWorkspace();
   // The list polls while anything is pending; the view reloads when the list's copy of
   // its source changes (ready, failed, renamed), so it needn't poll itself. One key, not
@@ -101,6 +113,24 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
 
   const gone = error instanceof FetchError && error.status === 404;
 
+  // The passage in the full text: found (highlighted, scrolled to) or not, per target.
+  const scroller = useRef<HTMLDivElement>(null);
+  const fullText = useRef<HTMLDivElement>(null);
+  const [located, setLocated] = useState<{ target: PassageTarget; found: boolean }>();
+  const markdown = data?.status === "ready" ? data.markdown : null;
+  const settled = data !== undefined || gone;
+  useEffect(() => {
+    if (!target || !settled) return;
+    // Rendered in this commit: the full text's text nodes are there.
+    const root = markdown ? fullText.current : null;
+    const match = root ? highlightPassage(root, target.passage) : null;
+    setLocated({ target, found: match !== null });
+    if (scroller.current) scrollToPassage(scroller.current, match?.range ?? null);
+    return clearPassageHighlight;
+  }, [target, settled, markdown]);
+  const missing = target !== null && located?.target === target && !located.found;
+  const page = target ? pageDisplay(target.page, target.pageLabel) : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1 border-b px-2 py-1.5">
@@ -114,6 +144,13 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
           <ArrowLeft />
           Sources
         </Button>
+        {page && (
+          <p className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
+            <Quote className="size-3.5 shrink-0" aria-hidden />
+            <span className="sr-only">Cited passage, </span>
+            <span className="truncate">{page}</span>
+          </p>
+        )}
         {data && !gone && (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -151,7 +188,18 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {missing && (
+          <section
+            aria-label="Cited passage"
+            className="mb-5 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-2xl border border-dashed p-4"
+          >
+            <p className="text-xs text-muted-foreground">
+              The passage isn't in the current text.
+            </p>
+            <Markdown>{target.passage}</Markdown>
+          </section>
+        )}
         {gone ? (
           <p className="text-sm text-muted-foreground">This source no longer exists.</p>
         ) : error && !data ? (
@@ -243,7 +291,9 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
                 <h4 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
                   Full text
                 </h4>
-                <Markdown>{data.markdown}</Markdown>
+                <div ref={fullText}>
+                  <Markdown>{data.markdown}</Markdown>
+                </div>
               </section>
             )}
           </article>
@@ -260,6 +310,26 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
       )}
     </div>
   );
+}
+
+// The passage's first line about a quarter down the view (scrolling the page to the panel
+// first where the columns are stacked); to the top, where the note says it's missing.
+function scrollToPassage(scroller: HTMLElement, range: Range | null) {
+  const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)")
+    .matches
+    ? "instant"
+    : "smooth";
+  scroller.scrollIntoView({ block: "nearest", behavior });
+  if (!range) {
+    scroller.scrollTo({ top: 0, behavior });
+    return;
+  }
+  const box = scroller.getBoundingClientRect();
+  const top = range.getBoundingClientRect().top;
+  scroller.scrollTo({
+    top: scroller.scrollTop + top - box.top - box.height / 4,
+    behavior,
+  });
 }
 
 // A published date is a day without a time zone: that day wherever the reader is.

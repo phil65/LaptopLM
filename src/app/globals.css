@@ -128,3 +128,14 @@
     @apply font-sans;
   }
 }
+
+/* A cited passage in a source's full text (source-view.tsx): the CSS Custom Highlight
+   API, so React's DOM stays as it is. Only colours apply to a highlight. */
+::highlight(laptoplm-passage) {
+  background-color: oklch(0.91 0.12 95);
+  color: oklch(0.145 0 0);
+}
+.dark ::highlight(laptoplm-passage) {
+  background-color: oklch(0.48 0.1 85);
+  color: oklch(0.985 0 0);
+}

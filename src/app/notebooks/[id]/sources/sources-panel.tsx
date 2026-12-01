@@ -2,13 +2,14 @@
 
 import { CircleAlert, FileUp, Plus } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState, type DragEvent } from "react";
+import { useCallback, useRef, useState, type DragEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { FetchError } from "./data";
 import { AddSourcesDialog } from "./add-sources-dialog";
+import { useOpenSource, type PassageTarget } from "./open-source";
 import { SourceList } from "./source-list";
 import { SourceView } from "./source-view";
 import { useWorkspace } from "./workspace";
@@ -28,6 +29,18 @@ function filesOverPanel(event: DragEvent): boolean {
 export function SourcesPanel() {
   const { data, loadError, mutate, openAdd, upload } = useWorkspace();
   const [openId, setOpenId] = useState<string | null>(null);
+  // A cited passage to show in the open source (a chip in the chat: open-source.ts).
+  const [target, setTarget] = useState<PassageTarget | null>(null);
+  useOpenSource(
+    useCallback((next: PassageTarget) => {
+      setOpenId(next.sourceId);
+      setTarget(next);
+    }, []),
+  );
+  const openSource = (id: string | null) => {
+    setOpenId(id);
+    setTarget(null);
+  };
   const [dragging, setDragging] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses: counted, the zone
   // shows until the pointer has left the panel itself.
@@ -108,7 +121,12 @@ export function SourcesPanel() {
           </Button>
         </div>
       ) : openId !== null ? (
-        <SourceView key={openId} id={openId} onBack={() => setOpenId(null)} />
+        <SourceView
+          key={openId}
+          id={openId}
+          target={target?.sourceId === openId ? target : null}
+          onBack={() => openSource(null)}
+        />
       ) : (
         <>
           <div className="px-4 pt-3 pb-1">
@@ -121,7 +139,7 @@ export function SourcesPanel() {
               Add sources
             </Button>
           </div>
-          <SourceList onOpen={setOpenId} />
+          <SourceList onOpen={openSource} />
         </>
       )}
       <AddSourcesDialog />
