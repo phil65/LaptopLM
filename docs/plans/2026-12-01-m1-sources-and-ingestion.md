@@ -161,6 +161,13 @@ and the milestone at the end.
       says why that's enough here).
 - [ ] Tests: page numbers across breaks, overlap, a huge paragraph, empty
       input, offsets that slice back to the chunk text exactly.
+- [ ] Printed page labels: docling (and so docler's page-break markers)
+      counts physical PDF pages, not the numbers printed on them (front
+      matter, Roman numerals, extracts). First verify what docler delivers
+      with a PDF that has front matter. Then read the PDF's `/PageLabels`
+      (pdf.js via `unpdf`, `getPageLabels()`) and store a label per page in
+      the page map; chunks keep the physical page and get the label.
+      Display: "p. 17 (PDF p. 23)" with a label, else "PDF p. 23".
 
 ### Task 1.5: Extraction (R)
 

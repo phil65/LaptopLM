@@ -146,7 +146,10 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   them as frontmatter.
 - `chunk`: source, notebook (denormalized, for filtering), position, text,
   `embedding vector(768)`, `tsvector` (config `simple`: sources can be
-  English or German), start and end character offsets, page number.
+  English or German), start and end character offsets, page number (the
+  physical PDF page, which is what docling counts) and the printed page
+  label where the PDF has one (`/PageLabels`): citations say "p. 17 (PDF
+  p. 23)", or "PDF p. 23" without a label.
 - `note`: notebook, `kind` (manual, saved_answer, studio), studio type,
   title, Markdown, citations (JSONB). Each note has a `source` row of kind
   `note`, so a ticked note is searched like any source. Saving a note
