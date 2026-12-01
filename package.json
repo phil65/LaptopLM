@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@ai-sdk/google": "4.0.129",
+    "@fastify/busboy": "3.2.6",
     "@sentry/bun": "11.21.0",
     "@sentry/nextjs": "11.21.0",
     "ai": "7.0.187",
