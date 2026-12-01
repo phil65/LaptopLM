@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # Pull requests from branches of this repository. Fork pull requests don't run on a
+  # private repository by default, and must not: the runner is the owner's server.
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Self-hosted runner on phil65.cloud (docs/specs: Decisions, CI): no Actions minutes.
+# Contexter's runner sits on the same machine, so nothing here binds a fixed host port.
+jobs:
+  checks:
+    name: Types, lint, format
+    runs-on: [self-hosted, laptoplm]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun check
+      - run: bun lint
+      - run: bun fmt --check
+
+  test:
+    name: Unit and integration tests
+    runs-on: [self-hosted, laptoplm]
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: laptoplm
+        # A random host port: another job (or Contexter's CI) may hold 5432.
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The preload creates and drops its own database on this server.
+      DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun test
+
+  build:
+    name: Build
+    runs-on: [self-hosted, laptoplm]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      # No environment at all: the build must not need secrets (AGENTS.md).
+      - run: bun run build

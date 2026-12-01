@@ -1,0 +1,13 @@
+.git
+.githooks
+**/node_modules
+**/.next
+**/.env*
+**/.data
+docs
+test-results
+playwright-report
+**/*.log
+Dockerfile
+.dockerignore
+compose*.yml

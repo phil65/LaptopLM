@@ -1,0 +1,103 @@
+# Production on phil65.cloud (compose project `laptoplm`, /opt/laptoplm). Needs a `.env`
+# next to it: its POSTGRES_* feed the `${…}` below, and `env_file` hands the whole file to
+# app, worker and migrate (see .env.example; DATABASE_URL's host is `laptoplm-postgres`).
+# Local development uses compose.dev.yml instead.
+#
+# Service names become DNS aliases on every network a service joins, and app and worker
+# also join shared networks (rustrak_default, docler_default), so every name carries the
+# project's prefix: a plain `app` or `worker` would be registered there, and a plain
+# `postgres` (on this project's network only) could still resolve, from app or worker, to
+# another project's `postgres` on a shared network.
+
+# app, worker and migrate run one image. Each of them names the build, so
+# `up --build <any of them>` rebuilds it, and none tries to pull `laptoplm:local`.
+x-image: &image
+  image: laptoplm:local
+  build: .
+
+x-laptoplm: &laptoplm
+  <<: *image
+  env_file: .env
+  environment:
+    STORAGE_DIR: /data/files
+  volumes:
+    - files:/data/files
+  depends_on:
+    laptoplm-migrate:
+      condition: service_completed_successfully
+  # tini as PID 1: forwards signals and reaps child processes (ffmpeg, later Chromium).
+  init: true
+  restart: unless-stopped
+
+services:
+  laptoplm-postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-laptoplm}
+    volumes:
+      # pg18 images keep their data in a versioned folder below /var/lib/postgresql.
+      - postgres:/var/lib/postgresql
+    # No published port: only the services on this project's network reach it.
+    healthcheck:
+      # Over TCP: during initdb the entrypoint runs a temporary server on the Unix socket
+      # only, which must not count as ready.
+      test:
+        ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ${POSTGRES_DB:-laptoplm}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 1g
+    restart: unless-stopped
+
+  # One-shot: applies the migrations, then exits; app and worker wait for its success.
+  laptoplm-migrate:
+    <<: *image
+    command: ["bun", "src/lib/db/migrate.ts"]
+    env_file: .env
+    depends_on:
+      laptoplm-postgres:
+        condition: service_healthy
+    restart: "no"
+
+  laptoplm-app:
+    <<: *laptoplm
+    ports:
+      # Caddy on the host proxies to it; nothing else may reach it.
+      - "127.0.0.1:3100:3000"
+    healthcheck:
+      # The image has no curl.
+      test:
+        - CMD
+        - bun
+        - -e
+        - "const r = await fetch('http://127.0.0.1:3000/api/health'); process.exit(r.ok ? 0 : 1)"
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - default
+      - rustrak_default
+    mem_limit: 1g
+
+  laptoplm-worker:
+    <<: *laptoplm
+    command: ["bun", "src/worker/index.ts"]
+    stop_grace_period: 10s
+    networks:
+      - default
+      - docler_default
+      - rustrak_default
+    # Room for Chromium (Marp) and ffmpeg later.
+    mem_limit: 2g
+
+volumes:
+  postgres:
+  files:
+
+networks:
+  docler_default:
+    external: true
+  rustrak_default:
+    external: true

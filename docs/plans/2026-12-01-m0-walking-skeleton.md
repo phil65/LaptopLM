@@ -309,13 +309,14 @@ tests next to the lib files.
 ### Task 0.9: Server setup and first deploy (coordinator, with the owner's OK)
 
 - [ ] `/opt/laptoplm`: a clone (read-only deploy key) and `.env` (mode 600):
-      `POSTGRES_PASSWORD`, `DATABASE_URL` (`postgres://…@postgres:5432/laptoplm`),
+      `POSTGRES_PASSWORD`, `DATABASE_URL` (`postgres://…@laptoplm-postgres:5432/laptoplm`; the compose service names carry the prefix, see task 0.6's review),
       `BETTER_AUTH_SECRET` (`openssl rand -hex 32`), `BETTER_AUTH_URL`, the
       GitHub OAuth pair and `GEMINI_API_KEY` (the owner fills them in),
       `DOCLER_URL=http://docler:9090` and `DOCLER_API_TOKEN` (from docler's
       environment on the server), `SENTRY_DSN`.
-- [ ] Rustrak: project `laptoplm` (rustrak MCP); its DSN with host
-      `rustrak:8080`.
+- [ ] Rustrak: project `laptoplm` on phil65.cloud's own instance (the rustrak
+      MCP talks to Contexter's, a different server; the owner creates it in the
+      dashboard, tailnet `srv2203323…:8443`); its DSN with host `rustrak:8080`.
 - [ ] Caddy: `Caddyfile.laptoplm` to
       `/etc/caddy/sites/laptoplm.phil65.cloud.caddy`, `caddy validate`,
       `systemctl reload caddy`.
