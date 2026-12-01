@@ -388,7 +388,7 @@ The process is part of the deliverable:
 - Reviews across model families: Gemini reviews this spec, each milestone's
   range of commits, and, before going live, the whole code with a security
   focus. The final security review runs several reviewers in parallel:
-  four Claude Opus subagents (effort max), one area each (auth, account
+  four Claude Opus subagents (effort xhigh), one area each (auth, account
   linking and ownership; input: URL fetching, uploads, files; the LLM side:
   prompt injection, rendering, CSP, exfiltration; limits, budget, denial of
   service), Gemini Neon over the whole code, then Claude's `/security-review`.
@@ -407,4 +407,3 @@ The process is part of the deliverable:
   is worth adding.
 - The example notebook's topic.
 - `gemini-embedding-2`'s dimensions.
-- Effort of the security reviewers (max proposed).
