@@ -23,3 +23,11 @@ export const dbEnv = lazyEnv(
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   }),
 );
+
+export const storageEnv = lazyEnv(
+  "storage",
+  z.object({
+    // Relative to the working directory; the container sets /data/files (a volume).
+    STORAGE_DIR: z.string().min(1).default("./.data/files"),
+  }),
+);
