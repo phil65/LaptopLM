@@ -41,7 +41,7 @@ Everything Bun where Bun has it:
 | Documents | docler-api (owner's library), converter Azure Document Intelligence |
 | Audio | Gemini multi-speaker TTS via the AI SDK, ffmpeg for joining and MP3 |
 | Tests | `bun test` (unit, integration), Playwright (E2E) |
-| Checks | `bun check` (types), `bun fmt`, oxlint (via `bunx`) |
+| Checks | `bun check` (types), `bun lint` (type-aware), `bun fmt`; `--staged` in the pre-commit hook |
 | Errors, traces | Rustrak (Sentry protocol), project `laptoplm` |
 | Hosting | Docker Compose on phil65.cloud behind Caddy |
 
@@ -62,8 +62,7 @@ Why the project looks the way it does, and what was considered instead.
 
 | Decision | Why | Instead of |
 | --- | --- | --- |
-| Bun for runtime, packages, tests, type checks and formatting | Agents work in loops of edit, check, test: the faster each check, the more loops per hour and the sooner a mistake shows. Bun installs, tests, type-checks (all cores) and formats in seconds, with one tool instead of five configs. It is also Anthropic's (acquired 2025), so it fits a project built with Claude. | Node with npm, Vitest, tsc, Prettier: slower and more configuration |
-| oxlint | Bun has no linter; oxlint is the fast one and needs almost no configuration. | ESLint |
+| Bun for runtime, packages, tests, type checks and formatting | Agents work in loops of edit, check, test: the faster each check, the more loops per hour and the sooner a mistake shows. Bun installs, tests, type-checks (all cores) and lints and formats in seconds, with one tool instead of five configs (and `--staged` modes, so no lint-staged). It is also Anthropic's (acquired 2025), so it fits a project built with Claude. | Node with npm, Vitest, tsc, ESLint, Prettier, lint-staged: slower and more configuration |
 | Next.js full stack, TypeScript only | One language and one codebase for UI and API; the owner's daily stack (Contexter), so it can be explained in depth in the video. | A Python backend with a React frontend: two codebases, an API contract, two deploys |
 | Self-hosted on phil65.cloud with Docker Compose | The owner's server, no cost per request. The worker runs long jobs (OCR, a two-minute audio overview, ffmpeg), which serverless functions limit. | Vercel or similar: time limits for functions, a separate worker host anyway |
 | Self-hosted CI runner on phil65.cloud | No GitHub Actions minutes (they run out; the owner's did in November 2026), no cost, warm caches, so CI is fast too. The price: the repository stays private. | GitHub's runners |
