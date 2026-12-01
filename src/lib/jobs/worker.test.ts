@@ -73,6 +73,21 @@ function stubborn(ms: number, timeoutMs?: number) {
   });
 }
 
+// A handler that obeys its signal, then takes `ms` to clean up (a subprocess to end, a
+// write to roll back).
+function unwinding(ms: number, events: string[] = []) {
+  return defineJob({
+    type: "unwinding",
+    payload: z.object({}),
+    async run(_payload, { signal }) {
+      await sleep(60_000, undefined, { signal }).catch(() => {});
+      await sleep(ms);
+      events.push("unwound");
+      signal.throwIfAborted();
+    },
+  });
+}
+
 function options(overrides: Partial<WorkerOptions> = {}): WorkerOptions {
   return {
     registry: createRegistry([noopJob]),
@@ -88,19 +103,37 @@ describe("runJob", () => {
     expect((await row(id!)).status).toBe("done");
   });
 
-  test("fails an unknown type for good", async () => {
+  test("fails an unknown type for good, reported and logged (M1 review)", async () => {
     const id = await enqueue("no-such-type", {});
-    expect(await runJob(await claimed(), options())).toBe("failed");
+    const errors: unknown[] = [];
+    const logs: string[] = [];
+    expect(
+      await runJob(
+        await claimed(),
+        options({ onError: (error) => errors.push(error), log: (l) => logs.push(l) }),
+      ),
+    ).toBe("failed");
     expect(await row(id!)).toMatchObject({
       status: "failed",
       error: "Unknown job type: no-such-type",
     });
+    expect(String(errors)).toContain("Unknown job type: no-such-type");
+    expect(logs.some((line) => line.includes("Unknown job type"))).toBe(true);
   });
 
-  test("fails an invalid payload for good", async () => {
+  test("fails an invalid payload for good, reported and logged (M1 review)", async () => {
     const id = await enqueue("noop", { ms: "soon" });
-    expect(await runJob(await claimed(), options())).toBe("failed");
+    const errors: unknown[] = [];
+    const logs: string[] = [];
+    expect(
+      await runJob(
+        await claimed(),
+        options({ onError: (error) => errors.push(error), log: (l) => logs.push(l) }),
+      ),
+    ).toBe("failed");
     expect((await row(id!)).error).toStartWith("Invalid payload:");
+    expect(String(errors)).toContain("Invalid payload:");
+    expect(logs.some((line) => line.includes("Invalid payload"))).toBe(true);
   });
 
   test("a JobError decides about the retry; other errors are retried and reported", async () => {
@@ -333,6 +366,7 @@ describe("runJob", () => {
       options({
         registry,
         leaseMs: 60,
+        abortGraceMs: 20,
         onTick: () => ticks++,
         log: (line) => logs.push(line),
       }),
@@ -356,7 +390,12 @@ describe("runJob", () => {
     const logs: string[] = [];
     const running = runJob(
       job!,
-      options({ registry, leaseMs: 60, log: (line) => logs.push(line) }),
+      options({
+        registry,
+        leaseMs: 60,
+        abortGraceMs: 20,
+        log: (line) => logs.push(line),
+      }),
     );
     const token = crypto.randomUUID();
     await getDb()
@@ -369,6 +408,41 @@ describe("runJob", () => {
     await sleep(200);
     expect(logs.filter((line) => line.includes("lost the lease"))).toHaveLength(1);
     expect(await row(id!)).toMatchObject({ status: "running", lockedBy: token });
+  });
+
+  test("a handler that obeys a lost lease's abort isn't abandoned (M1 review)", async () => {
+    const registry = createRegistry([unwinding(50)]);
+    const id = await enqueue("unwinding", {});
+    const job = await claim({ leaseMs: 300 });
+    const abandoned = new Set<Promise<unknown>>();
+    const running = runJob(job!, options({ registry, leaseMs: 300 }), abandoned);
+    await sleep(20);
+    await getDb()
+      .update(schema.job)
+      .set({ lockedBy: crypto.randomUUID() })
+      .where(eq(schema.job.id, id!));
+    expect(await running).toBe("lost");
+    expect(abandoned.size).toBe(0);
+  });
+
+  test("after a timeout, onFailed waits for the handler to unwind (M1 review)", async () => {
+    const events: string[] = [];
+    const registry = createRegistry([
+      {
+        ...unwinding(50, events),
+        timeoutMs: 50,
+        onFailed: async () => {
+          events.push("onFailed");
+        },
+      },
+    ]);
+    await enqueue("unwinding", {}, { maxAttempts: 1 });
+    const abandoned = new Set<Promise<unknown>>();
+    expect(await runJob(await claimed(), options({ registry }), abandoned)).toBe(
+      "failed",
+    );
+    expect(events).toEqual(["unwound", "onFailed"]);
+    expect(abandoned.size).toBe(0);
   });
 
   test("a renewal crossing the job's finish is no lost lease", async () => {
@@ -583,6 +657,7 @@ describe("runWorker", () => {
         registry: createRegistry([stubborn(3000, 30)]),
         signal: shutdown.signal,
         idleMs: 50,
+        abortGraceMs: 20,
       }),
     );
     try {

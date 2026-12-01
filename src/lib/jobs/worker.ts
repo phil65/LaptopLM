@@ -36,6 +36,10 @@ export const SWEEP_EVERY_MS = 60_000;
 // After a shutdown, how long a handler may take to stop before its job is released
 // anyway; within compose's stop_grace_period (30 s), with room for the error flush.
 export const SHUTDOWN_GRACE_MS = 20_000;
+// After a timeout or a lost lease, how long the aborted handler may take to unwind (end a
+// subprocess, roll back) before the outcome is written: its last writes come before
+// onFailed's, and a handler that obeyed isn't counted as abandoned.
+export const ABORT_GRACE_MS = 5000;
 // Handlers still running after their job was settled without them (a timeout, a lost
 // lease: they ignored their signal). One or two may still stop; more mean something is
 // stuck for good, and the worker exits so that Docker restarts it.
@@ -58,6 +62,7 @@ export type WorkerOptions = {
   sweep?: () => Promise<unknown>;
   sweepEveryMs?: number;
   shutdownGraceMs?: number;
+  abortGraceMs?: number;
   retryBaseMs?: number;
   // Signs of life: every pass of the loop and every renewed lease (the heartbeat file).
   onTick?: () => void;
@@ -70,8 +75,10 @@ export type JobOutcome =
   "done" | "retrying" | "failed" | "superseded" | "released" | "lost";
 
 // Settles when the shutdown signal aborts and the running job (if any) is recorded;
-// rejects only when too many handlers were abandoned (MAX_ABANDONED). Database errors
-// are reported and retried: a database that's briefly away doesn't end the worker.
+// rejects when too many handlers were abandoned (MAX_ABANDONED), or when the database
+// can't be reached at startup (the LISTEN): Docker restarts the worker then. Later
+// database errors are reported and retried: a database that's briefly away doesn't end
+// the worker.
 export async function runWorker(options: WorkerOptions): Promise<void> {
   const { signal } = options;
   const idleMs = options.idleMs ?? IDLE_MS;
@@ -202,14 +209,18 @@ export async function runJob(
   // The shutdown came while the claim was on its way: give the job straight back.
   if (options.signal.aborted) return releaseJob(job, log);
   const definition = options.registry.get(job.type);
-  if (!definition) {
-    return fail(job, `Unknown job type: ${job.type}`, { retryable: false });
-  }
+  // A web app and worker that disagree (a deploy half done, a bug): reported, since what
+  // the job works on stays pending until the reconciliation fails it.
+  const invalid = async (message: string): Promise<JobOutcome> => {
+    options.onError?.(new Error(`Job ${job.id}: ${message}`));
+    const outcome = await fail(job, message, { retryable: false });
+    log(`worker: job ${job.id} ${outcome}: ${message}`);
+    return outcome;
+  };
+  if (!definition) return invalid(`Unknown job type: ${job.type}`);
   const parsed = definition.payload.safeParse(job.payload);
   if (!parsed.success) {
-    return fail(job, `Invalid payload: ${z.prettifyError(parsed.error)}`, {
-      retryable: false,
-    });
+    return invalid(`Invalid payload: ${z.prettifyError(parsed.error)}`);
   }
 
   const leaseMs = options.leaseMs ?? LEASE_MS;
@@ -276,6 +287,10 @@ export async function runJob(
     ]);
     clearInterval(renew);
     settled.abort();
+    // Cut on the tick its signal aborted: the handler hasn't had a moment to stop yet.
+    if ("cut" in result && result.cut !== "shutdown") {
+      await within(handler, options.abortGraceMs ?? ABORT_GRACE_MS);
+    }
 
     if (lease.signal.aborted) return "lost";
     if (result.ok) {
