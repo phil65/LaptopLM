@@ -8,7 +8,14 @@ import {
   LoaderCircle,
   Type,
 } from "lucide-react";
-import { useId, useRef, useState, useTransition, type FormEvent } from "react";
+import {
+  useId,
+  useRef,
+  useState,
+  useTransition,
+  type DragEvent,
+  type FormEvent,
+} from "react";
 import { toast } from "sonner";
 
 import { addTextSourceAction, addUrlSourcesAction } from "@/app/actions/sources";
@@ -33,15 +40,35 @@ import { useWorkspace, type AddTab } from "./workspace";
 
 const ADD_FAILED = "Couldn't add, try again";
 
+const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+
 export function AddSourcesDialog() {
-  const { addTab, openAdd, closeAdd } = useWorkspace();
+  const { addTab, openAdd, closeAdd, upload } = useWorkspace();
 
   return (
     <Dialog
       open={addTab !== null}
       onOpenChange={(open) => (open ? openAdd() : closeAdd())}
     >
-      <DialogContent className="sm:max-w-xl">
+      {/* Files dropped anywhere on the dialog upload (and the Upload tab shows them):
+          the browser would otherwise open a file dropped beside the drop zone in place of
+          the app. Stopped here, so the sources panel (this portal's parent in React's
+          tree) doesn't take them too. */}
+      <DialogContent
+        className="sm:max-w-xl"
+        onDragOver={(event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDrop={(event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          upload([...event.dataTransfer.files]);
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Add sources</DialogTitle>
           <DialogDescription>
@@ -97,11 +124,8 @@ function UploadTab() {
           setOver(true);
         }}
         onDragLeave={() => setOver(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setOver(false);
-          upload([...event.dataTransfer.files]);
-        }}
+        // The dialog uploads what's dropped (AddSourcesDialog).
+        onDrop={() => setOver(false)}
         className={cn(
           "flex flex-col items-center gap-2 rounded-2xl border border-dashed px-4 py-8 text-center transition-colors",
           over && "border-primary bg-primary/5",

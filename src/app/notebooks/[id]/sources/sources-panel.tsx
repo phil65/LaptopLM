@@ -13,8 +13,14 @@ import { SourceList } from "./source-list";
 import { SourceView } from "./source-view";
 import { useWorkspace } from "./workspace";
 
-function hasFiles(event: DragEvent): boolean {
-  return event.dataTransfer.types.includes("Files");
+// Files dragged over the panel itself. The dialogs and menus are portals: outside the
+// panel in the DOM, their events still bubble here through React's tree. The add dialog
+// takes its own drops; one here too would upload every file twice.
+function filesOverPanel(event: DragEvent): boolean {
+  return (
+    event.dataTransfer.types.includes("Files") &&
+    event.currentTarget.contains(event.target as Node)
+  );
 }
 
 // The left column: the list, or one source in its place; the whole panel takes dropped
@@ -35,23 +41,23 @@ export function SourcesPanel() {
       aria-label="Sources"
       className="relative flex max-h-[85dvh] min-h-64 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
       onDragEnter={(event) => {
-        if (!hasFiles(event)) return;
+        if (!filesOverPanel(event)) return;
         event.preventDefault();
         depth.current++;
         setDragging(true);
       }}
       onDragOver={(event) => {
-        if (!hasFiles(event)) return;
+        if (!filesOverPanel(event)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
       }}
       onDragLeave={(event) => {
-        if (!hasFiles(event)) return;
+        if (!filesOverPanel(event)) return;
         depth.current = Math.max(0, depth.current - 1);
         if (depth.current === 0) setDragging(false);
       }}
       onDrop={(event) => {
-        if (!hasFiles(event)) return;
+        if (!filesOverPanel(event)) return;
         event.preventDefault();
         depth.current = 0;
         setDragging(false);
