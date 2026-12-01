@@ -27,8 +27,18 @@ drizzle-kit 0.31.11, @playwright/test 1.65.1.
 - Checks before reporting: `bun check`, `bun lint`, `bun fmt --check`,
   `bun test`. Report what ran and its output; don't commit (the coordinator
   commits).
+- Bun's built-ins (`test`, `check`, `lint`, `fmt`) are called directly. No
+  `package.json` script may share a built-in's name: Bun runs a script of
+  the same name instead of the built-in, so `"check": "bun check"` would call
+  itself.
 - Only `src/lib/db` and `src/lib/storage` may import `bun` or use `Bun.*`.
+- Environment: each area reads and validates its own variables when first
+  used (`src/lib/env.ts` exports small getters such as `dbEnv()`,
+  `authEnv()`), never at import time, so `next build` and unit tests run
+  without secrets.
 - UI strings in English, no i18n.
+- M0 runs its tasks in order (no parallel tasks): most of them touch the
+  schema, `env.ts` or `.env.example`.
 
 ---
 
@@ -43,12 +53,14 @@ package.json  bun.lock  tsconfig.json  next.config.ts  components.json
 .env.example                   every variable, no values
 compose.dev.yml                Postgres for development and tests
 compose.yml                    production: postgres, migrate, app, worker
-Dockerfile
+Dockerfile  .dockerignore
 Caddyfile.laptoplm             the Caddy site (copied to the server)
 scripts/deploy.sh
+scripts/install-hooks.sh       sets core.hooksPath when inside a git checkout
 .github/workflows/ci.yml
 drizzle.config.ts
 drizzle/                       generated migrations
+instrumentation.ts             server-side error reporting
 src/
   app/
     layout.tsx  page.tsx       home: notebook grid
@@ -60,23 +72,23 @@ src/
   components/                  app widgets (notebook-card, new-notebook-button, ...)
   components/ui/               shadcn components
   lib/
-    env.ts                     Zod-validated environment
+    env.ts                     per-area, lazily validated environment
     db/index.ts                Drizzle client (Bun.sql); the only db entry point
     db/schema.ts               our tables + Better Auth's
-    db/migrate.ts              runs migrations (the compose `migrate` service)
+    db/migrate.ts              runs migrations, closes the pool, exits
     storage/index.ts           put/get/delete by opaque key (Bun.file)
     auth/server.ts             betterAuth({...})
     auth/client.ts             createAuthClient with anonymous plugin
     auth/session.ts            requireUser()
-    auth/link.ts               moveGuestData(fromUserId, toUserId)
     notebooks/access.ts        requireNotebook(userId, id)
     notebooks/queries.ts       listNotebooks, createNotebook, ...
+    notebooks/link.ts          moveGuestData(fromUserId, toUserId)
   worker/index.ts              M0: a loop that logs and sleeps (M1 fills it)
   proxy.ts                     redirects signed-out users to /sign-in
 test/
-  helpers/db.ts                a fresh database per test file
+  preload.ts                   creates and migrates this run's test database
 e2e/
-  guest-notebook.spec.ts
+  guest-notebook.e2e.ts        Playwright (not *.test.ts / *.spec.ts: bun test would pick those up)
 playwright.config.ts
 ```
 
@@ -84,203 +96,238 @@ playwright.config.ts
 
 ### Task 0.1: Scaffold
 
-**Files:** everything at the root above, `src/app/layout.tsx`, `src/app/page.tsx`
-(a placeholder), `src/components/ui/*`, `AGENTS.md`, `.githooks/pre-commit`.
+**Files:** the root files above, `src/app/layout.tsx`, `src/app/page.tsx`
+(a placeholder), `src/components/ui/*`, `.githooks/pre-commit`,
+`scripts/install-hooks.sh`, `AGENTS.md` (the coordinator writes it).
 
 - [ ] Create the app in the existing repository root with Bun
-      (`bun create next-app` with TypeScript, App Router, Tailwind, `src/`,
-      no ESLint) and move it into place if it needs an empty directory. Keep
-      README.md and `docs/`.
-- [ ] Scripts in `package.json`: `dev` (`bun --bun next dev`), `build`,
-      `start` (`bun --bun next start`), `worker` (`bun src/worker/index.ts`),
-      `check` (`bun check`), `test` (`bun test test src`), `e2e`
-      (`bunx playwright test`), `db:generate`, `db:migrate`, `hooks`
-      (`git config core.hooksPath .githooks`, also run from `prepare`).
-- [ ] `bunfig.toml`: `bun lint --init` and `bun fmt --init`, then set
-      `typeAware = true` for lint and print width 90 for fmt. Check what each
-      created; keep the defaults otherwise.
+      (`bun create next-app`: TypeScript, App Router, Tailwind, `src/`, no
+      ESLint); move it into place if it needs an empty directory. Keep
+      `README.md` and `docs/`.
+- [ ] Scripts in `package.json` (no names of Bun built-ins): `dev`
+      (`bun --bun next dev`), `build` (`bun --bun next build`), `start`
+      (`bun --bun next start`), `worker` (`bun src/worker/index.ts`),
+      `e2e` (`bunx playwright test`), `db:generate`, `db:migrate`
+      (`bun src/lib/db/migrate.ts`), `prepare` (`sh scripts/install-hooks.sh`).
+- [ ] `scripts/install-hooks.sh`: sets `core.hooksPath .githooks` only if
+      `git rev-parse --git-dir` succeeds; otherwise exits 0 (Docker builds,
+      tarballs).
+- [ ] `bunfig.toml`: `bun lint --init` and `bun fmt --init`, then
+      `typeAware = true` for lint, print width 90 for fmt; `[test]` with the
+      preload `./test/preload.ts` (added in 0.2) and `e2e/` ignored. Check
+      each generated section; keep the defaults otherwise.
 - [ ] shadcn/ui: init (components in `src/components/ui`), add `button`,
       `card`, `input`, `dialog`, `dropdown-menu`, `sonner`, `skeleton`,
       `checkbox`, `scroll-area`, `tabs`, `tooltip`. Dark mode with
       `next-themes`.
-- [ ] `.githooks/pre-commit`: `bun lint --staged && bun fmt --staged && bun check`.
-- [ ] `AGENTS.md` (the coordinator writes it with this task; content below).
+- [ ] `.githooks/pre-commit`: `bun lint --staged && bun fmt --staged && bun check`
+      (`fmt --staged` formats the staged files and stages them again).
 - [ ] Verify: `bun dev` serves the placeholder; `bun check`, `bun lint`,
       `bun fmt --check` pass; a commit runs the hook.
 
-`AGENTS.md` content (short; the spec holds the reasons):
-- What LaptopLM is, where the spec, plans and reviews live.
-- Stack and commands (the scripts above).
-- Rules: Bun APIs only in `db` and `storage`; read the library docs in
-  `node_modules` before using an API; Zod for input; every notebook access
-  through `requireNotebook`; untrusted content rules from the spec's Security
-  section; English UI; comments say why.
-- Roles and reviews: coordinator, Opus implementers (effort high), Gemini Neon
-  reviews (per task with logic, per milestone), the final multi-agent
-  security review; reports in `docs/reviews/` with each finding's outcome.
-- Commits: Conventional Commits, small; the coordinator commits.
+`AGENTS.md` content (short; the spec holds the reasons): what LaptopLM is and
+where spec, plans and reviews live; stack and commands; the ground rules
+above; the untrusted-content rules from the spec's Security section; roles
+and reviews (coordinator, Opus implementers at effort high, Gemini Neon
+reviews per task with logic and per milestone, the final multi-agent
+security review, reports in `docs/reviews/` with each finding's outcome);
+Conventional Commits, the coordinator commits.
 
 ### Task 0.2: Database module (R)
 
 **Files:** `compose.dev.yml`, `drizzle.config.ts`, `src/lib/env.ts`,
 `src/lib/db/index.ts`, `src/lib/db/schema.ts`, `src/lib/db/migrate.ts`,
-`test/helpers/db.ts`, `test/db.test.ts`, `.env.example`.
+`drizzle/`, `test/preload.ts`, `test/db.test.ts`, `.env.example`.
 
-- [ ] `compose.dev.yml`: `pgvector/pgvector:pg18` on `127.0.0.1:5433`
-      (5432 may be taken), a named volume, `POSTGRES_PASSWORD=dev`.
-- [ ] `src/lib/env.ts`: Zod schema for the environment, parsed once;
-      `DATABASE_URL` required; the rest added by later tasks.
-- [ ] `src/lib/db/index.ts`: `drizzle` from `drizzle-orm/bun-sql` with
-      `new SQL(env.DATABASE_URL)` from `bun`; export `db` and the schema.
-- [ ] `schema.ts`: enable `vector` in the first migration
-      (`CREATE EXTENSION IF NOT EXISTS vector`, a custom migration); tables
-      come with their tasks.
-- [ ] `migrate.ts`: Drizzle's migrator for bun-sql (`drizzle-orm/bun-sql/migrator`),
-      exits 0 on success; used by `bun db:migrate` and by the compose
-      `migrate` service (no drizzle-kit at run time).
-- [ ] `test/helpers/db.ts`: creates a database `test_<random>` from a
-      template, migrates it, returns a `db` bound to it, drops it in
-      `afterAll`. Tests never share a database.
-- [ ] Test first (`test/db.test.ts`): the helper's database has the
-      `vector` extension (`SELECT extname FROM pg_extension`).
+- [ ] `compose.dev.yml`: `pgvector/pgvector:pg18` on `127.0.0.1:5433`, a
+      named volume, `POSTGRES_PASSWORD=dev`.
+- [ ] `env.ts`: `dbEnv()` returns `{ DATABASE_URL }`, validated with Zod on
+      first call and cached.
+- [ ] `db/index.ts`: `getDb()` creates the Drizzle client
+      (`drizzle-orm/bun-sql` over `new SQL(url)` from `bun`) on first use;
+      `closeDb()` ends the pool. Export the schema too.
+- [ ] First migration: `CREATE EXTENSION IF NOT EXISTS vector` (a custom
+      drizzle-kit migration). Tables come with their tasks.
+- [ ] `migrate.ts`: Drizzle's bun-sql migrator over `drizzle/`, then
+      `closeDb()` and `process.exit(0)` (an open pool would keep the process,
+      and the compose service, alive); on error exit 1.
+- [ ] `test/preload.ts`: one test database per `bun test` run: create
+      `laptoplm_test_<random>` on the dev server, migrate it, set
+      `DATABASE_URL` to it before any test imports `db`, drop it at the end
+      (after `closeDb()`). Tests isolate their data with random IDs, not
+      databases.
+- [ ] Test first (`test/db.test.ts`): the `vector` extension exists.
 - [ ] Verify: `docker compose -f compose.dev.yml up -d`, `bun db:migrate`,
-      `bun test test/db.test.ts`.
+      `bun test`.
 
-### Task 0.3: Storage module (R, ∥ 0.4)
+### Task 0.3: Storage module (R)
 
-**Files:** `src/lib/storage/index.ts`, `src/lib/storage/index.test.ts`.
+**Files:** `src/lib/storage/index.ts`, `src/lib/storage/index.test.ts`,
+`src/lib/env.ts` (`storageEnv()`), `.env.example`.
 
-- [ ] Interface: `put(data: Blob | Uint8Array | ReadableStream, opts: { contentType })`
-      returns `{ key, size }`; `get(key)` returns `{ stream, size, contentType }`
-      or `null`; `remove(key)`. Keys are server-made (`crypto.randomUUID()`
-      plus an extension from the content type); a key that doesn't match
+- [ ] `put(data: Blob | Uint8Array | ReadableStream, { contentType })` returns
+      `{ key, size }`; `get(key)` returns `{ stream, size, contentType }` or
+      `null`; `remove(key)`. Keys are server-made (`crypto.randomUUID()` plus
+      an extension from the content type); a key not matching
       `^[0-9a-f-]{36}\.[a-z0-9]+$` is refused (no path traversal).
-- [ ] Root from `env.STORAGE_DIR` (default `./.data/files`).
-- [ ] Tests first: round trip; missing key gives `null`; `../etc/passwd`
-      and other bad keys throw; `remove` of a missing key is fine.
+- [ ] Root: `STORAGE_DIR` (default `./.data/files`; `/data/files` in the
+      container).
+- [ ] Tests first: round trip; missing key gives `null`; `../etc/passwd` and
+      other bad keys throw; removing a missing key is fine.
 
-### Task 0.4: Auth (R, ∥ 0.3)
+### Task 0.4: Auth (R)
 
-**Files:** `src/lib/auth/server.ts`, `client.ts`, `session.ts`, `link.ts`,
+**Files:** `src/lib/auth/server.ts`, `client.ts`, `session.ts`,
 `src/app/api/auth/[...all]/route.ts`, `src/app/sign-in/page.tsx`,
-`src/proxy.ts`, schema additions, tests `src/lib/auth/link.test.ts`.
+`src/proxy.ts`, `src/lib/db/schema.ts`, `drizzle/`, `src/lib/env.ts`
+(`authEnv()`), `.env.example`, tests next to the files.
 
-- [ ] Better Auth with the Drizzle adapter (`provider: "pg"`), schema from
-      the Better Auth CLI (`bunx @better-auth/cli generate`) into
-      `schema.ts`, then `bun db:generate`.
-- [ ] Plugins: `anonymous({ onLinkAccount })`, `nextCookies()`. Social
-      provider GitHub from `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
-      `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` in `env.ts`.
-- [ ] `onLinkAccount({ anonymousUser, newUser })` calls
-      `moveGuestData(anonymousUser.user.id, newUser.user.id)`: one
-      transaction that sets the owner of the guest's notebooks (later also
-      usage and queued jobs: leave a comment listing them) to the new user.
-      The anonymous user is then deleted by the plugin (default kept).
-- [ ] Rate limit: Better Auth's `rateLimit` with a custom rule for
-      `/sign-in/anonymous` (5 per hour per IP; read the docs for the option
-      name and how it gets the client IP behind Caddy: trust
-      `X-Forwarded-For` only from the proxy).
+- [ ] Better Auth with the Drizzle adapter (`provider: "pg"`). Decide the
+      rate-limit storage first (`storage: "database"`, so limits survive
+      restarts), then generate the schema with the Better Auth CLI into
+      `schema.ts` and `bun db:generate`.
+- [ ] Plugins: `anonymous()` (its `onLinkAccount` is wired in 0.5, where the
+      notebook table exists), `nextCookies()`. GitHub from
+      `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`; `BETTER_AUTH_SECRET`,
+      `BETTER_AUTH_URL`.
+- [ ] Rate limit: a custom rule for `/sign-in/anonymous`, its limit from
+      `GUEST_SIGNINS_PER_HOUR` (default 5; E2E sets a high value). Client IP:
+      the `x-forwarded-for` header (Caddy replaces it with the real client
+      address, it doesn't pass on a client's own); the app is reachable only
+      through Caddy (port bound to 127.0.0.1, not on docler's network).
 - [ ] `session.ts`: `requireUser()` for server components and actions
       (redirects to `/sign-in` without a session).
-- [ ] `proxy.ts`: signed-out requests to anything but `/sign-in`, `/api/auth`
-      and `/api/health` go to `/sign-in` (a cookie check only; pages still
-      call `requireUser`).
+- [ ] `proxy.ts`: Better Auth's `getSessionCookie()` (the cookie is named
+      differently over HTTPS); signed-out requests go to `/sign-in`. The
+      matcher excludes `/sign-in`, `/api/auth`, `/api/health`, `/_next/*`,
+      `/favicon.ico` and other static files. Pages still call
+      `requireUser()`: the proxy only checks that a cookie exists.
 - [ ] Sign-in page: product name and one line, "Try as guest" (primary),
       "Sign in with GitHub".
-- [ ] Tests first (`link.test.ts`, with the test database): a guest's
-      notebooks belong to the new user after `moveGuestData`; another user's
-      notebooks are untouched; it runs in one transaction (a failure leaves
-      everything as it was).
+- [ ] Tests: the proxy's matcher lets assets and auth routes through and
+      redirects `/` without a cookie.
 
 ### Task 0.5: Notebooks (R)
 
-**Files:** schema (`notebook`), `src/lib/notebooks/access.ts`, `queries.ts`,
-`src/app/actions/notebooks.ts`, `src/app/page.tsx`,
-`src/app/notebooks/[id]/page.tsx`, `src/components/notebook-card.tsx`,
-`src/components/new-notebook-button.tsx`, tests next to the lib files.
+**Files:** `src/lib/db/schema.ts` (`notebook`), `drizzle/`,
+`src/lib/notebooks/access.ts`, `queries.ts`, `link.ts`,
+`src/lib/auth/server.ts` (`onLinkAccount`), `src/app/actions/notebooks.ts`,
+`src/app/page.tsx`, `src/app/notebooks/[id]/page.tsx`,
+`src/components/notebook-card.tsx`, `src/components/new-notebook-button.tsx`,
+tests next to the lib files.
 
 - [ ] Table `notebook`: `id` uuid (random), `owner_id` (FK to user,
       `ON DELETE CASCADE`), `title` (default "Untitled notebook"), `emoji`
       (default 📓), `created_at`, `updated_at`; index on `owner_id`.
 - [ ] `requireNotebook(userId, id)`: the notebook if it belongs to the user,
       else throws `NotFound` (404: never reveal that it exists).
+- [ ] `moveGuestData(fromUserId, toUserId)`: one transaction that moves the
+      guest's notebooks (later milestones add usage and queued jobs: a
+      comment lists them). Wire it into `anonymous({ onLinkAccount })`; the
+      plugin then deletes the anonymous user (default kept).
 - [ ] Actions (Zod-validated): create (returns id), rename, change emoji,
       delete; each uses `requireUser` and `requireNotebook`.
-- [ ] Home: header (logo 💻 LaptopLM, user menu with sign out and "Sign in
-      with GitHub" for guests), "New notebook", a grid of cards (emoji,
-      title, date, "0 sources"), an empty state.
-- [ ] Notebook page: header with editable title, three columns ("Sources",
-      "Chat", "Studio") with empty states.
+- [ ] Home: header (💻 LaptopLM, a user menu with sign out, and "Sign in with
+      GitHub" for guests), "New notebook", a grid of cards (emoji, title,
+      date, "0 sources"), an empty state.
+- [ ] Notebook page: header with an editable title, three columns
+      ("Sources", "Chat", "Studio") with empty states.
 - [ ] Tests first: user B gets `NotFound` for A's notebook (read, rename,
-      delete); listing returns only one's own notebooks, newest first.
+      delete); listing returns one's own notebooks, newest first;
+      `moveGuestData` moves the guest's notebooks, leaves others', and a
+      failure inside leaves everything as it was.
 
 ### Task 0.6: Container (R)
 
-**Files:** `Dockerfile`, `compose.yml`, `src/app/api/health/route.ts`,
-`src/worker/index.ts`, `.dockerignore`.
+**Files:** `Dockerfile`, `.dockerignore`, `compose.yml`,
+`src/app/api/health/route.ts`, `src/worker/index.ts`.
 
-- [ ] `Dockerfile`: multi-stage on `oven/bun:1.4`; install, `bun run build`
-      (Next.js `output: "standalone"` if it works on Bun, else the full
-      build); runtime stage with ffmpeg (`apt-get install -y --no-install-recommends ffmpeg`),
-      non-root user, `CMD ["bun", "--bun", "server.js"]` or `next start`.
-- [ ] `compose.yml`: `postgres` (pgvector pg18, volume, healthcheck),
-      `migrate` (same image, `bun src/lib/db/migrate.ts`, `restart: "no"`),
-      `app` (port `127.0.0.1:3100:3000`, healthcheck on `/api/health`,
-      `depends_on: migrate: condition: service_completed_successfully`),
-      `worker` (same image, `bun src/worker/index.ts`, same depends_on), a
-      volume `files` at `/data/files` for app and worker. External networks
-      `docler_default` and `rustrak_default` for app and worker. Secrets from
-      `.env` next to it.
-- [ ] `/api/health`: 200 with `{ ok: true }` when a `SELECT 1` works, else
-      503.
-- [ ] Worker stub: logs "worker up" and sleeps; exits cleanly on SIGTERM.
-- [ ] Verify locally: `docker compose build`, then up with a local `.env`
-      (networks: create the two external ones locally with
-      `docker network create` for the test), `curl localhost:3100/api/health`.
+- [ ] `Dockerfile` on `oven/bun:1.4`, no `output: "standalone"` (it would
+      leave out the worker, `migrate.ts` and `drizzle/`): install with
+      `bun install --frozen-lockfile --ignore-scripts`, `bun run build`;
+      runtime stage with the app, `node_modules`, `.next`, `src`, `drizzle`;
+      ffmpeg (`apt-get install -y --no-install-recommends ffmpeg`); a
+      non-root user; `/data/files` created and owned by it.
+- [ ] `compose.yml`:
+      - `postgres` (pgvector pg18, a volume, healthcheck);
+      - `migrate` (`bun src/lib/db/migrate.ts`, `restart: "no"`, waits for
+        postgres healthy);
+      - `app` (`bun --bun next start`, `127.0.0.1:3100:3000`, healthcheck on
+        `/api/health`, network `rustrak_default` besides its own);
+      - `worker` (`bun src/worker/index.ts`, networks `docler_default` and
+        `rustrak_default`);
+      - app and worker: `depends_on: migrate: condition: service_completed_successfully`,
+        `env_file: .env` (compose's `.env` alone only feeds `${…}` in the
+        YAML), `STORAGE_DIR=/data/files`, the volume `files` at `/data/files`.
+- [ ] `/api/health`: 200 `{ ok: true }` when `SELECT 1` works, else 503.
+- [ ] Worker stub: logs "worker up", sleeps, exits cleanly on SIGTERM.
+- [ ] Verify locally: create the two external networks
+      (`docker network create docler_default`, `… rustrak_default`), a local
+      `.env`, `docker compose up -d --build`, `curl localhost:3100/api/health`.
 
-### Task 0.7: CI (∥ 0.6)
+### Task 0.7: CI
 
 **Files:** `.github/workflows/ci.yml`.
 
-- [ ] One workflow on push and pull request, `runs-on: [self-hosted, laptoplm]`.
-      Jobs: `checks` (`bun install --frozen-lockfile`, `bun check`,
-      `bun lint`, `bun fmt --check`), `test` (a Postgres service container
-      pgvector pg18, `bun db:migrate`, `bun test`), `build` (`bun run build`).
-      E2E joins in task 0.9.
-- [ ] The coordinator, with the owner's OK: on phil65.cloud, a user
-      `ghrunner-laptoplm` in group `docker`, the runner in
+- [ ] On push to `main` and on pull requests (fork PRs stay off, GitHub's
+      default for private repositories). `runs-on: [self-hosted, laptoplm]`.
+- [ ] Jobs: `checks` (`bun install --frozen-lockfile`, `bun check`,
+      `bun lint`, `bun fmt --check`), `test` (Postgres service
+      `pgvector/pgvector:pg18` on a random host port: `ports: ["5432"]`,
+      `DATABASE_URL` from `job.services.postgres.ports['5432']`; then
+      `bun test`), `build` (`bun run build`). The E2E job comes in 0.10.
+- [ ] The coordinator, with the owner's OK, on phil65.cloud: user
+      `ghrunner-laptoplm` in group `docker`; runner in
       `/opt/gh-runner-laptoplm`, registered for `phil65/LaptopLM` only
-      (token via `gh api -X POST repos/phil65/LaptopLM/actions/runners/registration-token`),
-      labels `self-hosted,laptoplm`, installed as a service. Bun installed
-      for that user.
+      (token: `gh api -X POST repos/phil65/LaptopLM/actions/runners/registration-token`),
+      labels `self-hosted,laptoplm`, a service; Bun for that user;
+      Playwright's Chromium system packages as root
+      (`bunx playwright install-deps chromium`).
+- [ ] Known risk (as for Contexter's runner on the same machine): the
+      `docker` group is root-equivalent, so a workflow could read the
+      server's secrets. Only the owner can trigger workflows: collaborators
+      get read access, fork PRs don't run, Bun doesn't run dependencies'
+      install scripts unless listed in `trustedDependencies`.
 
-### Task 0.8: Deploy (coordinator, with the owner's OK)
+### Task 0.8: Error reporting and deploy scripts (R)
 
-- [ ] `/opt/laptoplm`: a clone (deploy key, read-only) and `.env` (mode 600):
-      `DATABASE_URL`, `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`
-      (`openssl rand -hex 32`), `BETTER_AUTH_URL`, the GitHub OAuth pair
-      (the owner fills it in), `GEMINI_API_KEY` (the owner), `DOCLER_URL`
-      (`http://docler:9090`) and `DOCLER_API_TOKEN` (taken from docler's
+**Files:** `instrumentation.ts`, `src/lib/env.ts` (`SENTRY_DSN`, optional),
+`scripts/deploy.sh`, `Caddyfile.laptoplm`, `package.json`.
+
+- [ ] Server-side errors to Rustrak: check whether `@sentry/nextjs` works on
+      the Bun runtime, else `@sentry/bun` in `instrumentation.ts`. No DSN, no
+      reporting (local development, CI).
+- [ ] `Caddyfile.laptoplm`: `laptoplm.phil65.cloud { reverse_proxy 127.0.0.1:3100 }`.
+- [ ] `scripts/deploy.sh` (run locally): `set -euo pipefail`; refuses if the
+      local `main` isn't pushed; ssh to `phil65-cloud` and there
+      `cd /opt/laptoplm && git pull --ff-only && docker compose up -d --build`;
+      waits for the app's healthcheck; prints the live commit.
+
+### Task 0.9: Server setup and first deploy (coordinator, with the owner's OK)
+
+- [ ] `/opt/laptoplm`: a clone (read-only deploy key) and `.env` (mode 600):
+      `POSTGRES_PASSWORD`, `DATABASE_URL` (`postgres://…@postgres:5432/laptoplm`),
+      `BETTER_AUTH_SECRET` (`openssl rand -hex 32`), `BETTER_AUTH_URL`, the
+      GitHub OAuth pair and `GEMINI_API_KEY` (the owner fills them in),
+      `DOCLER_URL=http://docler:9090` and `DOCLER_API_TOKEN` (from docler's
       environment on the server), `SENTRY_DSN`.
-- [ ] Rustrak: create project `laptoplm` (rustrak MCP), its DSN with host
-      `rustrak:8080`. Error reporting on the server side only: check whether
-      `@sentry/nextjs` works on the Bun runtime (else `@sentry/bun` in
-      `instrumentation.ts`); a deliberate test error shows up in Rustrak.
-- [ ] Caddy: `Caddyfile.laptoplm` (`laptoplm.phil65.cloud { reverse_proxy 127.0.0.1:3100 }`)
-      to `/etc/caddy/sites/laptoplm.phil65.cloud.caddy`, `caddy validate`,
+- [ ] Rustrak: project `laptoplm` (rustrak MCP); its DSN with host
+      `rustrak:8080`.
+- [ ] Caddy: `Caddyfile.laptoplm` to
+      `/etc/caddy/sites/laptoplm.phil65.cloud.caddy`, `caddy validate`,
       `systemctl reload caddy`.
-- [ ] `scripts/deploy.sh` (run locally): ssh to `phil65-cloud`,
-      `git -C /opt/laptoplm pull --ff-only`, `docker compose up -d --build`,
-      wait for the app's healthcheck, print the commit that's live.
-- [ ] Verify: `https://laptoplm.phil65.cloud/api/health` is 200 over TLS;
-      sign in as guest, create a notebook.
+- [ ] `scripts/deploy.sh`.
+- [ ] Verify: `https://laptoplm.phil65.cloud/api/health` is 200 over TLS; sign
+      in as guest, create a notebook; a deliberate test error shows up in
+      Rustrak.
 
-### Task 0.9: E2E
+### Task 0.10: E2E
 
-**Files:** `playwright.config.ts`, `e2e/guest-notebook.spec.ts`, CI job.
+**Files:** `playwright.config.ts` (`testMatch: "**/*.e2e.ts"`),
+`e2e/guest-notebook.e2e.ts`, `.github/workflows/ci.yml`.
 
-- [ ] Playwright against a production build (`bun run build && bun start`)
-      with its own database.
+- [ ] Playwright against a production build (`bun run build && bun run start`)
+      with its own database and `GUEST_SIGNINS_PER_HOUR=1000`.
 - [ ] Test: open `/` → redirected to `/sign-in` → "Try as guest" → home →
       "New notebook" → notebook page → rename it → back home, the card shows
       the new title.
