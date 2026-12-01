@@ -13,7 +13,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { useState, useTransition, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
 
@@ -51,14 +51,27 @@ import { useWorkspace } from "./workspace";
 
 export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
   const { notebookId, data: panel, mutate: refreshList } = useWorkspace();
-  // The list polls while anything is pending; the view refetches when the list's copy
-  // of its source changes (ready, failed, renamed), so it needn't poll itself.
+  // The list polls while anything is pending; the view reloads when the list's copy of
+  // its source changes (ready, failed, renamed), so it needn't poll itself. One key, not
+  // one per state: a key per state would keep what an earlier reload got under a state it
+  // may return to (failed, retried, failed again) and show that instead.
   const listed = panel.sources.find((source) => source.id === id);
-  const { data, error, mutate } = useSWR(
-    [sourceKey(id), listed?.status, listed?.title, listed?.note],
-    ([url]) => fetchJson<SourceDetail>(url),
-    { keepPreviousData: true },
-  );
+  const { data, error, mutate } = useSWR(sourceKey(id), fetchJson<SourceDetail>);
+  const version = listed
+    ? JSON.stringify([
+        listed.status,
+        listed.title,
+        listed.note,
+        listed.error,
+        listed.site,
+      ])
+    : null;
+  const shown = useRef(version);
+  useEffect(() => {
+    if (version === shown.current) return;
+    shown.current = version;
+    void mutate();
+  }, [mutate, version]);
   const [dialog, setDialog] = useState<SourceDialog | null>(null);
   const [retrying, startRetry] = useTransition();
 
@@ -69,7 +82,9 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
         "Couldn't retry, try again",
       );
       if (!result.ok) toast.error(result.error);
-      await Promise.all([mutate(), refreshList()]);
+      // The view follows the list (above): its own reload now could get "queued" after
+      // the list has already seen the source fail again, and keep showing that.
+      await refreshList();
     });
   }
 

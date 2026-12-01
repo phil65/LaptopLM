@@ -37,6 +37,18 @@ async function addText(page: Page, title: string, text: string): Promise<void> {
   );
 }
 
+async function addFailingUrl(page: Page): Promise<void> {
+  const { sources } = panels(page);
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByRole("tab", { name: "Websites" }).click();
+  // Valid as a URL, refused by the guarded fetch (loopback): the job fails it at once.
+  await dialog.getByLabel("Website URLs").fill("http://127.0.0.1:9/private");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(sources.getByText("This address can't be fetched.")).toBeVisible(INGESTED);
+}
+
 // A DataTransfer with one PDF, for dispatched drag events.
 function droppedPdf(page: Page, name: string) {
   return page.evaluateHandle(
@@ -257,6 +269,28 @@ test("leaving the notebook cancels its uploads", async ({ page }) => {
   for (const route of held) await route.abort().catch(() => {});
   await page.waitForTimeout(1500);
   expect(sent).toBe(3);
+});
+
+test("a retried source that fails again shows its error in the source view", async ({
+  page,
+}) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  await addFailingUrl(page);
+  await sources.getByRole("button", { name: "127.0.0.1:9/private", exact: true }).click();
+  const view = sources.getByRole("article", { name: "127.0.0.1:9/private" });
+  await expect(view.getByText("This address can't be fetched.")).toBeVisible();
+
+  // The list's reload after the retry answers late: by then the job has failed the
+  // source again, so the list never sees it queued, while the view's own reload did.
+  await page.route(/\/api\/notebooks\/[0-9a-f-]{36}\/sources$/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await route.fallback();
+  });
+  await view.getByRole("button", { name: "Retry" }).click();
+  await expect(view.getByRole("button", { name: "Retry" })).toBeEnabled(INGESTED);
+  await expect(view.getByText("This address can't be fetched.")).toBeVisible();
+  await expect(view.getByText("Reading this source…")).toBeHidden();
 });
 
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({
