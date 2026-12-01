@@ -45,24 +45,31 @@ type Props = {
   onRemoved?: () => void;
 };
 
+type Change = {
+  action: () => Promise<SourceActionResult>;
+  // Saved, or the source is gone (removed meanwhile, in another tab): the dialog has
+  // nothing left to do either way.
+  close: () => void;
+  // Only when saved.
+  saved?: () => void;
+  failed?: string;
+};
+
 // Runs the action; the list follows either way (a source removed meanwhile disappears).
 function useSourceChange() {
   const { mutate } = useWorkspace();
   const [isPending, startTransition] = useTransition();
-  function run(
-    action: () => Promise<SourceActionResult>,
-    done: () => void,
-    failed = "Couldn't save, try again",
-  ) {
+  function run({ action, close, saved, failed = "Couldn't save, try again" }: Change) {
     startTransition(async () => {
       const result = await callAction(action, failed);
       await mutate();
       if (!result.ok) {
         toast.error(result.error);
-        if ("notFound" in result && result.notFound) done();
+        if ("notFound" in result && result.notFound) close();
         return;
       }
-      done();
+      close();
+      saved?.();
     });
   }
   return { isPending, run };
@@ -84,10 +91,10 @@ function RenameDialog({ source, open, onOpenChange }: Props) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const title = String(new FormData(event.currentTarget).get("title") ?? "");
-    run(
-      () => renameSourceAction({ id: source.id, title }),
-      () => onOpenChange(null),
-    );
+    run({
+      action: () => renameSourceAction({ id: source.id, title }),
+      close: () => onOpenChange(null),
+    });
   }
 
   return (
@@ -133,13 +140,11 @@ function NoteDialog({ source, open, onOpenChange }: Props) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const note = String(new FormData(event.currentTarget).get("note") ?? "");
-    run(
-      () => setSourceNoteAction({ id: source.id, note }),
-      () => {
-        onOpenChange(null);
-        toast.success(note.trim() ? "Note saved" : "Note removed");
-      },
-    );
+    run({
+      action: () => setSourceNoteAction({ id: source.id, note }),
+      close: () => onOpenChange(null),
+      saved: () => toast.success(note.trim() ? "Note saved" : "Note removed"),
+    });
   }
 
   return (
@@ -184,15 +189,16 @@ function RemoveDialog({ source, open, onOpenChange, onRemoved }: Props) {
   const { isPending, run } = useSourceChange();
 
   function confirm() {
-    run(
-      () => removeSourceAction({ id: source.id }),
-      () => {
+    run({
+      action: () => removeSourceAction({ id: source.id }),
+      // Gone either way: the source view goes back to the list.
+      close: () => {
         onOpenChange(null);
         onRemoved?.();
-        toast.success(`Removed “${source.title}”`);
       },
-      "Couldn't remove, try again",
-    );
+      saved: () => toast.success(`Removed “${source.title}”`),
+      failed: "Couldn't remove, try again",
+    });
   }
 
   return (

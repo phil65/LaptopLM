@@ -293,6 +293,40 @@ test("a retried source that fails again shows its error in the source view", asy
   await expect(view.getByText("Reading this source…")).toBeHidden();
 });
 
+test("a source removed in another tab: one error, no success", async ({ page }) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  await addText(page, "Delta", "A text about deltas and rivers.");
+
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  const otherRow = other
+    .getByRole("region", { name: "Sources" })
+    .getByRole("listitem")
+    .filter({ hasText: "Delta" });
+
+  const row = sources.getByRole("listitem").filter({ hasText: "Delta" });
+  await row.getByRole("button", { name: "Actions for Delta" }).click();
+  await page.getByRole("menuitem", { name: "Add note" }).click();
+  const note = page.getByRole("dialog", { name: "Note on this source" });
+  await note.getByRole("textbox", { name: "Note" }).fill("Too late");
+
+  await otherRow.getByRole("button", { name: "Actions for Delta" }).click();
+  await other.getByRole("menuitem", { name: "Remove" }).click();
+  await other
+    .getByRole("alertdialog", { name: "Remove source?" })
+    .getByRole("button", { name: "Remove" })
+    .click();
+  await expect(otherRow).toHaveCount(0);
+  await other.close();
+
+  await note.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("This source no longer exists.")).toBeVisible();
+  await expect(note).toBeHidden();
+  // Not toHaveCount(0), which would wait for the toast to go.
+  expect(await page.getByText("Note saved").count()).toBe(0);
+});
+
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({
   page,
 }) => {
