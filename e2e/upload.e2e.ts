@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
 
 // The upload and file routes through the real server: the session check, the proxy and
 // the headers as a browser gets them (the logic itself: src/lib/sources/files.test.ts).
