@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 
 import { expect, guestNotebook, test } from "./fixtures";
 
@@ -16,6 +16,10 @@ function panels(page: Page) {
     chat: page.getByRole("region", { name: "Chat" }),
   };
 }
+
+const isAction = (route: Route) =>
+  route.request().method() === "POST" &&
+  route.request().headers()["next-action"] !== undefined;
 
 // A DataTransfer with one PDF, for dispatched drag events.
 function droppedPdf(page: Page, name: string) {
@@ -68,4 +72,33 @@ test("a file dropped into the dialog uploads once, without the panel's drop zone
   await expect(rows.filter({ hasText: "Elsewhere.pdf" })).toContainText("Added");
   await expect(rows).toHaveCount(2);
   expect(uploads).toHaveLength(2);
+});
+
+test("an add that finishes after a switch to another tab leaves the dialog open", async ({
+  page,
+}) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  await page.route(/\/notebooks\/[0-9a-f-]{36}$/, async (route) => {
+    if (!isAction(route)) return route.fallback();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fallback();
+  });
+
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByRole("tab", { name: "Websites" }).click();
+  await dialog.getByLabel("Website URLs").fill("http://127.0.0.1:9/later");
+  const answered = page.waitForResponse(
+    (response) => response.request().headers()["next-action"] !== undefined,
+  );
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Text" }).click();
+  const text = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await text.fill("Half-written notes");
+
+  await answered;
+  await expect(page.getByText("Added 1 website")).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(text).toHaveValue("Half-written notes");
 });

@@ -9,6 +9,7 @@ import {
   Type,
 } from "lucide-react";
 import {
+  useEffect,
   useId,
   useRef,
   useState,
@@ -39,6 +40,20 @@ import { UPLOAD_ACCEPT, urlLines } from "./data";
 import { useWorkspace, type AddTab } from "./workspace";
 
 const ADD_FAILED = "Couldn't add, try again";
+
+// Whether a tab's form is still on screen when its add answers: switched to another tab
+// meanwhile (which unmounts it) or the dialog closed and opened again, the add must not
+// close the dialog over what the user does now.
+function useShown() {
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  return shown;
+}
 
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
@@ -212,6 +227,7 @@ function WebsitesTab() {
   const [lineErrors, setLineErrors] = useState<LineMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const shown = useShown();
   const id = useId();
   const lines = urlLines(text);
 
@@ -242,7 +258,7 @@ function WebsitesTab() {
       }
       await mutate();
       setText("");
-      closeAdd();
+      if (shown.current) closeAdd();
       toast.success(
         result.added === 1 ? "Added 1 website" : `Added ${result.added} websites`,
       );
@@ -310,6 +326,7 @@ function TextTab() {
   const [fields, setFields] = useState<{ title?: string; text?: string }>({});
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const shown = useShown();
   const id = useId();
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -333,7 +350,7 @@ function TextTab() {
       }
       await mutate();
       element.reset();
-      closeAdd();
+      if (shown.current) closeAdd();
       toast.success("Added the text");
     });
   }
