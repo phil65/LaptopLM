@@ -60,4 +60,21 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await expect(deleteDialog).toBeHidden();
   await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Volcanoes/ })).toBeHidden();
+
+  // Signing out is a full page load: Back can't bring the guest's home page back from
+  // the client router's cache, it asks the server, which sends it to /sign-in.
+  await page.getByRole("button", { name: "Guest" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL("/sign-in");
+  await page.goBack();
+  await expect(page).toHaveURL("/sign-in");
+  await expect(page.getByRole("button", { name: "Try as guest" })).toBeVisible();
+});
+
+test("a failed GitHub sign-in comes back with a message", async ({ page }) => {
+  // Where Better Auth sends it (errorCallbackURL), with its error code.
+  await page.goto("/sign-in?error=access_denied&error_description=denied");
+  await expect(page.getByText("GitHub sign-in was cancelled")).toBeVisible();
+  // Dropped from the URL, so a reload doesn't show it again.
+  await expect(page).toHaveURL("/sign-in");
 });

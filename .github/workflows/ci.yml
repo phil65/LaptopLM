@@ -26,6 +26,8 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
+      # The route types (.next/types) that tsconfig.json includes; a fresh checkout has none.
+      - run: bunx next typegen
       - run: bun check
       - run: bun lint
       - run: bun fmt --check
@@ -43,8 +45,10 @@ jobs:
         # A random host port: another job (or Contexter's CI) may hold 5432.
         ports:
           - 5432
+        # Over TCP and for the database: during initdb a temporary server answers on the
+        # Unix socket only (compose.yml says the same).
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d laptoplm"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -86,7 +90,7 @@ jobs:
         ports:
           - 5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d laptoplm"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10

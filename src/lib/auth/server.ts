@@ -2,6 +2,7 @@ import "server-only";
 
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { anonymous } from "better-auth/plugins";
 
@@ -9,7 +10,23 @@ import { getDb, schema, type Db } from "@/lib/db";
 import { authEnv, type AuthEnv } from "@/lib/env";
 import { moveGuestData } from "@/lib/notebooks/link";
 
+import { ALREADY_SIGNED_IN } from "./codes";
+
 const HOUR = 60 * 60;
+
+// "Try as guest" from a stale /sign-in tab would replace a signed-in account's session
+// with a new, empty guest. The anonymous plugin refuses guests only; this refuses the
+// rest (a forged or expired cookie is no session and doesn't count).
+const refuseGuestOverAccount = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== "/sign-in/anonymous") return;
+  const session = await getSessionFromCtx(ctx, { disableRefresh: true });
+  if (session && !session.user.isAnonymous) {
+    throw new APIError("BAD_REQUEST", {
+      code: ALREADY_SIGNED_IN,
+      message: "Already signed in",
+    });
+  }
+});
 
 // The options as a function of their inputs: the app passes the validated environment and
 // the shared pool, tests their own values (a low guest limit), the schema CLI a stand-in.
@@ -34,6 +51,7 @@ export function authOptions(env: AuthEnv, db: Db) {
         "/sign-in/anonymous": { window: HOUR, max: env.GUEST_SIGNINS_PER_HOUR },
       },
     },
+    hooks: { before: refuseGuestOverAccount },
     advanced: {
       ipAddress: {
         // Caddy sets it to the connecting address and drops a client's own value; the app

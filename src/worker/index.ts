@@ -1,10 +1,15 @@
 // Background jobs (M1 fills the loop). `bun src/worker/index.ts`, the compose `worker`.
+import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { observabilityEnv } from "@/lib/env";
 import { sentryOptions } from "@/lib/observability";
 
 const IDLE_MS = 1000;
+// Touched on every pass of the loop; compose's healthcheck fails when it's older than
+// 30 s, so a worker that hangs or never gets going isn't healthy (and `up --wait`, the
+// deploy, fails). A job that runs longer than that has to touch it too (M1).
+const HEARTBEAT = "/tmp/worker-heartbeat";
 // Time to send the queued events on the way out, within compose's stop_grace_period (10 s).
 const FLUSH_MS = 2000;
 
@@ -45,6 +50,8 @@ console.log("worker up");
 let exitCode = 0;
 try {
   while (!shutdown.signal.aborted) {
+    // oxlint-disable-next-line no-await-in-loop -- once per pass, before the wait
+    await writeFile(HEARTBEAT, String(Date.now()));
     // Rejects with an AbortError on shutdown, which only ends the loop.
     // oxlint-disable-next-line no-await-in-loop -- the poll loop: one wait after another
     await sleep(IDLE_MS, undefined, { signal: shutdown.signal }).catch(() => {});

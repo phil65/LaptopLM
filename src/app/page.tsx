@@ -1,6 +1,7 @@
 import { NotebookPen } from "lucide-react";
 import { Suspense } from "react";
 
+import { AuthErrorToast } from "@/components/auth-error-toast";
 import { NewNotebookButton } from "@/components/new-notebook-button";
 import { NotebookCard } from "@/components/notebook-card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -21,6 +22,8 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
 export default function Home() {
   return (
     <div className="flex flex-1 flex-col">
+      {/* A guest's GitHub link that failed comes back here (errorCallbackURL). */}
+      <AuthErrorToast />
       <header className="flex h-14 items-center justify-between gap-4 px-4 sm:px-6">
         <span className="text-lg font-semibold">💻 LaptopLM</span>
         <Suspense fallback={<Skeleton className="h-8 w-24" />}>

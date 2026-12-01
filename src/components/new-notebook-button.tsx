@@ -1,27 +1,37 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { useFormStatus } from "react-dom";
+import { useTransition } from "react";
+import { toast } from "sonner";
 
 import { createNotebookAction } from "@/app/actions/notebooks";
 import { Button } from "@/components/ui/button";
+import { callAction } from "@/lib/call-action";
 
-// A form, so it works before hydration too; the action redirects to the new notebook.
+// The action redirects to the new notebook; a failure (offline, the database) is a toast
+// and the user stays where they are.
 export function NewNotebookButton({ size = "default" }: { size?: "default" | "lg" }) {
-  return (
-    <form action={createNotebookAction}>
-      <SubmitButton size={size} />
-    </form>
-  );
-}
+  const [isPending, startTransition] = useTransition();
 
-function SubmitButton({ size }: { size: "default" | "lg" }) {
-  // Pending until the notebook page is there: the redirect is part of the action.
-  const { pending } = useFormStatus();
+  function create() {
+    startTransition(async () => {
+      const result = await callAction(
+        createNotebookAction,
+        "Couldn't create a notebook, try again",
+      );
+      if (!result.ok) toast.error(result.error);
+    });
+  }
+
   return (
-    <Button type="submit" size={size} disabled={pending} className="rounded-full px-4">
+    <Button
+      size={size}
+      disabled={isPending}
+      onClick={create}
+      className="rounded-full px-4"
+    >
       <Plus />
-      {pending ? "Creating…" : "New notebook"}
+      {isPending ? "Creating…" : "New notebook"}
     </Button>
   );
 }

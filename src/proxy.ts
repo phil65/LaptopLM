@@ -2,11 +2,14 @@ import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 
 // Reachable signed out: the sign-in page, Better Auth's routes (OAuth callbacks), the
-// health check, Next's assets and static files by extension (no `public/` yet; add its
-// files here and in the matcher). A dotted route like /notebooks/v1.0 stays protected.
+// health check, Next's assets and static files by extension (`public/`). A dotted route
+// like /notebooks/v1.0 stays protected, and so does everything under /api/ and
+// /notebooks/ whatever its extension: a stored file's key or a source's name can end in
+// .png or .txt.
 const PUBLIC_PATH =
   /^\/(?:(?:sign-in|api\/auth|api\/health)(?:\/|$)|_next\/|favicon\.ico$)/;
-const STATIC_FILE = /\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$/;
+const STATIC_FILE =
+  /^\/(?!(?:api|notebooks)(?:\/|$)).*\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$/;
 
 export type SignedOutAction = "pass" | "redirect" | "unauthorized";
 
@@ -50,6 +53,6 @@ export const config = {
   // The same paths as PUBLIC_PATH and STATIC_FILE (Next needs a literal); proxy.test.ts
   // checks both against one table.
   matcher: [
-    "/((?!(?:sign-in|api/auth|api/health)(?:/|$)|_next/|favicon\\.ico$|.*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
+    "/((?!(?:sign-in|api/auth|api/health)(?:/|$)|_next/|favicon\\.ico$|(?!(?:api|notebooks)(?:/|$)).*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
   ],
 };

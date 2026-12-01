@@ -18,8 +18,25 @@ const PUBLIC = [
   "/fonts/a.woff2",
   "/robots.txt",
 ];
-const PAGES = ["/", "/notebooks/abc", "/notebooks/v1.0", "/sign-in-elsewhere", "/a.php"];
-const APIS = ["/api/healthy", "/api/other", "/api/notebooks/v1.0"];
+// A static file's extension doesn't make a page or an API route public (a source's file
+// name, a stored file's key).
+const PAGES = [
+  "/",
+  "/notebooks/abc",
+  "/notebooks/v1.0",
+  "/notebooks/notes.txt",
+  "/notebooks/abc/figure.png",
+  "/sign-in-elsewhere",
+  "/a.php",
+];
+const APIS = [
+  "/api/healthy",
+  "/api/other",
+  "/api/notebooks/v1.0",
+  "/api/files/a.png",
+  "/api/notebooks/abc/sources/notes.txt",
+  "/api/x.js",
+];
 
 describe("signedOutAction", () => {
   test.each(PAGES)("GET %s goes to /sign-in", (path) => {

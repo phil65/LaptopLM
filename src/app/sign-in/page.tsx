@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { AuthErrorToast } from "@/components/auth-error-toast";
 import {
   Card,
   CardContent,
@@ -19,6 +20,8 @@ export const metadata: Metadata = { title: "Sign in · LaptopLM" };
 export default function SignInPage() {
   return (
     <main className="flex flex-1 items-center justify-center p-6">
+      {/* A GitHub sign-in that failed comes back here (errorCallbackURL). */}
+      <AuthErrorToast />
       <Card className="w-full max-w-sm">
         <CardHeader>
           <CardTitle>

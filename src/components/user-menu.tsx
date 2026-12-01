@@ -1,7 +1,6 @@
 "use client";
 
 import { LogOut, UserRound } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { toast } from "sonner";
 
@@ -15,12 +14,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth/client";
+import { useLeavePage } from "@/lib/use-leave-page";
 
 export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) {
-  const router = useRouter();
-  // A transition, not state: Next keeps a left page's state (React Activity), so a flag
-  // set before navigating away would still be set on the way back.
   const [isPending, startTransition] = useTransition();
+  const { leaving, markLeaving, leaveTo } = useLeavePage();
 
   function signOut() {
     startTransition(async () => {
@@ -29,19 +27,19 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
         toast.error(error.message || "Sign-out failed, please try again");
         return;
       }
-      // In a transition again (state after an await isn't): isPending lasts until the
-      // sign-in page is there.
-      startTransition(() => router.replace("/sign-in"));
+      leaveTo("/sign-in");
     });
   }
 
   // With the guest's session cookie: Better Auth links the GitHub account, and the
-  // anonymous plugin's onLinkAccount moves the guest's notebooks over.
+  // anonymous plugin's onLinkAccount moves the guest's notebooks over. The way back from
+  // github.com is a full page load, to `/?error=…` if linking failed (the guest stays).
   function signInWithGitHub() {
     startTransition(async () => {
       const { error } = await authClient.signIn.social({
         provider: "github",
         callbackURL: "/",
+        errorCallbackURL: "/",
       });
       if (error) {
         toast.error(
@@ -49,8 +47,10 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
             ? "Too many sign-in attempts, try again in a moment"
             : error.message || "Sign-in failed, please try again",
         );
+        return;
       }
       // On success the client is sending the browser to github.com.
+      markLeaving();
     });
   }
 
@@ -58,7 +58,7 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" disabled={isPending} className="max-w-48">
+        <Button variant="ghost" disabled={isPending || leaving} className="max-w-48">
           <UserRound />
           <span className="truncate">{label}</span>
         </Button>

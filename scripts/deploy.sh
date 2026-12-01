@@ -45,9 +45,11 @@ trap on_exit EXIT
 
 # The server deploys exactly the commit checked here, not whatever origin/main is by
 # then: a push in between can't go live unverified.
-# `--wait` returns once every service is running (and healthy, where it has a
-# healthcheck); the one-shot laptoplm-migrate must have exited 0 first (app and worker
-# depend on it with service_completed_successfully), and a failed migration fails `up`.
+# The image is built once, by the one service that has `build:`; migrate and worker run
+# the same tag. `--wait` returns once every service is running and healthy (app: its
+# /api/health, worker: its heartbeat); the one-shot laptoplm-migrate must have exited 0
+# first (app and worker depend on it with service_completed_successfully), and a failed
+# migration fails `up`.
 ssh "$HOST" DIR="$DIR" COMMIT="$remote_main" bash -s <<'REMOTE'
 set -euo pipefail
 cd "$DIR"
@@ -62,7 +64,8 @@ git reset -q --hard "$COMMIT"
 APP_COMMIT=$(git rev-parse --short HEAD)
 export APP_COMMIT
 echo "deploy: building and starting $APP_COMMIT on $(hostname)"
-docker compose up -d --build --wait --wait-timeout 300
+docker compose build laptoplm-app
+docker compose up -d --wait --wait-timeout 300
 REMOTE
 
 # From here, through Caddy and TLS: the deployed commit must be the one answering.

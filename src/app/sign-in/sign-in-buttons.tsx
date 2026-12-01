@@ -1,11 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { authClient } from "@/lib/auth/client";
+import { ALREADY_SIGNED_IN } from "@/lib/auth/codes";
+import { useLeavePage } from "@/lib/use-leave-page";
 
 type AuthError = {
   status: number;
@@ -19,33 +20,25 @@ function errorMessage(error: AuthError, tooMany: string): string {
 }
 
 export function SignInButtons() {
-  const router = useRouter();
   // A transition, not a pending flag in state: Next keeps a left page's state (React
   // Activity), so a flag set before navigating away would still be set on the way back.
   const [isPending, startTransition] = useTransition();
   const [method, setMethod] = useState<"guest" | "github">();
-  // Set once the browser is on its way to github.com: the transition ends before the page
-  // unloads, and the buttons stay disabled until then.
-  const [leaving, setLeaving] = useState(false);
-
-  // Back from github.com via the back/forward cache: the page comes back as it was left.
-  useEffect(() => {
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) setLeaving(false);
-    };
-    window.addEventListener("pageshow", onPageShow);
-    return () => window.removeEventListener("pageshow", onPageShow);
-  }, []);
+  // Set once the browser is on its way (home, github.com): the transition ends before the
+  // page unloads, and the buttons stay disabled until then.
+  const { leaving, markLeaving, leaveTo } = useLeavePage();
 
   function signInAsGuest() {
     setMethod("guest");
     startTransition(async () => {
       const { error } = await authClient.signIn.anonymous();
-      // Already a guest (an open tab): nothing to sign in to.
-      if (!error || error.code === "ANONYMOUS_USERS_CANNOT_SIGN_IN_AGAIN_ANONYMOUSLY") {
-        // In a transition again (state after an await isn't): isPending lasts until the
-        // home page is there.
-        startTransition(() => router.replace("/"));
+      // Signed in already (an open tab, a guest or an account): nothing to sign in to.
+      if (
+        !error ||
+        error.code === "ANONYMOUS_USERS_CANNOT_SIGN_IN_AGAIN_ANONYMOUSLY" ||
+        error.code === ALREADY_SIGNED_IN
+      ) {
+        leaveTo("/");
         return;
       }
       toast.error(
@@ -57,10 +50,12 @@ export function SignInButtons() {
   function signInWithGitHub() {
     setMethod("github");
     startTransition(async () => {
-      // On success the client sends the browser to github.com.
+      // On success the client sends the browser to github.com; it comes back with a full
+      // page load, to `/sign-in?error=…` if it failed there.
       const { error } = await authClient.signIn.social({
         provider: "github",
         callbackURL: "/",
+        errorCallbackURL: "/sign-in",
       });
       if (error) {
         toast.error(
@@ -68,7 +63,7 @@ export function SignInButtons() {
         );
         return;
       }
-      setLeaving(true);
+      markLeaving();
     });
   }
 

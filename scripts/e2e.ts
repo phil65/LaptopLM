@@ -1,11 +1,14 @@
 // `bun e2e [Playwright options]`: the Playwright tests against a production server with
-// its own database, created and migrated here and dropped however the run ends.
+// its own database and file storage, created here and removed however the run ends.
 //
 // Here and not in Playwright's globalSetup: Playwright's runner is Node, and src/lib/db
 // is Bun-only (Bun.sql). And the web server, which needs the database's URL, starts
 // before globalSetup runs.
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
@@ -61,13 +64,18 @@ try {
 }
 
 let status = 1;
+// The run's uploads: nothing left from an earlier run, nothing shared with one at the
+// same time.
+let storageDir: string | undefined;
 try {
+  storageDir = await mkdtemp(join(tmpdir(), "laptoplm-e2e-"));
   const url = databaseUrl(serverUrl, name);
   process.env.DATABASE_URL = url;
   await runMigrations();
   await closeDb();
   status = await runPlaywright({
     E2E_DATABASE_URL: url,
+    E2E_STORAGE_DIR: storageDir,
     E2E_PORT: String(await freePort()),
   });
 } finally {
@@ -75,5 +83,10 @@ try {
   await dropDatabase(serverUrl, name).catch((error: unknown) => {
     console.error(`Could not drop ${name}:`, error);
   });
+  if (storageDir) {
+    await rm(storageDir, { recursive: true, force: true }).catch((error: unknown) => {
+      console.error(`Could not remove ${storageDir}:`, error);
+    });
+  }
 }
 process.exit(status);

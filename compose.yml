@@ -12,11 +12,13 @@
 # The project's name whatever the folder: it prefixes containers, volumes and networks.
 name: laptoplm
 
-# app, worker and migrate run one image. Each of them names the build, so
-# `up --build <any of them>` rebuilds it, and none tries to pull `laptoplm:local`.
+# app, worker and migrate run one image, built once: only laptoplm-app has `build:`
+# (deploy.sh runs `docker compose build laptoplm-app`, then `up`; a plain `up` builds it
+# when it's missing). None of them pulls it: `laptoplm:local` is on no registry, and
+# without `never` compose tries Docker Hub first.
 x-image: &image
   image: laptoplm:local
-  build: .
+  pull_policy: never
 
 x-laptoplm: &laptoplm
   <<: *image
@@ -67,6 +69,7 @@ services:
 
   laptoplm-app:
     <<: *laptoplm
+    build: .
     ports:
       # Caddy on the host proxies to it; nothing else may reach it.
       - "127.0.0.1:3100:3000"
@@ -89,6 +92,17 @@ services:
   laptoplm-worker:
     <<: *laptoplm
     command: ["bun", "--preload", "./src/bun-preload.ts", "src/worker/index.ts"]
+    healthcheck:
+      # The worker touches the file on every pass of its loop (src/worker/index.ts).
+      test:
+        - CMD
+        - bun
+        - -e
+        - "const { statSync } = require('node:fs'); process.exit(Date.now() - statSync('/tmp/worker-heartbeat').mtimeMs < 30000 ? 0 : 1)"
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     stop_grace_period: 10s
     networks:
       - default

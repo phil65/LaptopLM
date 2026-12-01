@@ -57,7 +57,9 @@ function invalid(error: z.ZodError): ActionResult {
   return { ok: false, error: error.issues[0]?.message ?? "Invalid input" };
 }
 
-export async function createNotebookAction(): Promise<never> {
+// Redirects on success; the result type is for callAction(), which turns a failure into
+// one.
+export async function createNotebookAction(): Promise<ActionResult> {
   const user = await requireUser();
   const notebook = await createNotebook(user.id);
   revalidatePath("/");

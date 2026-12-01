@@ -148,8 +148,11 @@ Neon reviews every task marked R, and the milestone at the end.
 - [ ] Worker loop: claim; run the handler with an `AbortSignal` (shutdown)
       and a heartbeat every lease/3; complete, fail or (aborted by shutdown)
       release. Idle: wait for `NOTIFY` **or** a 5 s timer, whichever comes
-      first (delayed retries and reaped jobs send no notification). Keeps the
-      heartbeat file fresh. Compose: `stop_grace_period: 30s`; on SIGTERM the
+      first (delayed retries and reaped jobs send no notification). The
+      heartbeat file (compose healthcheck: older than 30 s is unhealthy) is
+      touched by a timer every 10 s, also while a long job runs (a 5 min PDF
+      conversion must not make the worker unhealthy), and the timer stops if
+      the loop itself is stuck (e.g. it checks a loop tick). Compose: `stop_grace_period: 30s`; on SIGTERM the
       worker aborts the running job, releases it and exits within that.
 - [ ] Tests: two concurrent claimers never get the same job; a stale worker
       can't complete a job after it was reclaimed; an expired lease is picked

@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 
 import { defineConfig, devices } from "@playwright/test";
 
-// Set by scripts/e2e.ts (`bun e2e`), which creates the run's database around the run.
+// Set by scripts/e2e.ts (`bun e2e`), which creates the run's database and storage
+// directory around the run.
 const port = process.env.E2E_PORT;
 const databaseUrl = process.env.E2E_DATABASE_URL;
-if (!port || !databaseUrl) {
+const storageDir = process.env.E2E_STORAGE_DIR;
+if (!port || !databaseUrl || !storageDir) {
   throw new Error("Run the E2E tests with `bun e2e`: it creates their database first.");
 }
 const baseURL = `http://localhost:${port}`;
@@ -41,7 +43,7 @@ export default defineConfig({
     // too, can't change the run: a variable set here wins over the files, even empty.
     env: {
       DATABASE_URL: databaseUrl,
-      STORAGE_DIR: "./.data/e2e-files",
+      STORAGE_DIR: storageDir,
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: baseURL,
       // Never called: the test signs in as a guest.
