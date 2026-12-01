@@ -1,0 +1,15 @@
+[lint]
+typeAware = true # also run the rules that need types
+
+[lint.rules]
+# "no-console" = "warn"
+# "eqeqeq" = ["error", "smart"]
+
+[fmt]
+printWidth = 90
+# semi = false
+# The docs are written by hand with compact tables; padded tables would bloat them.
+ignorePatterns = ["docs/"]
+
+[test]
+pathIgnorePatterns = ["e2e/**"]

@@ -41,7 +41,7 @@ Everything Bun where Bun has it:
 | Documents | docler-api (owner's library), already running on phil65.cloud; local converters (docling, markitdown) |
 | Audio | Gemini multi-speaker TTS via the AI SDK, ffmpeg for joining and MP3 |
 | Tests | `bun test` (unit, integration), Playwright (E2E) |
-| Checks | `bun check` (types), `bun lint` (type-aware), `bun fmt`; `--staged` in the pre-commit hook |
+| Checks | `bun check` (types), `bun lint`, `bun fmt`; in the pre-commit hook and CI. `bun lint` is oxlint (a `lint` script) until Bun 1.4.6 ships its built-in linter (in canary since 2026-12) |
 | Errors, traces | Rustrak (Sentry protocol), project `laptoplm` |
 | Hosting | Docker Compose on phil65.cloud behind Caddy |
 
