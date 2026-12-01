@@ -2,9 +2,18 @@
 // and dropped when the run ends. Tests share it and keep their data apart with random IDs.
 import { afterAll } from "bun:test";
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
 import { runMigrations } from "@/lib/db/migrate";
+
+// Next.js puts AsyncLocalStorage on globalThis before it loads its server modules
+// (node-environment-baseline.js); some of them (reached through next/navigation and
+// next/headers) patch console and how errors are inspected to use it, and without it the
+// first error a later test formats (a test name's %p) throws between tests.
+const scope = globalThis as { AsyncLocalStorage?: typeof AsyncLocalStorage };
+scope.AsyncLocalStorage ??= AsyncLocalStorage;
 
 // The server to create the database on: DATABASE_URL's (CI's service), else compose.dev.yml's.
 const serverUrl =
