@@ -1,0 +1,51 @@
+// One database per `bun test` run: created and migrated here, before any test file loads,
+// and dropped when the run ends. Tests share it and keep their data apart with random IDs.
+import { afterAll } from "bun:test";
+
+import { closeDb } from "@/lib/db";
+import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
+import { runMigrations } from "@/lib/db/migrate";
+
+// The server to create the database on: DATABASE_URL's (CI's service), else compose.dev.yml's.
+const serverUrl =
+  process.env.DATABASE_URL || "postgres://postgres:dev@127.0.0.1:5433/laptoplm";
+const name = `laptoplm_test_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+
+async function cleanUp(): Promise<void> {
+  await closeDb();
+  await dropDatabase(serverUrl, name);
+}
+
+try {
+  await createDatabase(serverUrl, name);
+} catch (error) {
+  let host = "DATABASE_URL";
+  try {
+    host = new URL(serverUrl).host;
+  } catch {
+    // An unparseable URL: the original error says so.
+  }
+  throw new Error(
+    `bun test needs Postgres at ${host} (docker compose -f compose.dev.yml up -d)`,
+    {
+      cause: error,
+    },
+  );
+}
+
+// Before anything calls dbEnv(): it reads the variable once and caches it.
+process.env.DATABASE_URL = databaseUrl(serverUrl, name);
+
+try {
+  await runMigrations();
+} catch (error) {
+  // The migration error is the one to see, not a failing cleanup's.
+  await cleanUp().catch((cleanupError: unknown) => {
+    console.error(`Could not drop ${name}:`, cleanupError);
+  });
+  throw error;
+}
+
+// Bun awaits this after the last file. Not when every file of the run failed to load: then
+// it exits before the drop finishes and the database stays (like a Ctrl-C'd run).
+afterAll(cleanUp);

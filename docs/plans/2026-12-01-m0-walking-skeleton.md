@@ -259,7 +259,10 @@ tests next to the lib files.
       - app and worker: `depends_on: migrate: condition: service_completed_successfully`,
         `env_file: .env` (compose's `.env` alone only feeds `${…}` in the
         YAML), `STORAGE_DIR=/data/files`, the volume `files` at `/data/files`.
-- [ ] `/api/health`: 200 `{ ok: true }` when `SELECT 1` works, else 503.
+- [ ] `/api/health`: 200 `{ ok: true }` when `SELECT 1` works, else 503. It must
+      `await connection()` (from `next/server`) first: with Cache Components a GET
+      route is prerendered at build time, where there is no database (found in
+      task 0.2's review).
 - [ ] Worker stub: logs "worker up", sleeps, exits cleanly on SIGTERM.
 - [ ] Verify locally: create the two external networks
       (`docker network create docler_default`, `… rustrak_default`), a local

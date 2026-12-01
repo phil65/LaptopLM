@@ -1,0 +1,21 @@
+# Postgres for local development and `bun test` (each run makes its own database here).
+# Port 5433 on the host, so it doesn't clash with another Postgres on 5432.
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_PASSWORD: dev
+      POSTGRES_DB: laptoplm
+    volumes:
+      # pg18 images keep their data in a versioned folder below /var/lib/postgresql.
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d laptoplm"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  postgres:
