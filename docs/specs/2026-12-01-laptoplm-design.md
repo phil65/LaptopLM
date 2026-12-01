@@ -134,6 +134,16 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
 - `source`: notebook, `kind` (file, url, text, note), title, `status`
   (queued, processing, ready, failed), error message, extracted Markdown,
   summary, file path, `selected` (the checkbox).
+  Metadata in columns, not as frontmatter in the text (it would end up in
+  the first chunk and between citations and their text): original and final
+  URL, site name, title, author, published date, language (from Readability,
+  OpenGraph or the PDF's properties, validated and length-capped: a page's
+  claims about itself are untrusted), fetched at, content type, size, page
+  count, content hash (duplicates, a later "refresh"), the extraction path
+  (Readability, Chromium, docler and its converter), and a note the user can
+  edit (for example "advertorial"). Prompts get a header per source built from
+  these columns (`[S3] title · site · date · note`); an exported `.md` gets
+  them as frontmatter.
 - `chunk`: source, notebook (denormalized, for filtering), position, text,
   `embedding vector(768)`, `tsvector` (config `simple`: sources can be
   English or German), start and end character offsets, page number.
