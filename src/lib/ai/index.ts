@@ -51,15 +51,22 @@ export type GenerateOptions = Signal & {
 // hundreds of chunks shouldn't run into the per-minute quota at once.
 const EMBED_PARALLEL_CALLS = 2;
 
-function checkDimensions(embedding: number[]): number[] {
-  // The column is vector(768): a model that answers with another size would only fail at
-  // the insert, far from the cause.
+// The column is vector(768): a model that answers with another size would only fail at
+// the insert, far from the cause. And unit length: gemini-embedding-2 answers so at 768
+// dimensions, gemini-embedding-001 (a setting away) with a norm of about 0.59 (both
+// measured), and retrieval by inner product or L2 distance ranks by length then. A zero
+// or non-finite vector has no direction (cosine distance NaN in pgvector): an error here.
+function unitVector(embedding: number[]): number[] {
   if (embedding.length !== EMBEDDING_DIMENSIONS) {
     throw new Error(
       `Embedding has ${embedding.length} dimensions, expected ${EMBEDDING_DIMENSIONS}`,
     );
   }
-  return embedding;
+  const norm = Math.hypot(...embedding);
+  if (!Number.isFinite(norm) || norm === 0) {
+    throw new Error(`An embedding of norm ${norm} can't be normalized`);
+  }
+  return embedding.map((value) => value / norm);
 }
 
 export function createAi(models: Models) {
@@ -83,7 +90,7 @@ export function createAi(models: Models) {
         },
         abortSignal: options.abortSignal,
       });
-      return embeddings.map(checkDimensions);
+      return embeddings.map(unitVector);
     },
 
     async embedQuery(text: string, options: Signal = {}): Promise<number[]> {
@@ -99,7 +106,7 @@ export function createAi(models: Models) {
         },
         abortSignal: options.abortSignal,
       });
-      return checkDimensions(embedding);
+      return unitVector(embedding);
     },
 
     async generateText(options: GenerateOptions): Promise<string> {

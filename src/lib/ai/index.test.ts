@@ -25,15 +25,17 @@ function replying(text: string): MockLanguageModelV4 {
   });
 }
 
-// Google's limit per call; each embedding's first value is its input's index.
-function embeddingModel(dimensions = 768): MockEmbeddingModelV4 {
+// Google's limit per call; each embedding is a unit vector along the dimension its input
+// names (unless `vector` makes it).
+function embeddingModel(
+  dimensions = 768,
+  vector = (value: string): number[] =>
+    Array.from({ length: dimensions }, (_, index) => (index === Number(value) ? 1 : 0)),
+): MockEmbeddingModelV4 {
   return new MockEmbeddingModelV4({
     maxEmbeddingsPerCall: 100,
     doEmbed: async ({ values }) => ({
-      embeddings: values.map((value) => [
-        Number(value),
-        ...Array.from({ length: dimensions - 1 }, () => 0),
-      ]),
+      embeddings: values.map((value) => vector(value)),
       warnings: [],
     }),
   });
@@ -62,7 +64,7 @@ describe("embeddings", () => {
 
     const vectors = await ai.embedDocuments(texts);
 
-    expect(vectors.map((vector) => vector[0])).toEqual(texts.map(Number));
+    expect(vectors.map((vector) => vector.indexOf(1))).toEqual(texts.map(Number));
     expect(embedding.doEmbedCalls.map((call) => call.values.length)).toEqual([
       100, 100, 50,
     ]);
@@ -84,11 +86,47 @@ describe("embeddings", () => {
     const embedding = embeddingModel();
     const vector = await createAi(models({}, embedding)).embedQuery("7");
     expect(vector).toHaveLength(768);
-    expect(vector[0]).toBe(7);
+    expect(vector[7]).toBe(1);
     expect(embedding.doEmbedCalls[0]!.providerOptions?.google).toEqual({
       outputDimensionality: 768,
       taskType: "RETRIEVAL_QUERY",
     });
+  });
+
+  test("normalized to length 1, whatever the model returns (M1 review)", async () => {
+    // gemini-embedding-001 cut to 768 dimensions answers with a norm of about 0.59
+    // (measured); gemini-embedding-2 with 1. Search by inner product or L2 needs 1.
+    const scaled = createAi(
+      models(
+        {},
+        embeddingModel(768, (value) =>
+          Array.from({ length: 768 }, (_, index) =>
+            index === 0 ? 3 * Number(value) : index === 1 ? 4 * Number(value) : 0,
+          ),
+        ),
+      ),
+    );
+    for (const vector of [
+      ...(await scaled.embedDocuments(["1", "0.1"])),
+      await scaled.embedQuery("2"),
+    ]) {
+      expect(vector[0]).toBeCloseTo(0.6, 12);
+      expect(vector[1]).toBeCloseTo(0.8, 12);
+      expect(Math.hypot(...vector)).toBeCloseTo(1, 12);
+    }
+  });
+
+  test("a zero or non-finite vector fails here, not as NaN in a search", async () => {
+    for (const bad of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const ai = createAi(
+        models(
+          {},
+          embeddingModel(768, () => Array.from({ length: 768 }, () => bad)),
+        ),
+      );
+      await expect(ai.embedDocuments(["1"])).rejects.toThrow("can't be normalized");
+      await expect(ai.embedQuery("1")).rejects.toThrow("can't be normalized");
+    }
   });
 
   test("another size fails here, not at the insert", async () => {
