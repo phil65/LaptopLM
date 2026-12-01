@@ -1,13 +1,16 @@
-# Production on phil65.cloud (compose project `laptoplm`, /opt/laptoplm). Needs a `.env`
-# next to it: its POSTGRES_* feed the `${…}` below, and `env_file` hands the whole file to
-# app, worker and migrate (see .env.example; DATABASE_URL's host is `laptoplm-postgres`).
-# Local development uses compose.dev.yml instead.
+# Production on phil65.cloud (compose project `laptoplm`, /opt/laptoplm), deployed by
+# scripts/deploy.sh. Needs a `.env` next to it: its POSTGRES_* feed the `${…}` below, and
+# `env_file` hands the whole file to app, worker and migrate (see .env.example;
+# DATABASE_URL's host is `laptoplm-postgres`). Local development uses compose.dev.yml.
 #
 # Service names become DNS aliases on every network a service joins, and app and worker
 # also join shared networks (rustrak_default, docler_default), so every name carries the
 # project's prefix: a plain `app` or `worker` would be registered there, and a plain
 # `postgres` (on this project's network only) could still resolve, from app or worker, to
 # another project's `postgres` on a shared network.
+
+# The project's name whatever the folder: it prefixes containers, volumes and networks.
+name: laptoplm
 
 # app, worker and migrate run one image. Each of them names the build, so
 # `up --build <any of them>` rebuilds it, and none tries to pull `laptoplm:local`.
@@ -20,6 +23,8 @@ x-laptoplm: &laptoplm
   env_file: .env
   environment:
     STORAGE_DIR: /data/files
+    # The deployed commit (deploy.sh), the error reports' release; empty when unset.
+    APP_COMMIT: ${APP_COMMIT:-}
   volumes:
     - files:/data/files
   depends_on:

@@ -1,0 +1,7 @@
+# LaptopLM (/opt/laptoplm, compose project laptoplm): the app listens on 127.0.0.1:3100
+# The source of truth for /etc/caddy/sites/laptoplm.phil65.cloud.caddy on the server;
+# installed by hand (copy, `caddy validate`, `systemctl reload caddy`), not by deploy.sh.
+laptoplm.phil65.cloud {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3100
+}

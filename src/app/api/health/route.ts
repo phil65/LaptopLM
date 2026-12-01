@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { connection } from "next/server";
 
 import { getDb } from "@/lib/db";
+import { observabilityEnv } from "@/lib/env";
 
 const headers = { "Cache-Control": "no-store" };
 
@@ -37,14 +38,18 @@ function ping(): Promise<void> {
   return inFlight;
 }
 
-// For the container healthcheck (and deploy.sh): up means the database answers.
+// For the container healthcheck (and deploy.sh): up means the database answers. The
+// commit tells deploy.sh that the new version is the one answering.
 export async function GET() {
   // With Cache Components a GET route is prerendered at build time, where there is no
   // database; this makes it run per request.
   await connection();
   try {
     await ping();
-    return Response.json({ ok: true }, { headers });
+    return Response.json(
+      { ok: true, commit: observabilityEnv().APP_COMMIT ?? null },
+      { headers },
+    );
   } catch (error) {
     // The reason goes to the log only: the endpoint is public.
     console.error("Health check failed:", error);

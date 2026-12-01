@@ -48,3 +48,19 @@ export const authEnv = lazyEnv(
 );
 
 export type AuthEnv = ReturnType<typeof authEnv>;
+
+// Compose passes `APP_COMMIT=${APP_COMMIT:-}`, so "not set" can arrive as "".
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === "" ? undefined : value), schema.optional());
+
+export const observabilityEnv = lazyEnv(
+  "observability",
+  z.object({
+    // Rustrak (Sentry protocol), server side only: http://<key>@rustrak:8080/<project> in
+    // the containers. Unset, nothing is reported (development, CI, tests).
+    SENTRY_DSN: optional(z.url({ protocol: /^https?$/ })),
+    // The deployed git commit (deploy.sh), the events' release.
+    APP_COMMIT: optional(z.string().regex(/^[0-9a-f]{7,40}$/)),
+    NODE_ENV: z.string().optional(),
+  }),
+);
