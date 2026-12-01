@@ -44,7 +44,49 @@ export type ExtractOptions = {
   fetch?: Fetcher;
   docler?: DoclerClient;
   generate?: Generate;
+  pageLabels?: (pdf: Uint8Array) => Promise<(string | null)[] | null>;
+  labelsTimeoutMs?: number;
 };
+
+// pdf.js reads the labels while docler converts, which takes longer; a crafted PDF can keep
+// pdf.js waiting after docler is done. (One that keeps it computing blocks the process, which
+// no timer can stop: the page cap in ../page-labels.ts bounds that.)
+export const LABELS_TIMEOUT_MS = 30_000;
+
+// The labels, or null once `ms` have passed; a cancellation rejects with its reason.
+function labelsWithin(
+  labels: Promise<(string | null)[] | null>,
+  ms: number,
+  signal: AbortSignal | undefined,
+): Promise<(string | null)[] | null> {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancelled);
+    };
+    const cancelled = () => {
+      done();
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      done();
+      console.warn(`The PDF's page labels took over ${ms} ms; going on without them`);
+      resolve(null);
+    }, ms);
+    if (signal?.aborted) return cancelled();
+    signal?.addEventListener("abort", cancelled, { once: true });
+    labels.then(
+      (value) => {
+        done();
+        resolve(value);
+      },
+      () => {
+        done();
+        resolve(null);
+      },
+    );
+  });
+}
 
 const TYPES_BY_CONTENT_TYPE = new Map<string, SniffedType>(
   Object.entries(CONTENT_TYPES).map(([type, contentType]) => [
@@ -101,12 +143,17 @@ async function convertBytes(
   // labels are an extra and never fail the source (readPageLabels returns null rather than
   // rejecting; the catch keeps it so): docler's error is the one the user sees, and
   // nothing waits for the labels when docler fails.
+  const readLabels = options.pageLabels ?? readPageLabels;
   const labels =
-    type === "pdf" ? readPageLabels(bytes).catch(() => null) : Promise.resolve(null);
+    type === "pdf" ? readLabels(bytes).catch(() => null) : Promise.resolve(null);
   const document = await (options.docler ?? docler()).convert(bytes, type, {
     signal: options.signal,
   });
-  const pageLabels = await labels;
+  const pageLabels = await labelsWithin(
+    labels,
+    options.labelsTimeoutMs ?? LABELS_TIMEOUT_MS,
+    options.signal,
+  );
   return {
     markdown: document.markdown,
     meta: {

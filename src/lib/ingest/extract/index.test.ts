@@ -81,6 +81,9 @@ beforeEach(() => {
   docler.reply((_request, res) => json(res, 200, convertResponse(doclerMarkdown)));
 });
 
+// pdf.js waiting for good on a crafted PDF.
+const stalled = () => new Promise<never>(() => {});
+
 describe("extract: files", () => {
   test("a small PDF through docler: Markdown with page markers, pages, labels", async () => {
     const result = await extract(
@@ -184,6 +187,32 @@ describe("extract: review fixes", () => {
         "The converter is busy, try again.",
       );
     }
+  });
+
+  test("labels that never come: a bounded wait, and a cancellation ends it (M1 review)", async () => {
+    const input = { kind: "file" as const, bytes: pdf, contentType: "application/pdf" };
+    const begun = Date.now();
+    const result = await extract(input, {
+      ...options,
+      pageLabels: stalled,
+      labelsTimeoutMs: 50,
+    });
+    expect(Date.now() - begun).toBeLessThan(2000);
+    expect(result.pageLabels).toBeUndefined();
+    expect(result.meta.pageCount).toBe(6);
+
+    const cancel = new AbortController();
+    const reason = new Error("lease lost");
+    const pending = extract(input, {
+      ...options,
+      signal: cancel.signal,
+      pageLabels: async () => {
+        // docler is done by then (it answers at once); the job is cancelled.
+        setTimeout(() => cancel.abort(reason), 100);
+        return stalled();
+      },
+    }).catch((e: unknown) => e);
+    expect(await pending).toBe(reason);
   });
 
   test("Gemini's Markdown is sanitized (review 4)", async () => {
