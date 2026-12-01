@@ -58,11 +58,12 @@ function definitions(root: Root): Map<string, string> {
   const stack: Nodes[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    // The first definition of a label wins, as in CommonMark.
+    // The first definition of a label wins, as in CommonMark: visited in document order
+    // (children pushed last to first), or a safe later one would hide an unsafe first.
     if (node.type === "definition" && !urls.has(node.identifier)) {
       urls.set(node.identifier, node.url);
     }
-    if ("children" in node) stack.push(...(node.children as Nodes[]));
+    if ("children" in node) stack.push(...(node.children as Nodes[]).toReversed());
   }
   return urls;
 }
@@ -121,8 +122,12 @@ function sanitizeOnce(markdown: string): string {
 }
 
 // Taking a link apart can leave text that parses into something new (rarely: brackets
-// around it); a second pass sees that. Past these, every image opener is escaped.
+// around it); a second pass sees that. Links nested deeper than the passes (one layer
+// goes per pass) are hostile: then every bracket and angle bracket is escaped, and the
+// backslashes too, so that none of the escapes is undone. No link, image or autolink can
+// open then (a bare URL can, but GFM makes links of http(s), www and email only).
 const MAX_PASSES = 3;
+const OPENERS = /[\\[<]/g;
 
 /** Markdown with images as their alt text and only http(s)/mailto links. */
 export function sanitizeMarkdown(markdown: string): string {
@@ -134,7 +139,7 @@ export function sanitizeMarkdown(markdown: string): string {
     if (next === text) return text;
     text = next;
   }
-  return sanitizeOnce(text) === text ? text : text.replaceAll("![", "!\\[");
+  return sanitizeOnce(text) === text ? text : text.replaceAll(OPENERS, "\\$&");
 }
 
 // Generated texts that may carry emphasis and nothing else (the notebook summary): a

@@ -39,6 +39,34 @@ describe("sanitizeMarkdown", () => {
     );
   });
 
+  test("of two definitions of a label the first counts, as in CommonMark (M1 review)", () => {
+    // Visited last to first, the safe second definition used to decide.
+    const markdown = [
+      "[click][x]",
+      "",
+      // oxlint-disable-next-line no-script-url -- the input under test
+      "[x]: javascript:alert(1)",
+      "[x]: https://example.com",
+    ].join("\n");
+    const result = sanitizeMarkdown(markdown);
+    expect(result).toStartWith("click\n");
+    expect(links(result)).toEqual([]);
+  });
+
+  test("past the passes, no unsafe link or autolink is left (M1 review)", () => {
+    const inputs = [
+      "[[[[click](javascript:1)](javascript:2)](javascript:3)](javascript:4)",
+      "<[[[](javascript:1)](javascript:2)](javascript:3)javascript:alert(1)>",
+      `${"[".repeat(20)}x${"](javascript:1)".repeat(20)}`,
+      "[[[[![i](https://e.example/a.png)](javascript:1)](javascript:2)](javascript:3)](https://ok.example)",
+    ];
+    for (const input of inputs) {
+      const result = sanitizeMarkdown(input);
+      for (const url of links(result)) expect(url).toStartWith("https://");
+      expect(nodeTypes(result).has("image")).toBe(false);
+    }
+  });
+
   test("an image inside an unsafe link: both go", () => {
     expect(sanitizeMarkdown("[![logo](https://a.example/l.png)](javascript:x)")).toBe(
       "logo",
@@ -115,6 +143,29 @@ function nodeTypes(markdown: string): Set<string> {
     if ("children" in node) stack.push(...(node.children as Nodes[]));
   }
   return types;
+}
+
+// The targets of every link the renderer would make.
+function links(markdown: string): string[] {
+  const root = fromMarkdown(markdown, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  });
+  const definitions = new Map<string, string>();
+  const found: (Nodes & { type: "link" | "linkReference" })[] = [];
+  const stack: Nodes[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+    if (node.type === "link" || node.type === "linkReference") found.push(node);
+    if ("children" in node) stack.push(...(node.children as Nodes[]).toReversed());
+  }
+  return found.flatMap((node) => {
+    const url = node.type === "link" ? node.url : definitions.get(node.identifier);
+    return url === undefined ? [] : [url];
+  });
 }
 
 describe("inlineEmphasisOnly", () => {
