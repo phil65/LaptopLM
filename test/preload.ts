@@ -11,7 +11,9 @@ import { runMigrations } from "@/lib/db/migrate";
 // Next.js puts AsyncLocalStorage on globalThis before it loads its server modules
 // (node-environment-baseline.js); some of them (reached through next/navigation and
 // next/headers) patch console and how errors are inspected to use it, and without it the
-// first error a later test formats (a test name's %p) throws between tests.
+// first error a later test formats (a test name's %p) throws between tests. Only tests
+// get it: the worker runs under plain Bun without it, so the code it loads may not import
+// next/* (the worker override in .oxlintrc.json).
 const scope = globalThis as { AsyncLocalStorage?: typeof AsyncLocalStorage };
 scope.AsyncLocalStorage ??= AsyncLocalStorage;
 

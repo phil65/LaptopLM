@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
-import { escapeMarkdown, safeLinkTarget, sanitizeMarkdown } from "./markdown";
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
+
+import {
+  escapeMarkdown,
+  inlineEmphasisOnly,
+  safeLinkTarget,
+  sanitizeMarkdown,
+} from "./markdown";
 
 describe("sanitizeMarkdown", () => {
   test("images become their alt text (review 4: a transcribed image)", () => {
@@ -87,5 +97,83 @@ describe("safeLinkTarget", () => {
 describe("escapeMarkdown", () => {
   test("syntax characters escaped, whitespace collapsed", () => {
     expect(escapeMarkdown(" ![x](y)\n*z* ")).toBe("\\!\\[x\\]\\(y\\) \\*z\\*");
+  });
+});
+
+// What the renderer could make of it: only text, bold, italics and code spans.
+function nodeTypes(markdown: string): Set<string> {
+  const types = new Set<string>();
+  const stack: Nodes[] = [
+    fromMarkdown(markdown, {
+      extensions: [gfm()],
+      mdastExtensions: [gfmFromMarkdown()],
+    }),
+  ];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    types.add(node.type);
+    if ("children" in node) stack.push(...(node.children as Nodes[]));
+  }
+  return types;
+}
+
+describe("inlineEmphasisOnly", () => {
+  test("bold and italics stay; a link becomes its text (review of 1.7, 4)", () => {
+    expect(
+      inlineEmphasisOnly(
+        "Plates **move** _slowly_. [Read more](https://evil.example/?d=x) [a][r]\n\n" +
+          "[r]: https://evil.example/",
+      ),
+    ).toBe("Plates **move** *slowly*. Read more a");
+  });
+
+  test("bare URLs and email addresses (GFM links) become code spans", () => {
+    expect(
+      inlineEmphasisOnly(
+        "See https://evil.example/a_b?q=1, www.evil.example, a@b.example " +
+          "and <https://auto.example> or **https://evil.example/x**.",
+      ),
+    ).toBe(
+      "See `https://evil.example/a_b?q=1`, `www.evil.example`, `a@b.example` " +
+        "and `https://auto.example` or **`https://evil.example/x`**.",
+    );
+  });
+
+  test("blocks, images, HTML and code become escaped text on one line", () => {
+    expect(
+      inlineEmphasisOnly(
+        "# Title\n\n- item *one*\n- ![alt](https://e.example/x.png) <b>hi</b> `a*b` ~~x~~",
+      ),
+    ).toBe("Title item *one* alt \\<b>hi\\</b> a\\*b x");
+    expect(inlineEmphasisOnly("1. first\n2. second")).toBe("first second");
+    expect(inlineEmphasisOnly("\\# not a heading")).toBe("\\# not a heading");
+    expect(inlineEmphasisOnly("2026\\. A year")).toBe("2026\\. A year");
+  });
+
+  test("whatever goes in, only text, emphasis and code spans come out", () => {
+    const inputs = [
+      '[x](javascript:alert(1)) [y](https://e.example "t") <a href=x>z</a>',
+      "> quote\n\n| a | b |\n| - | - |\n| [c](https://e.example) | d |",
+      "[^1] text\n\n[^1]: https://evil.example",
+      "**[bold link](https://e.example)** *https://e.example*",
+      "``` js\ncode https://e.example\n```",
+      "text\\\n[x]\u200B(https://e.example) ![](https://e.example/a.png)",
+      "- [ ] task https://e.example",
+    ];
+    for (const input of inputs) {
+      const output = inlineEmphasisOnly(input);
+      const types = nodeTypes(output);
+      for (const type of types) {
+        expect([
+          "root",
+          "paragraph",
+          "text",
+          "strong",
+          "emphasis",
+          "inlineCode",
+        ]).toContain(type);
+      }
+      expect(inlineEmphasisOnly(output)).toBe(output);
+    }
   });
 });

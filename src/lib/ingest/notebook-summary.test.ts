@@ -193,18 +193,21 @@ describe("the ready path", () => {
     });
   });
 
-  test("the summary is sanitized Markdown: bold stays, images and unsafe links go", async () => {
+  test("the summary keeps only emphasis: images, links and other Markdown go", async () => {
     const { notebook } = await setup();
     await addSource(notebook.id, { title: "Plates" });
     const { generate } = model({
       ...ANSWER,
       summary:
-        "About **plates**.\n\nSee ![tracker](https://evil.example/x.png) and " +
-        "[this](javascript:alert(1)) or [that](https://example.org/a).\u202E",
+        "# About **plates** and *rifts*.\n\nSee ![tracker](https://evil.example/x.png) " +
+        "and [this](javascript:alert(1)) or [that](https://example.org/a).\u202E " +
+        // An injected source's way out (review of 1.7, 4): a link carrying what was read.
+        "[Read more](https://evil.example/?d=x) https://evil.example/?d=y",
     });
     expect(await summarize(notebook.id, generate)).toBe("done");
     expect((await notebookRow(notebook.id))!.summary).toBe(
-      "About **plates**. See tracker and this or [that](https://example.org/a).",
+      "About **plates** and *rifts*. See tracker and this or that. Read more " +
+        "`https://evil.example/?d=y`",
     );
   });
 });
@@ -337,6 +340,60 @@ describe("failures", () => {
     expect((await notebookRow(notebook.id))!.summary).toBe("Old summary");
   });
 
+  test("an answer with nothing left after sanitizing counts as a failed attempt", async () => {
+    const notebook = await withOldSummary();
+    const images = "![](https://evil.example/a.png) ![](https://evil.example/b.png)";
+    expect(
+      await summarize(notebook.id, model({ ...ANSWER, summary: images }).generate),
+    ).toBe("retrying");
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: "Old summary",
+      summaryStatus: "pending",
+    });
+  });
+
+  test("a failure while another run is queued leaves the summary pending (review of 1.7, 2)", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const { notebook } = await setup();
+    await addSource(notebook.id, { title: "First" });
+    const outcome = await summarize(notebook.id, async () => {
+      // A second source becomes ready meanwhile and queues the next run.
+      await getDb().transaction(async (tx) => {
+        await lockNotebook(tx, notebook.id);
+        await tx.insert(schema.source).values({
+          notebookId: notebook.id,
+          kind: "text",
+          status: "ready",
+          title: "Second",
+          summary: "About Second.",
+        });
+        await summarizeWhenSettled(tx, notebook.id);
+      });
+      throw providerError(400);
+    });
+    expect(outcome).toBe("failed");
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("pending");
+    expect(
+      (await summaryJobs(notebook.id)).filter((row) => row.status === "queued"),
+    ).toHaveLength(1);
+
+    expect(await summarize(notebook.id, model().generate)).toBe("done");
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("ready");
+  });
+
+  test("a failure while a source is still pending leaves the summary pending", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const { notebook } = await setup();
+    await addSource(notebook.id, { title: "First" });
+    const outcome = await summarize(notebook.id, async () => {
+      // Added meanwhile: its ingestion will queue the summary when it's done.
+      await addSource(notebook.id, { title: "Second", status: "processing" });
+      throw providerError(400);
+    });
+    expect(outcome).toBe("failed");
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("pending");
+  });
+
   test("a late failure doesn't mark a newer summary failed", async () => {
     using _ = spyOn(console, "warn").mockImplementation(() => {});
     const { notebook } = await setup();
@@ -441,7 +498,14 @@ describe("a source settling while the summary runs", () => {
       signal: new AbortController().signal,
     });
     expect(outcome).toBe("done");
-    expect((await notebookRow(notebook.id))!.summary).toBe("Both.");
+    // The newer run's result stands, settled: not pending again, no run queued for it.
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: "Both.",
+      summaryStatus: "ready",
+    });
+    expect(
+      (await summaryJobs(notebook.id)).filter((row) => row.status === "queued"),
+    ).toEqual([]);
   });
 });
 

@@ -230,6 +230,83 @@
           }
         ]
       }
+    },
+    {
+      // The worker runs our modules under plain Bun, outside Next.js. Next's server modules
+      // (next/headers, next/navigation, ...) need Next's runtime: loaded there, they patch
+      // console and error printing to use an AsyncLocalStorage on globalThis that only Next
+      // provides, and the first logged error throws. So nothing the worker loads imports
+      // them: these are the files its import graph reaches (test/preload.ts gives tests the
+      // global, since tests do load such modules). db and storage: below, Bun allowed.
+      "files": [
+        "src/worker/**",
+        "src/lib/jobs/**",
+        "src/lib/ingest/**",
+        "src/lib/ai/**",
+        "src/lib/fetch/**",
+        "src/lib/notebooks/access.ts",
+        "src/lib/env.ts",
+        "src/lib/observability.ts",
+        "src/lib/sniff.ts"
+      ],
+      "excludeFiles": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "bun",
+                "message": "Bun is only used behind src/lib/db and src/lib/storage."
+              },
+              {
+                "name": "next",
+                "allowTypeImports": true,
+                "message": "The worker runs outside Next.js (.oxlintrc.json says why)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["bun:*"],
+                "message": "Bun is only used behind src/lib/db and src/lib/storage."
+              },
+              {
+                "group": ["next/*", "@next/*", "@sentry/nextjs"],
+                // Types are erased: nothing loads at runtime.
+                "allowTypeImports": true,
+                "message": "The worker runs outside Next.js (.oxlintrc.json says why)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The same for the worker's two Bun modules, which may import Bun.
+      "files": ["src/lib/db/**", "src/lib/storage/**"],
+      "excludeFiles": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "next",
+                "allowTypeImports": true,
+                "message": "The worker runs outside Next.js (.oxlintrc.json says why)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["next/*", "@next/*", "@sentry/nextjs"],
+                // Types are erased: nothing loads at runtime.
+                "allowTypeImports": true,
+                "message": "The worker runs outside Next.js (.oxlintrc.json says why)."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { generateObject, type GenerateOptions } from "@/lib/ai";
@@ -9,7 +9,7 @@ import type { Tx } from "@/lib/jobs/queue";
 import { defineJob, JobError } from "@/lib/jobs/registry";
 import { lockNotebook } from "@/lib/notebooks/access";
 
-import { sanitizeMarkdown } from "./extract/markdown";
+import { inlineEmphasisOnly, sanitizeMarkdown } from "./extract/markdown";
 import { cleanText, MAX_SITE, MAX_TITLE } from "./extract/meta";
 import { modelFailure } from "./model-failure";
 import { NOTEBOOK_SUMMARY, summarizeWhenSettled } from "./queue";
@@ -27,7 +27,7 @@ import {
 // summaries came from untrusted documents: they go into the prompt as delimited data, and
 // what the model makes of them is cleaned here and rendered safely.
 
-const { notebook, source } = schema;
+const { job, notebook, source } = schema;
 
 export const MESSAGES = {
   busy: "Summarizing the notebook failed, try again.",
@@ -168,11 +168,24 @@ export function cleanEmoji(value: string): string | null {
   return first;
 }
 
-/** The model's answer as stored: one Markdown paragraph, sanitized; capped questions. */
+// Printable first (dropping a zero-width character between `]` and `(` would make a link
+// after the sanitizing), then sanitized and reduced to emphasis, and only then cut and
+// trimmed: cut first, half a link or image could stay behind as raw syntax. Generous before
+// the cut, so the parsing has a bound.
+function cleanSummaryMarkdown(value: string): string {
+  const printable = cleanText(value, 4 * MAX_SUMMARY);
+  if (printable === null) return "";
+  return cleanText(inlineEmphasisOnly(sanitizeMarkdown(printable)), MAX_SUMMARY) ?? "";
+}
+
+/**
+ * The model's answer as stored: one line of Markdown with bold and italics only (no links:
+ * an injected source could have the model carry what it read elsewhere), "" for nothing
+ * left; capped questions.
+ */
 export function cleanNotebookSummary(raw: RawNotebookSummary): NotebookSummary {
-  const text = cleanText(raw.summary, MAX_SUMMARY);
   return {
-    summary: text === null ? "" : sanitizeMarkdown(text),
+    summary: cleanSummaryMarkdown(raw.summary),
     questions: cleanList(raw.questions, MAX_QUESTION, MAX_QUESTIONS),
     emoji: cleanEmoji(raw.emoji),
   };
@@ -187,8 +200,10 @@ type Written = Pick<schema.Notebook, "summary" | "suggestedQuestions" | "summary
 // Writes the result under the notebook's lock if the notebook still exists and its ready
 // sources are still the ones the result was made from. Changed meanwhile (a source became
 // ready or was removed while the model wrote), the result is stale: the change queued a
-// newer run (and here it's queued again, in case a change didn't), which writes instead.
-// So the run with the newest sources wins, whichever finishes last.
+// newer run, which writes instead. While the summary is still pending it's queued again
+// here, in case a change didn't (deduplicated against the queued one); settled (ready,
+// none, failed), a newer run has finished already, from the current sources. So the run
+// with the newest sources wins, whichever finishes last.
 async function write(
   notebookId: string,
   used: SummarySource[],
@@ -199,7 +214,11 @@ async function write(
     if (!(await lockNotebook(tx, notebookId))) return;
     const current = await readySources(tx, notebookId);
     if (JSON.stringify(current) !== JSON.stringify(used)) {
-      await summarizeWhenSettled(tx, notebookId);
+      const [row] = await tx
+        .select({ status: notebook.summaryStatus })
+        .from(notebook)
+        .where(eq(notebook.id, notebookId));
+      if (row?.status === "pending") await summarizeWhenSettled(tx, notebookId);
       return;
     }
     await tx
@@ -258,7 +277,8 @@ export function createNotebookSummaryJob(
       signal.throwIfAborted();
 
       const result = cleanNotebookSummary(raw);
-      // An answer without a summary is an invalid one: the next attempt may do better.
+      // An answer without a summary (or with nothing left of it) is an invalid one: the
+      // next attempt may do better.
       if (result.summary === "") throw new JobError(MESSAGES.busy, { retryable: true });
       await write(
         notebookId,
@@ -272,13 +292,42 @@ export function createNotebookSummaryJob(
       );
     },
 
-    // The previous summary (if any) stays, marked failed. Only over "pending": a run that
-    // finished after this one was queued has written the newer state already.
+    // The previous summary (if any) stays, marked failed, unless another run will settle
+    // the status: one queued or running (this job's own row is failed by now), or one that a
+    // source still pending queues when it's done. Only over "pending": a run that finished
+    // after this one was queued has written the newer state already. Under the notebook's
+    // lock, which the trigger holds too: a run it queues is seen here, or comes after.
     async onFailed({ notebookId }) {
-      await getDb()
-        .update(notebook)
-        .set({ summaryStatus: "failed", updatedAt: keepUpdatedAt })
-        .where(and(eq(notebook.id, notebookId), eq(notebook.summaryStatus, "pending")));
+      await getDb().transaction(async (tx) => {
+        if (!(await lockNotebook(tx, notebookId))) return;
+        const [other] = await tx
+          .select({ id: job.id })
+          .from(job)
+          .where(
+            and(
+              eq(job.type, NOTEBOOK_SUMMARY),
+              inArray(job.status, ["queued", "running"]),
+              sql`${job.payload} ->> 'notebookId' = ${notebookId}`,
+            ),
+          )
+          .limit(1);
+        if (other) return;
+        const [pending] = await tx
+          .select({ id: source.id })
+          .from(source)
+          .where(
+            and(
+              eq(source.notebookId, notebookId),
+              inArray(source.status, ["queued", "processing"]),
+            ),
+          )
+          .limit(1);
+        if (pending) return;
+        await tx
+          .update(notebook)
+          .set({ summaryStatus: "failed", updatedAt: keepUpdatedAt })
+          .where(and(eq(notebook.id, notebookId), eq(notebook.summaryStatus, "pending")));
+      });
     },
   });
 }

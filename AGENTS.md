@@ -56,6 +56,10 @@ CI runs those, `bun test`, the build and `bun e2e`.
     with a string literal, `javascript:` URLs;
   - no `console.log` in `src/app`, `src/components`, `src/lib` (`console.error`
     and `warn` are fine; the worker, scripts and `migrate.ts` log).
+  - no `next` or `next/*` imports (types are fine) in what the worker loads
+    (`src/worker`, `src/lib/jobs`, `ingest`, `ai`, `fetch`, `db`, `storage`
+    and a few single files): it runs under plain Bun, where Next's server
+    modules break logging.
   - E2E files (`e2e/*.e2e.ts`) take `test` and `expect` from `e2e/fixtures.ts`,
     whose `test` fails on any Content Security Policy violation.
 - `bun check` (`tsconfig.json`): `strict`, `noUncheckedIndexedAccess`,
