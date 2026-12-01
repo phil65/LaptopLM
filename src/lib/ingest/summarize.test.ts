@@ -99,4 +99,17 @@ describe("summarize", () => {
     const boundary = /<source-([0-9a-f]{16})>/.exec(seen!.prompt as string)?.[1];
     expect(seen?.instructions).toBe(instructions(boundary!));
   });
+
+  test("an answer without a summary is an invalid one: rejected, so the job retries (M1 review)", async () => {
+    for (const summary of ["", "  \u200B\n "]) {
+      const result = summarize(
+        { text: "Plate tectonics.", title: "Rocks" },
+        {
+          generate: async () => ({ summary, topics: ["Rocks"], questions: ["Why?"] }),
+        },
+      );
+      // oxlint-disable-next-line no-await-in-loop -- one answer after another
+      await expect(result).rejects.toThrow("no summary");
+    }
+  });
 });

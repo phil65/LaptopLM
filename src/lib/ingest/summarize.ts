@@ -140,5 +140,10 @@ export async function summarize(
     maxOutputTokens: MAX_OUTPUT_TOKENS,
     abortSignal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
   });
-  return cleanSummary(raw);
+  const summary = cleanSummary(raw);
+  // Nothing left of the summary (a flaky answer, or an injected source's doing): an
+  // invalid answer, like one that misses the schema. The job retries it (modelFailure's
+  // "busy"), as the notebook summary does, rather than store a source without one.
+  if (summary.summary === "") throw new Error("The model's answer has no summary");
+  return summary;
 }
