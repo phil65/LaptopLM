@@ -167,7 +167,15 @@ const httpUrl = z
   // URL parsing would percent-encode them, but the URL as entered is what's stored (and
   // Postgres refuses NUL in text).
   .regex(/^\P{Cc}*$/u, "A URL can't contain control characters")
-  .pipe(z.url({ protocol: /^https?$/, message: "Enter a URL starting with http(s)://" }));
+  .pipe(z.url({ protocol: /^https?$/, message: "Enter a URL starting with http(s)://" }))
+  // The fetch refuses them (src/lib/fetch/guarded.ts): a password would be stored and
+  // shown, and `https://trusted.org@evil.example` names another host than it seems to.
+  .refine((url) => {
+    // Also called after the URL check failed: that one's issue then stands alone.
+    if (!URL.canParse(url)) return true;
+    const parsed = new URL(url);
+    return parsed.username === "" && parsed.password === "";
+  }, "A URL can't contain a user name or password");
 
 const MAX_TITLE = 200;
 const MAX_NOTE = 1000;

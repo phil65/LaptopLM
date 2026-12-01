@@ -118,6 +118,10 @@ describe("adding sources", () => {
       ["ftp://example.com/file"],
       ["https://example.com", "not a url"],
       [`https://example.com/${"a".repeat(2100)}`],
+      // The fetch refuses credentials (M1 review): refused here, not stored and failed.
+      ["https://alice:s3cret@example.com/doc.pdf"],
+      ["https://trusted.org@evil.example/page"],
+      ["https://:pw@example.com/"],
     ]) {
       // oxlint-disable-next-line no-await-in-loop -- one case after another
       await expect(addUrlSources(user.id, notebook.id, urls, LIMITS)).rejects.toThrow(
