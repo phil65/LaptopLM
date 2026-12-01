@@ -3,10 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+    # Docs only: nothing to test, and a run would cancel the one in progress.
+    paths-ignore: &docs
+      - "docs/**"
+      - "AGENTS.md"
+      - "README.md"
   # Pull requests from branches of this repository. Fork pull requests don't run on a
   # private repository by default, and must not: the runner is the owner's server.
   pull_request:
     branches: [main]
+    paths-ignore: *docs
   workflow_dispatch:
 
 concurrency:
