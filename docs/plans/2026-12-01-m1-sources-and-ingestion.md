@@ -42,6 +42,10 @@ rendering), Architecture (job queue). Reference for the UI:
   `images`; response `{ document: { content, title, author, created, … },
   images, chunks }`. docling marks page breaks as
   `<!-- docler:page_break {"next_page":N} -->` with physical page numbers.
+  Up to 2.5.2 docler counted docling's breaks instead of reading their page
+  numbers, so pages after a blank one were numbered too low (found in task
+  1.4); fixed in docler 2.5.3, which runs on phil65.cloud since 2026-12-01
+  (a 7-page PDF with a blank page gives markers 1 to 7).
   Locally there is a docler at `localhost:9090` (Contexter's dev stack).
 - Bun 1.4.5 supports `sql.listen`/`sql.notify` (`bun-types/sql.d.ts`).
 - Source lists in `docs/research/example-notebooks/` noted: EUR-Lex answers a
