@@ -103,6 +103,9 @@ Those marked (lint) are checked; the rest is on you and the reviews.
   `requireApiUser()` and return the `Response` it gives without a session (a 401
   JSON body, which a client's `fetch` can act on; a redirect it would follow).
   The proxy only sees that a session cookie exists.
+- Mutating route handlers (`POST`, `PUT`, `PATCH`, `DELETE`) call
+  `requireSameOrigin(request)` first (`src/lib/auth/session.ts`): a 403 for
+  another origin (CSRF, defense in depth).
 - Every access to a notebook and what's in it goes through
   `requireNotebook(userId, id)`; another user's ID gives 404.
 - Sources, and what models make of them, are untrusted: the spec's Security

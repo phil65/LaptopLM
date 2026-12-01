@@ -1,4 +1,4 @@
-import { beforeAll, expect, mock, test } from "bun:test";
+import { beforeAll, describe, expect, mock, test } from "bun:test";
 
 // headers() only works inside a Next request; here it returns the test's own. The rest of
 // the module stays real (nextCookies() imports it too).
@@ -10,7 +10,7 @@ await mock.module("next/headers", () => ({
 }));
 
 const { getAuth } = await import("./server");
-const { requireApiUser } = await import("./session");
+const { requireApiUser, requireSameOrigin } = await import("./session");
 
 const BASE_URL = "http://localhost:3000";
 
@@ -54,4 +54,53 @@ test("with a session it returns the user", async () => {
   const user = await requireApiUser();
   expect(user).not.toBeInstanceOf(Response);
   expect(user).toMatchObject({ id: response?.user.id, isAnonymous: true });
+});
+
+describe("requireSameOrigin", () => {
+  const OWN = "https://laptoplm.example";
+
+  function post(headers: Record<string, string>) {
+    return new Request(`${OWN}/api/notebooks/x/sources/upload`, {
+      method: "POST",
+      headers,
+    });
+  }
+
+  test.each([
+    ["another origin", { origin: "https://evil.example" }],
+    ["another port", { origin: "https://laptoplm.example:8443" }],
+    ["http instead of https", { origin: "http://laptoplm.example" }],
+    ["an opaque origin", { origin: "null" }],
+    // Origin wins: a forged Sec-Fetch-Site can't vouch for a foreign one.
+    [
+      "another origin, claimed same-origin",
+      { origin: "https://evil.example", "sec-fetch-site": "same-origin" },
+    ],
+    ["no Origin, cross-site", { "sec-fetch-site": "cross-site" }],
+    // A sibling subdomain is same-site, not same-origin.
+    ["no Origin, same-site", { "sec-fetch-site": "same-site" }],
+  ])("refuses %s with a 403", async (_, headers) => {
+    const result = requireSameOrigin(post(headers), OWN);
+    expect(result).toBeInstanceOf(Response);
+    expect(result!.status).toBe(403);
+    expect(await result!.json()).toEqual({
+      error: "forbidden",
+      message: "Cross-origin requests are not allowed",
+    });
+  });
+
+  test.each([
+    ["our own origin", { origin: OWN }],
+    ["no Origin, same-origin", { "sec-fetch-site": "same-origin" }],
+    // Neither header: not a browser, so no cookie a page elsewhere could have sent.
+    ["no browser headers at all", {}],
+  ])("accepts %s", (_, headers) => {
+    expect(requireSameOrigin(post(headers), OWN)).toBeNull();
+  });
+
+  test("by default the origin is BETTER_AUTH_URL's", () => {
+    const own = new URL(process.env.BETTER_AUTH_URL!).origin;
+    expect(requireSameOrigin(post({ origin: own }))).toBeNull();
+    expect(requireSameOrigin(post({ origin: "https://evil.example" }))?.status).toBe(403);
+  });
 });

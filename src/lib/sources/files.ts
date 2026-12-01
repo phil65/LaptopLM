@@ -4,7 +4,8 @@ import { createWriteStream, openAsBlob } from "node:fs";
 import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 
 import { Busboy } from "@fastify/busboy";
@@ -35,20 +36,31 @@ const UPLOAD_TYPES = new Set<SniffedType>([
   "gif",
 ]);
 
-// The multipart framing around the one file: the boundaries and the part's headers. A
-// Content-Length above the cap plus this can't hold a file within the cap.
+// The multipart framing around the one file: the boundaries, the part's headers, a short
+// preamble or epilogue. A body above the cap plus this can't hold a file within the cap,
+// whether its Content-Length says so or its bytes do.
 const MULTIPART_OVERHEAD = 64 * 1024;
+// A client that sends nothing for this long is gone (or stalling on purpose), and one
+// upload may take at most the deadline: each holds a request, a file and a directory.
+const IDLE_TIMEOUT_MS = 30_000;
+const UPLOAD_DEADLINE_MS = 10 * 60_000;
 // The part's headers (a long file name, its content type); busboy's default is 80 KiB.
 const MAX_PART_HEADERS = 16 * 1024;
 const MAX_TITLE_LENGTH = 200;
 const FILE_FIELD = "file";
 
 export type ErrorCode =
-  "bad-request" | "not-found" | "too-large" | "unsupported-type" | "limit-reached";
+  | "bad-request"
+  | "not-found"
+  | "timeout"
+  | "too-large"
+  | "unsupported-type"
+  | "limit-reached";
 
 const STATUS: Record<ErrorCode, number> = {
   "bad-request": 400,
   "not-found": 404,
+  timeout: 408,
   "too-large": 413,
   "unsupported-type": 415,
   "limit-reached": 422,
@@ -125,7 +137,8 @@ export function downloadName(title: string, contentType: string): string {
 // RFC 6266 with RFC 8187's UTF-8 name, and a plain ASCII one for clients without it.
 // encodeURIComponent leaves `'()*` alone, which the extended value must encode.
 export function contentDisposition(filename: string): string {
-  const fallback = filename.replaceAll(/[^\x20-\x7e]|["\\%]/g, "_");
+  // Path separators too (RFC 6266 4.3): a title can contain them.
+  const fallback = filename.replaceAll(/[^\x20-\x7e]|["\\%/:]/g, "_");
   const encoded = encodeURIComponent(filename).replaceAll(
     /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -135,29 +148,29 @@ export function contentDisposition(filename: string): string {
 
 type Received = { path: string; filename: string; size: number };
 
-// The request's one file, streamed to `path` and cut off at the cap: a body that would
-// exceed it is refused from its Content-Length before a byte is read, and one without
-// (chunked) or that lies is stopped as soon as the file passes the cap. Nothing is
-// buffered beyond the parser's chunks.
+type Timing = { idleMs: number; deadlineMs: number };
+
+// The request's one file, streamed to `path`. The whole body is metered: one whose
+// Content-Length is over the cap is refused before a byte is read, and one without
+// (chunked) or that lies is stopped as soon as it passes the cap, whatever the bytes are
+// (a preamble whose boundary never comes, a skipped part, an endless epilogue). A body
+// that stalls, takes too long or whose client goes away is dropped. Nothing is buffered
+// beyond the parser's chunks. Every way out first stops and awaits the write, so the
+// caller can remove the directory.
 async function receive(
   request: Request,
   path: string,
   maxBytes: number,
+  timing: Timing,
 ): Promise<Received> {
   const contentType = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data\s*;/i.test(contentType)) {
     throw new UploadError("bad-request", "Send the file as multipart/form-data.");
   }
+  const maxBody = maxBytes + MULTIPART_OVERHEAD;
   const length = Number(request.headers.get("content-length") ?? Number.NaN);
-  if (length > maxBytes + MULTIPART_OVERHEAD) throw tooLarge(maxBytes);
+  if (length > maxBody) throw tooLarge(maxBytes);
   if (!request.body) throw new UploadError("bad-request", "The upload is empty.");
-
-  const controller = new AbortController();
-  let refusal: UploadError | undefined;
-  const refuse = (error: UploadError) => {
-    refusal ??= error;
-    controller.abort(error);
-  };
 
   let parser;
   try {
@@ -177,9 +190,49 @@ async function receive(
     throw new UploadError("bad-request", "The upload is malformed.", { cause: error });
   }
 
+  // Aborted on the first failure of any kind; stops reading and writing alike.
+  const controller = new AbortController();
+  let refusal: UploadError | undefined;
+  let diskError: unknown;
+  const refuse = (error: UploadError) => {
+    if (controller.signal.aborted) return;
+    refusal = error;
+    controller.abort(error);
+  };
+
+  const stalled = () =>
+    refuse(new UploadError("timeout", "The upload stalled. Try again."));
+  let idle = setTimeout(stalled, timing.idleMs);
+  const deadline = setTimeout(
+    () => refuse(new UploadError("timeout", "The upload took too long. Try again.")),
+    timing.deadlineMs,
+  );
+  const clientGone = () => controller.abort(request.signal.reason);
+  if (request.signal.aborted) clientGone();
+  request.signal.addEventListener("abort", clientGone);
+
+  let received = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      clearTimeout(idle);
+      idle = setTimeout(stalled, timing.idleMs);
+      received += chunk.length;
+      if (received > maxBody) {
+        refuse(tooLarge(maxBytes));
+        callback(refusal);
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
   let written: Promise<void> | undefined;
   let filename = "";
   parser.on("file", (field, stream, name) => {
+    if (controller.signal.aborted) {
+      stream.resume();
+      return;
+    }
     if (field !== FILE_FIELD) {
       stream.resume();
       refuse(
@@ -195,8 +248,13 @@ async function receive(
     written = pipeline(stream, createWriteStream(path, { flags: "wx", mode: 0o600 }), {
       signal: controller.signal,
     });
-    // Awaited below; until then a rejection must not count as unhandled.
-    written.catch(() => {});
+    // A failing disk (ENOSPC, EACCES, EMFILE) stops the reading too, and is our fault,
+    // not the client's. Until awaited below, the rejection mustn't count as unhandled.
+    written.catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      diskError = error;
+      controller.abort(error);
+    });
   });
   const oneFile = () =>
     refuse(new UploadError("bad-request", "Send exactly one file per upload."));
@@ -206,18 +264,29 @@ async function receive(
 
   try {
     await pipeline(
-      // The web stream as Node's, by iterating it: busboy is a Node stream.
-      Readable.from(request.body),
+      // The web stream as Node's: busboy is a Node stream. Destroying it cancels the
+      // body, also while a read is pending.
+      Readable.fromWeb(request.body as unknown as NodeReadableStream<Uint8Array>),
+      meter,
       parser,
       { signal: controller.signal },
     );
     await written;
   } catch (error) {
+    controller.abort(error);
+    // Settled before the caller removes the directory: an open or a flush still under
+    // way would recreate the file in it.
+    await written?.catch(() => {});
+    if (diskError !== undefined) throw diskError;
     if (refusal) throw refusal;
     // Cut off (the client went away) or not multipart after all.
     throw new UploadError("bad-request", "The upload was incomplete or malformed.", {
       cause: error,
     });
+  } finally {
+    clearTimeout(idle);
+    clearTimeout(deadline);
+    request.signal.removeEventListener("abort", clientGone);
   }
   if (refusal) throw refusal;
   if (!written) throw new UploadError("bad-request", "The upload has no file.");
@@ -257,6 +326,10 @@ export type UploadOptions = {
   storage?: Storage;
   maxBytes?: number;
   maxSources?: number;
+  idleMs?: number;
+  deadlineMs?: number;
+  // Where the upload's temporary directory goes (the system's by default).
+  tempDir?: string;
 };
 
 export type SourceJson = Omit<schema.Source, "fileKey">;
@@ -294,9 +367,12 @@ export async function createFileSource(
     throw limitReached(maxSources);
   }
 
-  const dir = await mkdtemp(join(tmpdir(), "laptoplm-upload-"));
+  const dir = await mkdtemp(join(options.tempDir ?? tmpdir(), "laptoplm-upload-"));
   try {
-    const received = await receive(request, join(dir, "file"), maxBytes);
+    const received = await receive(request, join(dir, "file"), maxBytes, {
+      idleMs: options.idleMs ?? IDLE_TIMEOUT_MS,
+      deadlineMs: options.deadlineMs ?? UPLOAD_DEADLINE_MS,
+    });
     const { contentType } = await sniffUpload(received.path);
     // A Blob backed by the file: copied to storage, not read into memory.
     const stored = await storage.put(await openAsBlob(received.path), { contentType });
@@ -341,7 +417,10 @@ export async function createFileSource(
       throw error;
     }
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // Never instead of the upload's own outcome: a leftover directory is only logged.
+    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      console.error("Could not remove an upload's temporary directory:", error);
+    });
   }
 }
 

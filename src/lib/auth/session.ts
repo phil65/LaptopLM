@@ -4,6 +4,8 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
+import { authEnv } from "@/lib/env";
+
 import { getAuth } from "./server";
 
 // For server components, actions and route handlers. Reads the request's headers, so with
@@ -35,4 +37,27 @@ export async function requireApiUser(): Promise<Session["user"] | Response> {
   const session = await getSession();
   if (!session) return Response.json({ error: "unauthorized" }, { status: 401 });
   return session.user;
+}
+
+// Defense in depth against CSRF for mutating route handlers (POST, PUT, PATCH, DELETE),
+// next to the session cookie's SameSite=Lax: a multipart POST is a "simple" request, so
+// a page elsewhere could send one with the cookie in an older or unusual browser. Our
+// origin is BETTER_AUTH_URL's, not the request's Host (a proxy may rewrite it, and the
+// client controls it). Browsers send Origin with every POST; without it Sec-Fetch-Site
+// speaks for the browser. A request with neither isn't from a browser (curl, a script),
+// and so carries no cookie a foreign page could have made it send.
+// `const refused = requireSameOrigin(request); if (refused) return refused;`
+export function requireSameOrigin(
+  request: Request,
+  ownOrigin: string = new URL(authEnv().BETTER_AUTH_URL).origin,
+): Response | null {
+  const origin = request.headers.get("origin");
+  const site = request.headers.get("sec-fetch-site");
+  const allowed =
+    origin === null ? site === null || site === "same-origin" : origin === ownOrigin;
+  if (allowed) return null;
+  return Response.json(
+    { error: "forbidden", message: "Cross-origin requests are not allowed" },
+    { status: 403 },
+  );
 }

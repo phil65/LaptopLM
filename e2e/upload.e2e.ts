@@ -56,6 +56,23 @@ test("a guest uploads a PDF and downloads it; nobody else can", async ({
   expect(refused.status()).toBe(415);
   expect(await refused.json()).toMatchObject({ error: "unsupported-type" });
 
+  // A page elsewhere posting with the guest's cookie (CSRF).
+  const crossSite = await page.request.post(uploadUrl, {
+    headers: { origin: "https://evil.example" },
+    multipart: { file: { name: "x.pdf", mimeType: "application/pdf", buffer: PDF } },
+  });
+  expect(crossSite.status()).toBe(403);
+  expect(await crossSite.json()).toMatchObject({ error: "forbidden" });
+
+  // From the page itself, as the app's UI will: the browser adds our own Origin.
+  const fromPage = await page.evaluate(async (url) => {
+    const form = new FormData();
+    form.append("file", new File(["%PDF-1.4\n%%EOF\n"], "from-page.pdf"));
+    const response = await fetch(url, { method: "POST", body: form });
+    return response.status;
+  }, uploadUrl);
+  expect(fromPage).toBe(201);
+
   const file = await page.request.get(`/api/files/${source.id}`);
   expect(file.status()).toBe(200);
   expect(file.headers()).toMatchObject({

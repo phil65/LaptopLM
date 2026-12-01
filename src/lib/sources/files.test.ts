@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { and, eq, sql } from "drizzle-orm";
@@ -80,21 +81,45 @@ function part(filename: string, field = "file"): string {
   );
 }
 
+type StreamOptions = {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  // After the chunks: this one over and over, never closing (an endless body).
+  repeat?: Uint8Array;
+  // After the chunks: nothing, never closing (a stalled client).
+  stall?: boolean;
+  // A slow client: each chunk after this long.
+  delayMs?: number;
+  // Before each chunk is handed out.
+  beforePull?: (index: number) => void;
+};
+
 // A multipart body as a stream without a Content-Length (chunked), counting how much of
 // it the server pulled.
-function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+function streamed(chunks: Uint8Array[], options: StreamOptions = {}) {
   const counter = { pulled: 0, total: chunks.length };
   let index = 0;
+  let release: (() => void) | undefined;
   const body = new ReadableStream<Uint8Array>(
     {
-      pull(controller) {
-        const chunk = chunks[index++];
+      async pull(controller) {
+        options.beforePull?.(index);
+        if (options.delayMs) await sleep(options.delayMs);
+        const chunk = chunks[index++] ?? options.repeat;
         if (chunk === undefined) {
+          if (options.stall) {
+            // Until the server cancels the body.
+            await new Promise<void>((resolve) => (release = resolve));
+            return;
+          }
           controller.close();
           return;
         }
         counter.pulled++;
         controller.enqueue(chunk);
+      },
+      cancel() {
+        release?.();
       },
       // Nothing pulled ahead: a pull means the server read.
     },
@@ -103,12 +128,18 @@ function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
   const request = new Request(URL_BASE, {
     method: "POST",
     body,
-    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}`, ...headers },
+    signal: options.signal,
+    headers: {
+      "content-type": `multipart/form-data; boundary=${BOUNDARY}`,
+      ...options.headers,
+    },
     // @ts-expect-error -- fetch's option for a streamed body, missing from the DOM types
     duplex: "half",
   });
   return { request, counter };
 }
+
+const CLOSING = `\r\n--${BOUNDARY}--\r\n`;
 
 const encoder = new TextEncoder();
 
@@ -241,7 +272,7 @@ describe("upload", () => {
     test("refused from the Content-Length, before the body is read", async () => {
       const { user, notebook, root, opts } = await setup();
       const { request, counter } = streamed([encoder.encode(part("big.pdf")), PDF], {
-        "content-length": String(10 * MIB),
+        headers: { "content-length": String(10 * MIB) },
       });
       const response = await uploadResponse(user.id, notebook.id, request, opts);
       expect(await errorOf(response)).toEqual({
@@ -265,6 +296,42 @@ describe("upload", () => {
       expect(stored(root)).toEqual([]);
     });
 
+    test("a chunked body whose boundary never comes is cut off at the cap", async () => {
+      const { user, notebook, root, opts } = await setup();
+      const junk = new Uint8Array(16 * KIB).fill(0x61);
+      const { request, counter } = streamed([], { repeat: junk });
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect((await errorOf(response)).status).toBe(413);
+      // The cap plus the multipart overhead: 128 KiB, eight chunks and a little.
+      expect(counter.pulled).toBeLessThanOrEqual(10);
+      expect(stored(root)).toEqual([]);
+    });
+
+    test("a tiny PDF followed by an endless epilogue is cut off at the cap", async () => {
+      const { user, notebook, root, opts } = await setup();
+      const junk = new Uint8Array(16 * KIB).fill(0x61);
+      const { request, counter } = streamed(
+        [encoder.encode(part("a.pdf")), PDF, encoder.encode(CLOSING)],
+        { repeat: junk },
+      );
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect((await errorOf(response)).status).toBe(413);
+      expect(counter.pulled).toBeLessThanOrEqual(12);
+      expect(stored(root)).toEqual([]);
+    });
+
+    test("a short epilogue is fine (RFC 2046 allows one)", async () => {
+      const { user, notebook, opts } = await setup();
+      const { request } = streamed([
+        encoder.encode(part("a.pdf")),
+        PDF,
+        encoder.encode(CLOSING),
+        encoder.encode("an epilogue"),
+      ]);
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect(response.status).toBe(201);
+    });
+
     test("a file of exactly the cap passes", async () => {
       const { user, notebook, opts } = await setup();
       const bytes = new Uint8Array(opts.maxBytes).fill(0x20);
@@ -277,7 +344,7 @@ describe("upload", () => {
     test("the default cap comes from MAX_UPLOAD_MB (20 MB)", async () => {
       const { user, notebook, opts } = await setup();
       const { request } = streamed([encoder.encode(part("big.pdf"))], {
-        "content-length": String(21 * MIB),
+        headers: { "content-length": String(21 * MIB) },
       });
       const response = await uploadResponse(user.id, notebook.id, request, {
         storage: opts.storage,
@@ -349,6 +416,85 @@ describe("upload", () => {
       expect(stored(root)).toEqual([]);
     });
   });
+
+  describe("slow and vanishing clients", () => {
+    test("a body that stalls is dropped after the idle timeout", async () => {
+      const before = uploadTemps();
+      const { user, notebook, root, opts } = await setup({ idleMs: 50 });
+      const { request } = streamed([encoder.encode(part("a.pdf")), PDF], { stall: true });
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect(await errorOf(response)).toEqual({
+        status: 408,
+        body: { error: "timeout", message: "The upload stalled. Try again." },
+      });
+      expect(stored(root)).toEqual([]);
+      expect(uploadTemps()).toEqual(before);
+    });
+
+    test("a body that trickles is dropped at the deadline", async () => {
+      const { user, notebook, opts } = await setup({ idleMs: 1000, deadlineMs: 150 });
+      const { request } = streamed([encoder.encode(part("a.pdf")), PDF], {
+        repeat: encoder.encode(" "),
+        delayMs: 10,
+      });
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect(await errorOf(response)).toMatchObject({
+        status: 408,
+        body: { error: "timeout" },
+      });
+    });
+
+    test("a client that goes away mid-file leaves no temporary file", async () => {
+      const before = uploadTemps();
+      const { user, notebook, root, opts } = await setup();
+      const client = new AbortController();
+      const { request } = streamed([encoder.encode(part("a.pdf")), PDF], {
+        stall: true,
+        signal: client.signal,
+      });
+      setTimeout(() => client.abort(), 50);
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect(response.status).toBe(400);
+      expect(stored(root)).toEqual([]);
+      expect(uploadTemps()).toEqual(before);
+    });
+  });
+
+  // Not as root: root writes into a read-only directory anyway.
+  test.skipIf(process.getuid?.() === 0)(
+    "a failing disk is a server error (500), and reading stops",
+    async () => {
+      const tempDir = mkdtempSync(join(base, "temp-"));
+      const { user, notebook, root, opts } = await setup({ tempDir, maxBytes: MIB });
+      const chunk = new Uint8Array(KIB).fill(0x20);
+      const { request, counter } = streamed(
+        [
+          encoder.encode(part("a.pdf")),
+          PDF,
+          ...Array(200).fill(chunk),
+          encoder.encode(CLOSING),
+        ],
+        {
+          // Slow enough that the failed open is seen long before the end.
+          delayMs: 1,
+          // The upload's own directory exists by the first read: made read-only, the
+          // temporary file can't be created.
+          beforePull: (index) => {
+            if (index !== 0) return;
+            for (const dir of readdirSync(tempDir)) chmodSync(join(tempDir, dir), 0o500);
+          },
+        },
+      );
+      const error = await uploadResponse(user.id, notebook.id, request, opts).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toMatchObject({ code: "EACCES" });
+      expect(counter.pulled).toBeLessThan(counter.total);
+      expect(stored(root)).toEqual([]);
+      // The (empty) upload directory is gone too.
+      expect(readdirSync(tempDir)).toEqual([]);
+    },
+  );
 
   describe("malformed requests", () => {
     test("not multipart", async () => {
@@ -616,6 +762,10 @@ describe("names", () => {
     expect(contentDisposition("100% *it's*.pdf")).toBe(
       `attachment; filename="100_ *it's*.pdf"; ` +
         `filename*=UTF-8''100%25%20%2Ait%27s%2A.pdf`,
+    );
+    // No path separators, even from a title that has them.
+    expect(contentDisposition("Q1/Q2 C:\\x.pdf")).toBe(
+      `attachment; filename="Q1_Q2 C__x.pdf"; filename*=UTF-8''Q1%2FQ2%20C%3A%5Cx.pdf`,
     );
   });
 });
