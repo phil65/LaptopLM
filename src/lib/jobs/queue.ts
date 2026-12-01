@@ -20,7 +20,8 @@ export const LEASE_MS = 30_000;
 
 const BACKOFF_BASE_MS = 10_000;
 const BACKOFF_MAX_MS = 10 * 60_000;
-// Stack traces and long upstream messages don't belong in the row (the UI shows it).
+// Stack traces and long upstream messages don't belong in the row (for the operator: the
+// user sees the source's own error, which onFailed writes).
 const MAX_ERROR_LENGTH = 2000;
 
 export const SUPERSEDED =
@@ -154,13 +155,18 @@ export function backoffMs(attempts: number): number {
 }
 
 // A retryable failure goes back to the queue after a backoff while attempts are left; the
-// rest fail for good. `error` is what the job's row (and so the UI) shows.
+// rest fail for good. `error` is what the job's row shows. An unexpected error's message
+// can quote the input (a parser's): control characters go, NUL above all, which Postgres
+// refuses in text, so the failure couldn't be written and the job would run again.
 export async function fail(
   lease: Lease,
   error: string,
   options: { retryable: boolean },
 ): Promise<FailOutcome> {
-  const message = error.slice(0, MAX_ERROR_LENGTH);
+  const message = error
+    .slice(0, MAX_ERROR_LENGTH)
+    .toWellFormed()
+    .replaceAll(/\p{Cc}/gu, " ");
   const db = getDb();
   if (options.retryable) {
     const [current] = await db

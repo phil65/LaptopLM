@@ -319,6 +319,17 @@ describe("fail", () => {
     expect((await row(newer!)).status).toBe("queued");
   });
 
+  test("an error with NUL or other control characters is still written (M1 review)", async () => {
+    // Postgres refuses NUL in text: the failure couldn't be recorded, and the job ran
+    // again after its lease expired, until its attempts were used up.
+    await enqueue("noop", {});
+    const job = await claimed();
+    expect(await fail(job, "bad\0byte\u0007 from a parser", { retryable: false })).toBe(
+      "failed",
+    );
+    expect((await row(job.id)).error).toBe("bad byte  from a parser");
+  });
+
   test("keeps long errors short", async () => {
     const id = await enqueue("noop", {});
     await fail(await claimed(), "x".repeat(10_000), { retryable: false });
