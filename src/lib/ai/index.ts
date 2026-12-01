@@ -8,6 +8,9 @@ import {
   Output,
   streamText as sdkStreamText,
   type ModelMessage,
+  type PrepareStepFunction,
+  type StopCondition,
+  type StreamTextOnErrorCallback,
   type ToolSet,
 } from "ai";
 import type { z } from "zod";
@@ -49,19 +52,20 @@ export type GenerateOptions = Signal & {
   temperature?: number;
 };
 
-type StreamTextOptions<TOOLS extends ToolSet> = Parameters<
-  typeof sdkStreamText<TOOLS>
->[0];
-
 // What the chat route sets; the model is always the chat role's.
 export type StreamChatOptions<TOOLS extends ToolSet> = {
   instructions: string;
   messages: ModelMessage[];
   tools: TOOLS;
-  prepareStep?: StreamTextOptions<TOOLS>["prepareStep"];
-  stopWhen?: StreamTextOptions<TOOLS>["stopWhen"];
+  // Named types, not indexed from streamText's options: next build's TypeScript resolves
+  // those to an intersection nothing is assignable to. NoInfer: the tools are inferred
+  // from `tools` alone (isStepCount's condition is typed for any tools).
+  prepareStep?: PrepareStepFunction<NoInfer<TOOLS>>;
+  stopWhen?: StopCondition<NoInfer<TOOLS>> | StopCondition<NoInfer<TOOLS>>[];
   maxOutputTokens?: number;
   abortSignal?: AbortSignal;
+  // Without it the SDK logs every stream error itself; the chat route logs its own way.
+  onError?: StreamTextOnErrorCallback;
 };
 
 // Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
@@ -153,7 +157,7 @@ export function createAi(models: Models) {
     streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
       // M6: reserve the budget here, settle it with the result's totalUsage when the
       // stream ends (also when it is stopped).
-      return sdkStreamText({ ...options, model: models.language.chat });
+      return sdkStreamText<TOOLS>({ ...options, model: models.language.chat });
     },
   };
 }

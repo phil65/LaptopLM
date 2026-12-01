@@ -349,6 +349,18 @@ export const chatMessage = pgTable(
 
 export type ChatMessage = typeof chatMessage.$inferSelect;
 
+// One answer at a time per notebook (the chat route, src/lib/chat/lock.ts): a row while an
+// answer is being written. A row, not an advisory lock: that would hold a pooled
+// connection for the whole stream. It expires, so a crashed process can't block the chat
+// for good; `token` makes sure only its holder releases it.
+export const chatLock = pgTable("chat_lock", {
+  notebookId: uuid("notebook_id")
+    .primaryKey()
+    .references(() => notebook.id, { onDelete: "cascade" }),
+  token: uuid("token").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
 export const jobStatus = pgEnum("job_status", ["queued", "running", "done", "failed"]);
 
 // The job queue (src/lib/jobs). Payloads name sources or notebooks, never users.
