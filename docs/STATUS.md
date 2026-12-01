@@ -24,13 +24,14 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- M2: 2.0, 2.1 (hybrid search) and 2.2 (passage highlight) are in `main` and
-  pushed, with their reviews. 2.3 (chat route) is being implemented directly
-  in `main`; it leaves a seam for 2.4 (citation validation, loading,
-  clearing) and reads `chat_generation`. Then 2.4 → 2.5 (chat UI) → 2.6
-  (real-model check).
-- CI runs are watched in the background (`/tmp/user/1000/laptoplm-ci.txt`);
-  docs-only pushes no longer run CI.
+- M2: 2.0, 2.1, 2.2 merged and pushed. 2.3 (chat route) is in `main` as
+  `1e60009` (not pushed): real answers with citations work, concurrent
+  requests get 409; its Gemini review runs (log `/tmp/user/1000/review-2.3.log`,
+  report into `docs/reviews/`). Seam for 2.4: `resolveCitations` in
+  `src/lib/chat/citations.ts`; the clear action must bump `chat_generation`
+  and delete in one transaction. Then 2.4 → 2.5 → 2.6 (check whether
+  `maxOutputTokens: 2048` includes Gemini's thinking tokens; Gemini is slow
+  when overloaded, the 90 s timeout fires then).
 
 ## How to work here (what proved itself)
 
@@ -109,6 +110,10 @@ Caught by reviews or by agents' own checks:
   the reconciliation sweep failing a source the user had just retried; in
   the UI a source view stuck after a retry and a duplicate toast hidden by an
   auto-waiting test. Each fixed finding has a test that failed before.
+- **Chat route (2.3)**: Gemini's provider metadata (kilobytes of base64 per
+  tool call) would have reached the browser; a client disconnect alone doesn't
+  stop the model (the route also aborts when the response body is cancelled);
+  `next build`'s TypeScript and `bun check` disagreed on the AI SDK's types.
 - **Bugs found in passing**: `PGDATABASE` overriding the database in
   `DATABASE_URL` (tests could have dropped the wrong database); JSONB
   columns double-encoded by Drizzle + Bun.sql; Next's proxy cutting upload
