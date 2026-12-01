@@ -334,6 +334,10 @@ export async function addTextSource(
 export async function retrySource(userId: string, id: string): Promise<schema.Source> {
   const existing = await requireSource(userId, id);
   return getDb().transaction(async (tx) => {
+    // As everything that settles a source: markFailed then sees the new job, or comes first.
+    if (!(await lockNotebook(tx, existing.notebookId, userId))) {
+      throw new SourceNotFoundError();
+    }
     const [row] = await tx
       .update(source)
       .set({ status: "queued", error: null })

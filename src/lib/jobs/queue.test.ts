@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 
 import { eq, inArray, sql } from "drizzle-orm";
+
+import { aroundNextSelect } from "../../../test/races";
 
 import { getDb, listen, schema } from "@/lib/db";
 
@@ -389,30 +391,6 @@ describe("supersede: the newer of two jobs with one key stays", () => {
   });
 });
 
-// Runs `between` after the next select() is built and before it is sent: what another
-// worker does in that gap.
-function beforeNextSelect(between: () => Promise<unknown>): void {
-  const db = getDb();
-  const select = db.select.bind(db);
-  const spy = spyOn(db, "select").mockImplementationOnce(((
-    ...args: Parameters<typeof select>
-  ) => {
-    spy.mockRestore();
-    const builder = select(...args);
-    const from = builder.from.bind(builder);
-    builder.from = ((...table: Parameters<typeof from>) => {
-      const query = from(...table);
-      const execute = query.execute.bind(query);
-      query.execute = async (...rest: Parameters<typeof execute>) => {
-        await between();
-        return execute(...rest);
-      };
-      return query;
-    }) as typeof from;
-    return builder;
-  }) as typeof select);
-}
-
 describe("requeue racing another requeue of the same job", () => {
   test("the job never supersedes itself (M1 review)", async () => {
     const { older, newer } = await twoRunning();
@@ -420,7 +398,7 @@ describe("requeue racing another requeue of the same job", () => {
     // The release's requeue of `newer` collides with `older`; before it looks up the
     // collision, the reaper (its lease had run out) supersedes `older` and requeues
     // `newer`. The lookup then finds `newer` itself queued.
-    beforeNextSelect(async () => {
+    aroundNextSelect(schema.job, "before", async () => {
       await getDb()
         .update(schema.job)
         .set({ status: "done", error: SUPERSEDED })

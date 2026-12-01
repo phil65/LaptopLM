@@ -52,7 +52,8 @@ export async function reconcileIngestion(): Promise<{
       ),
     );
   for (const row of stranded) {
-    // markFailed changes only a source still pending, and queues the summary.
+    // markFailed changes only a source still pending and without a live job (a retry's
+    // since the query above), under the notebook's lock, and queues the summary.
     // oxlint-disable-next-line no-await-in-loop -- one source after another, rare
     await markFailed(row.id, MESSAGES.unexpected);
   }
@@ -69,12 +70,29 @@ export async function reconcileIngestion(): Promise<{
   let summaries = 0;
   for (const row of waiting) {
     // The trigger itself, under the notebook's lock: with sources still pending it waits
-    // for them, as it would have.
+    // for them, as it would have. Looked at again under the lock: a run may have settled
+    // the summary (or a trigger queued one) since the query above.
     // oxlint-disable-next-line no-await-in-loop -- one notebook after another, rare
-    const queued = await db.transaction(
-      async (tx) =>
-        (await lockNotebook(tx, row.id)) && (await summarizeWhenSettled(tx, row.id)),
-    );
+    const queued = await db.transaction(async (tx) => {
+      if (!(await lockNotebook(tx, row.id))) return false;
+      const [current] = await tx
+        .select({ status: notebook.summaryStatus })
+        .from(notebook)
+        .where(eq(notebook.id, row.id));
+      if (current?.status !== "pending") return false;
+      const [live] = await tx
+        .select({ one: sql`1` })
+        .from(job)
+        .where(
+          and(
+            eq(job.type, NOTEBOOK_SUMMARY),
+            inArray(job.status, ["queued", "running"]),
+            sql`${job.payload} ->> 'notebookId' = ${row.id}`,
+          ),
+        )
+        .limit(1);
+      return !live && (await summarizeWhenSettled(tx, row.id));
+    });
     if (queued) summaries++;
   }
   return { sources: stranded.length, summaries };

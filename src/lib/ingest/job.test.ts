@@ -38,7 +38,7 @@ import {
   type IngestDeps,
 } from "./job";
 import { notebookSummaryJob } from "./notebook-summary";
-import { INGEST, NOTEBOOK_SUMMARY } from "./queue";
+import { enqueueIngest, INGEST, NOTEBOOK_SUMMARY } from "./queue";
 import { summarize } from "./summarize";
 
 const ai = createAi(mockModels());
@@ -491,6 +491,30 @@ describe("failures", () => {
     expect(await sourceRow(added.id)).toMatchObject({
       status: "failed",
       error: MESSAGES.interrupted,
+    });
+  });
+
+  test("an older job failing leaves the source to a newer one (M1 review)", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: "x" });
+    // The first job failed for good, a newer one for the source is queued (the source
+    // was retried), and the first one's onFailed comes late.
+    await getDb()
+      .update(schema.job)
+      .set({ status: "failed" })
+      .where(sql`${schema.job.payload} ->> 'sourceId' = ${added.id}`);
+    await getDb().transaction((tx) => enqueueIngest(tx, added.id));
+    await getDb()
+      .update(schema.source)
+      .set({ status: "processing" })
+      .where(eq(schema.source.id, added.id));
+    await createIngestJob(baseDeps).onFailed!(
+      { sourceId: added.id },
+      { kind: "timeout" },
+    );
+    expect(await sourceRow(added.id)).toMatchObject({
+      status: "processing",
+      error: null,
     });
   });
 

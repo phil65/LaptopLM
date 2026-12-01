@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { embedDocuments } from "@/lib/ai";
@@ -77,7 +77,7 @@ export type IngestDeps = {
   storage?: Storage;
 };
 
-const { source, chunk: chunkTable } = schema;
+const { source, chunk: chunkTable, job } = schema;
 
 // A source a job still has to settle.
 const PENDING: schema.Source["status"][] = ["queued", "processing"];
@@ -180,7 +180,11 @@ export function failureMessage(failure: JobFailure): string {
   }
 }
 
-/** Marks a source failed (and maybe queues the notebook summary); gone: nothing. */
+/**
+ * Marks a source failed (and maybe queues the notebook summary); gone, or with an ingest
+ * job still queued or running (a retry's, which settles it): nothing. Under the notebook's
+ * lock, which a retry takes too: one that comes first is seen here.
+ */
 export async function markFailed(sourceId: string, message: string): Promise<void> {
   await getDb().transaction(async (tx) => {
     const [row] = await tx
@@ -188,6 +192,18 @@ export async function markFailed(sourceId: string, message: string): Promise<voi
       .from(source)
       .where(eq(source.id, sourceId));
     if (!row || !(await lockNotebook(tx, row.notebookId))) return;
+    const [live] = await tx
+      .select({ id: job.id })
+      .from(job)
+      .where(
+        and(
+          eq(job.type, INGEST),
+          inArray(job.status, ["queued", "running"]),
+          sql`${job.payload} ->> 'sourceId' = ${sourceId}`,
+        ),
+      )
+      .limit(1);
+    if (live) return;
     const updated = await tx
       .update(source)
       .set({ status: "failed", error: message })

@@ -3,11 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 
+import { aroundNextSelect } from "../../../test/races";
 import { createTestUser } from "../../../test/users";
 
 import { getDb, schema } from "@/lib/db";
 import { createNotebook } from "@/lib/notebooks/queries";
-import { addTextSource } from "@/lib/sources/queries";
+import { addTextSource, retrySource } from "@/lib/sources/queries";
 
 import { MESSAGES } from "./job";
 import { INGEST, NOTEBOOK_SUMMARY } from "./queue";
@@ -94,6 +95,49 @@ describe("reconcileIngestion", () => {
       // oxlint-disable-next-line no-await-in-loop -- one look after another
       expect((await sourceRow(id)).status).not.toBe("failed");
     }
+  });
+
+  test("a stranded source retried meanwhile keeps its new job (M1 review)", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: "x" });
+    await setStatus(added.id, "processing");
+    await setIngestJob(added.id, {
+      status: "failed",
+      updatedAt: sql`now() - interval '5 minutes'`,
+    });
+    // Found stranded; before the sweep fails it, something else did, and the user
+    // retried: a new job is queued.
+    aroundNextSelect(schema.source, "after", async () => {
+      await getDb()
+        .update(schema.source)
+        .set({ status: "failed", error: "Broken" })
+        .where(eq(schema.source.id, added.id));
+      await retrySource(user.id, added.id);
+    });
+    await reconcileIngestion();
+    expect(await sourceRow(added.id)).toMatchObject({ status: "queued", error: null });
+  });
+
+  test("a summary settled meanwhile isn't made pending again (M1 review)", async () => {
+    const { notebook } = await setup();
+    await getDb()
+      .update(schema.notebook)
+      .set({ summaryStatus: "pending" })
+      .where(eq(schema.notebook.id, notebook.id));
+    // Found waiting; before the sweep locks it, a run finishes it.
+    aroundNextSelect(schema.notebook, "after", async () => {
+      await getDb()
+        .update(schema.notebook)
+        .set({ summaryStatus: "ready", summary: "Done." })
+        .where(eq(schema.notebook.id, notebook.id));
+    });
+    expect(await reconcileIngestion()).toEqual({ sources: 0, summaries: 0 });
+    const [row] = await getDb()
+      .select({ status: schema.notebook.summaryStatus })
+      .from(schema.notebook)
+      .where(eq(schema.notebook.id, notebook.id));
+    expect(row?.status).toBe("ready");
+    expect(await jobsFor(NOTEBOOK_SUMMARY, "notebookId", notebook.id)).toEqual([]);
   });
 
   test("a pending notebook summary without a job gets one", async () => {
