@@ -1,15 +1,26 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
+import type { LookupAddress } from "node:dns";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
+import type { AddressInfo, Socket } from "node:net";
+import { createServer as createTcpServer } from "node:net";
+import type { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { constants, createBrotliCompress, gzipSync } from "node:zlib";
 
+import { selfSignedCertificate } from "../../../test/certificate";
 import { isPublicAddress } from "./address";
 import type { FetchFailure, ResolvedAddress, Transport } from "./guarded";
-import { FetchRefused, MAX_TEXT_BYTES, USER_AGENT, guardedFetch } from "./guarded";
+import {
+  FetchRefused,
+  MAX_TEXT_BYTES,
+  USER_AGENT,
+  guardedFetch,
+  pinnedLookup,
+} from "./guarded";
 
 // A local server stands in for the web. The transport seam resolves made-up names to it
 // and allows its loopback address on top of the real policy, so everything else the
@@ -437,5 +448,412 @@ describe("guardedFetch", () => {
     setTimeout(() => controller.abort(reason), 50);
     const promise = guardedFetch(url, { signal: controller.signal }, transport());
     await expect(promise).rejects.toBe(reason);
+  });
+});
+
+describe("guardedFetch: credentials", () => {
+  test.each([
+    "http://user:secret@site.test/",
+    "http://user@site.test/",
+    "http://:secret@site.test/",
+  ])("refuses %s", async (url) => {
+    expect((await refusal(guardedFetch(url, {}, transport()))).reason).toBe(
+      "credentials-in-url",
+    );
+  });
+
+  test("refuses a redirect to an address with credentials", async () => {
+    const url = route("/to-userinfo", (_req, res) =>
+      res.writeHead(302, { location: `http://trusted.org@site.test:${port}/` }).end(),
+    );
+    expect((await refusal(guardedFetch(url, {}, transport()))).reason).toBe(
+      "credentials-in-url",
+    );
+  });
+});
+
+// A brotli stream of `size` bytes of "a": about 200 KB on the wire for a gigabyte.
+async function brotliOf(size: number): Promise<Uint8Array> {
+  const compress = createBrotliCompress({
+    params: { [constants.BROTLI_PARAM_QUALITY]: 1 },
+  });
+  const out: Uint8Array[] = [];
+  compress.on("data", (chunk: Uint8Array) => out.push(chunk));
+  const block = new Uint8Array(16 * MB).fill(0x61);
+  for (let written = 0; written < size; written += block.length) {
+    if (!compress.write(block))
+      await new Promise((resolve) => compress.once("drain", resolve));
+  }
+  compress.end();
+  await new Promise((resolve) => compress.once("end", resolve));
+  return Buffer.concat(out);
+}
+
+describe("guardedFetch: compression", () => {
+  test("a brotli bomb stops at the cap without inflating in memory", async () => {
+    const bomb = await brotliOf(1024 * MB);
+    expect(bomb.length).toBeLessThan(MB);
+    const url = route("/brotli-bomb", (_req, res) => {
+      res.writeHead(200, { "content-encoding": "br" }).end(bomb);
+    });
+    let peak = process.memoryUsage().rss;
+    const before = peak;
+    const sampler = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage().rss);
+    }, 5);
+    try {
+      const error = await refusal(
+        guardedFetch(url, {}, transport({}, { timeoutMs: 10_000 })),
+      );
+      expect(error.reason).toBe("too-large");
+    } finally {
+      clearInterval(sampler);
+    }
+    // The text cap (10 MB) and some buffers, far from the gigabyte it unpacks to.
+    expect(peak - before).toBeLessThan(200 * MB);
+  });
+
+  test("a flood of compressed data that inflates to nothing is capped on the wire", async () => {
+    // deflate (zlib-wrapped): a header, then empty stored blocks (BFINAL 0, LEN 0, NLEN
+    // 0xffff) that never end the stream and produce no output.
+    const blocks = new Uint8Array(1024 * 1024 * 5);
+    for (let at = 0; at < blocks.length; at += 5) blocks.set([0, 0, 0, 0xff, 0xff], at);
+    let sent = 0;
+    const url = route("/deflate-flood", (_req, res) => {
+      res.writeHead(200, { "content-encoding": "deflate" });
+      res.write(Uint8Array.from([0x78, 0x01]));
+      const pump = () => {
+        while (sent < 100 * MB && !res.destroyed) {
+          sent += blocks.length;
+          if (!res.write(blocks)) {
+            res.once("drain", pump);
+            return;
+          }
+        }
+        res.end();
+      };
+      pump();
+    });
+    const error = await refusal(
+      guardedFetch(url, {}, transport({}, { timeoutMs: 10_000 })),
+    );
+    expect(error.reason).toBe("too-large");
+    // Stopped after the cap (20 MB), not after all 100 MB.
+    expect(sent).toBeLessThan(60 * MB);
+  });
+
+  test("a compressed stream cut short is refused", async () => {
+    const gzipped = gzipSync(PAGE.repeat(10));
+    const url = route("/half-gzip", (_req, res) => {
+      res.writeHead(200, { "content-encoding": "gzip" });
+      res.end(gzipped.subarray(0, Math.floor(gzipped.length / 2)));
+    });
+    expect((await refusal(guardedFetch(url, {}, transport()))).reason).toBe(
+      "broken-response",
+    );
+  });
+});
+
+describe("guardedFetch: broken connections", () => {
+  test.each([
+    ["with Content-Length", { "content-length": "100000" }],
+    ["chunked", {}],
+  ])("a connection dropped mid-body (%s) is refused", async (_name, headers) => {
+    const url = route("/dropped", (_req, res) => {
+      res.writeHead(200, headers);
+      res.write(PAGE.repeat(2));
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    expect((await refusal(guardedFetch(url, {}, transport()))).reason).toBe(
+      "broken-response",
+    );
+  });
+
+  // Raw responses, for what node:http's server won't send: a reset right after a
+  // redirect's headers, a malformed chunk. The response's 'error' must not go unhandled.
+  const raw = createTcpServer((socket: Socket) => {
+    socket.once("data", (data) => {
+      const path = data.toString("latin1").split(" ")[1];
+      if (path === "/reset-redirect") {
+        socket.write(
+          "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 50\r\n\r\nab",
+        );
+        socket.destroy();
+      } else if (path === "/bad-chunk") {
+        socket.end(
+          "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nnot a chunk",
+        );
+      } else {
+        socket.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(PAGE)}\r\nConnection: close\r\n\r\n${PAGE}`,
+        );
+      }
+    });
+  });
+  let rawPort = 0;
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => raw.listen(0, "127.0.0.1", resolve));
+    rawPort = (raw.address() as AddressInfo).port;
+  });
+  afterAll(() => raw.close());
+
+  test("a reset right after a redirect's headers doesn't stop the redirect", async () => {
+    const result = await guardedFetch(
+      `http://site.test:${rawPort}/reset-redirect`,
+      {},
+      transport(),
+    );
+    expect(result.finalUrl).toBe(`http://site.test:${rawPort}/ok`);
+    expect(result.type).toBe("html");
+  });
+
+  test("a malformed chunk is refused", async () => {
+    const error = await refusal(
+      guardedFetch(`http://site.test:${rawPort}/bad-chunk`, {}, transport()),
+    );
+    expect(["broken-response", "unreachable"]).toContain(error.reason);
+  });
+});
+
+describe("guardedFetch: cancellation", () => {
+  test("never resolves when the caller has already aborted", async () => {
+    let calls = 0;
+    const reason = new Error("cancelled before");
+    const controller = new AbortController();
+    controller.abort(reason);
+    const seam = transport(
+      {},
+      {
+        resolve: async () => {
+          calls++;
+          throw new Error("ENOTFOUND");
+        },
+      },
+    );
+    await expect(
+      guardedFetch("http://nowhere.test/", { signal: controller.signal }, seam),
+    ).rejects.toBe(reason);
+    expect(calls).toBe(0);
+  });
+
+  test("a resolver that fails after the abort leaves no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let failLate: (() => void) | undefined;
+      const seam = transport(
+        {},
+        {
+          resolve: () =>
+            new Promise((_resolve, reject) => {
+              failLate = () => reject(new Error("ENOTFOUND, too late"));
+            }),
+        },
+      );
+      const controller = new AbortController();
+      const promise = guardedFetch(
+        "http://slow.test/",
+        { signal: controller.signal },
+        seam,
+      );
+      const reason = new Error("cancelled during DNS");
+      controller.abort(reason);
+      await expect(promise).rejects.toBe(reason);
+      failLate?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});
+
+describe("pinnedLookup", () => {
+  const addresses: ResolvedAddress[] = [
+    { address: "93.184.215.14", family: 4 },
+    { address: "2606:2800:21f:cb07:6820:80da:af6b:8b2c", family: 6 },
+  ];
+  type Answer = {
+    error: NodeJS.ErrnoException | null;
+    address: unknown;
+    family?: number;
+  };
+  function ask(options: unknown): { answer: Promise<Answer>; synchronous: boolean } {
+    let returned = false;
+    let synchronous = false;
+    const answer = new Promise<Answer>((resolve) => {
+      const lookup = pinnedLookup(addresses) as (
+        hostname: string,
+        options: unknown,
+        callback: (
+          error: NodeJS.ErrnoException | null,
+          address: unknown,
+          family?: number,
+        ) => void,
+      ) => void;
+      lookup("any.name", options, (error, address, family) => {
+        synchronous = !returned;
+        resolve({ error, address, family });
+      });
+    });
+    returned = true;
+    return {
+      answer,
+      get synchronous() {
+        return synchronous;
+      },
+    };
+  }
+
+  test("calls back asynchronously", async () => {
+    const call = ask({ all: true });
+    await call.answer;
+    expect(call.synchronous).toBe(false);
+  });
+
+  test("hands out all checked addresses with `all`", async () => {
+    const { address } = await ask({ all: true }).answer;
+    expect(address as LookupAddress[]).toEqual(addresses);
+  });
+
+  test.each([
+    ["no options", undefined, "93.184.215.14", 4],
+    ["an empty object", {}, "93.184.215.14", 4],
+    ["family 6", { family: 6 }, "2606:2800:21f:cb07:6820:80da:af6b:8b2c", 6],
+    ["a numeric family", 6, "2606:2800:21f:cb07:6820:80da:af6b:8b2c", 6],
+    ["family IPv4", { family: "IPv4" }, "93.184.215.14", 4],
+  ])(
+    "without `all`, the first of the family (%s)",
+    async (_name, options, address, family) => {
+      const answer = await ask(options).answer;
+      expect(answer.error).toBeNull();
+      expect(answer.address).toBe(address);
+      expect(answer.family).toBe(family);
+    },
+  );
+
+  test("an error for a family it has no address of", async () => {
+    const only4: ResolvedAddress[] = [{ address: "93.184.215.14", family: 4 }];
+    const error = await new Promise<NodeJS.ErrnoException | null>((resolve) =>
+      pinnedLookup(only4)("any.name", { family: 6 }, (failure) => resolve(failure)),
+    );
+    expect(error?.code).toBe("ENOTFOUND");
+  });
+});
+
+describe("guardedFetch: https", () => {
+  const { key, cert } = selfSignedCertificate("pinned.test");
+  const sni: (string | false)[] = [];
+  const secure = createHttpsServer({ key, cert }, (req, res) => {
+    res
+      .writeHead(200, { "content-type": "text/html" })
+      .end(`${PAGE}<!-- ${req.headers.host} -->`);
+  });
+  secure.on("secureConnection", (socket: TLSSocket) => {
+    sni.push((socket as TLSSocket & { servername: string | false }).servername);
+  });
+  let securePort = 0;
+  const names = { "pinned.test": ["127.0.0.1"], "other.test": ["127.0.0.1"] };
+
+  // A forward proxy that only counts what reaches it.
+  const proxied: string[] = [];
+  const proxy = createServer((req, res) => {
+    proxied.push(`${req.method} ${req.url}`);
+    res.writeHead(200).end(PAGE);
+  });
+  proxy.on("connect", (req: IncomingMessage, socket: Socket) => {
+    proxied.push(`CONNECT ${req.url}`);
+    socket.destroy();
+  });
+  let proxyPort = 0;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => secure.listen(0, "127.0.0.1", resolve));
+    securePort = (secure.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    proxyPort = (proxy.address() as AddressInfo).port;
+  });
+  afterAll(() => {
+    secure.closeAllConnections();
+    secure.close();
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+
+  test("connects through the pinned lookup, with the name as SNI and Host", async () => {
+    sni.length = 0;
+    // pinned.test exists nowhere: only the lookup can get the connection here.
+    const result = await guardedFetch(
+      `https://pinned.test:${securePort}/`,
+      {},
+      transport(names, { ca: cert }),
+    );
+    expect(result.status).toBe(200);
+    expect(new TextDecoder().decode(result.bytes)).toEndWith(
+      `<!-- pinned.test:${securePort} -->`,
+    );
+    expect(sni).toEqual(["pinned.test"]);
+  });
+
+  test("refuses a certificate for another name", async () => {
+    const error = await refusal(
+      guardedFetch(
+        `https://other.test:${securePort}/`,
+        {},
+        transport(names, { ca: cert }),
+      ),
+    );
+    expect(error.reason).toBe("unreachable");
+    expect((error.cause as NodeJS.ErrnoException).code).toBe(
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+    );
+  });
+
+  test("refuses a certificate it doesn't trust", async () => {
+    const error = await refusal(
+      guardedFetch(`https://pinned.test:${securePort}/`, {}, transport(names)),
+    );
+    expect(error.reason).toBe("unreachable");
+  });
+
+  test("ignores proxy variables", async () => {
+    const variables = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+    const saved = new Map(
+      [...variables, ...variables.map((name) => name.toLowerCase())].map((name) => [
+        name,
+        process.env[name],
+      ]),
+    );
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+    for (const name of saved.keys()) {
+      process.env[name] = name.toUpperCase() === "NO_PROXY" ? "" : proxyUrl;
+    }
+    try {
+      proxied.length = 0;
+      // The control: Bun's own fetch reads them at call time, so they are live here.
+      await fetch(`http://control.test:${port}/`).then((response) => response.text());
+      expect(proxied).toEqual([`GET http://control.test:${port}/`]);
+
+      proxied.length = 0;
+      const plain = await guardedFetch(
+        route("/no-proxy", (_req, res) => res.writeHead(200).end(PAGE)),
+        {},
+        transport(),
+      );
+      const tls = await guardedFetch(
+        `https://pinned.test:${securePort}/`,
+        {},
+        transport(names, { ca: cert }),
+      );
+      expect(plain.type).toBe("html");
+      expect(tls.type).toBe("html");
+      expect(proxied).toEqual([]);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 });

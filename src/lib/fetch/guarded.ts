@@ -1,12 +1,14 @@
 import "server-only";
 
 import { lookup as systemLookup } from "node:dns/promises";
+import type { LookupOptions } from "node:dns";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import http from "node:http";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import { isIP } from "node:net";
-import type { Readable } from "node:stream";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { limitsEnv } from "@/lib/env";
@@ -19,8 +21,8 @@ import { isPublicAddress } from "./address";
 // (the spec's Security section, URL fetching). Every hop's host is resolved here, all
 // its addresses are checked, and the connection goes to a checked address: the socket's
 // `lookup` hands out only those, so a second DNS answer (rebinding) never comes into it.
-// Bun's node:http honours `lookup` (guarded.test.ts checks that it connects where the
-// lookup points). node:http reads no proxy variables (HTTP_PROXY and friends; Node's
+// Bun's node:http and node:https honour `lookup` (guarded.test.ts checks that both
+// connect where the lookup points). node:http reads no proxy variables (HTTP_PROXY and friends; Node's
 // NODE_USE_ENV_PROXY only reaches the global agent, and `agent: false` keeps it out),
 // so nothing routes the request around the check.
 
@@ -48,12 +50,14 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export type ResolvedAddress = { address: string; family: 4 | 6 };
 export type Resolver = (hostname: string) => Promise<ResolvedAddress[]>;
 
-// The test seam: tests resolve names to their local server and allow its loopback
-// address. Production code never passes it.
+// The test seam: tests resolve names to their local server, allow its loopback address
+// and trust its self-signed certificate. Production code never passes it.
 export type Transport = {
   resolve: Resolver;
   isAllowed: (address: string) => boolean;
   timeoutMs: number;
+  // PEM certificates trusted instead of the system's.
+  ca?: string;
 };
 
 const systemResolve: Resolver = async (hostname) => {
@@ -83,6 +87,7 @@ export type FetchedResource = {
 export type FetchFailure =
   | "invalid-url"
   | "unsupported-protocol"
+  | "credentials-in-url"
   | "unresolvable"
   | "blocked-address"
   | "unreachable"
@@ -98,6 +103,7 @@ export type FetchFailure =
 const MESSAGES: Record<FetchFailure, string> = {
   "invalid-url": "This isn't a valid web address.",
   "unsupported-protocol": "Only http and https addresses can be added.",
+  "credentials-in-url": "Addresses with a user name or password can't be added.",
   unresolvable: "This site couldn't be found.",
   // Deliberately vague: which internal range it hit is nobody's business.
   "blocked-address": "This address can't be fetched.",
@@ -134,6 +140,11 @@ function parseUrl(input: string, base?: URL): URL {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new FetchRefused("unsupported-protocol");
   }
+  // Never sent, but kept in finalUrl they'd be stored and shown; and `trusted.org@evil`
+  // is how a link pretends to go elsewhere.
+  if (url.username !== "" || url.password !== "") {
+    throw new FetchRefused("credentials-in-url");
+  }
   return url;
 }
 
@@ -143,16 +154,16 @@ function hostOf(url: URL): string {
   return url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
 }
 
-// Rejects with the signal's reason once it aborts.
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+// Starts the work only while the signal hasn't aborted, and rejects with its reason once
+// it does. The work may still settle later: its rejection is caught then, not unhandled.
+function abortable<T>(start: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const work = start();
+  work.catch(() => {});
   return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason);
-      return;
-    }
     const onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => {
+    work.then(resolve, reject).finally(() => {
       signal.removeEventListener("abort", onAbort);
     });
   });
@@ -171,7 +182,7 @@ async function checkedAddresses(
     addresses = [{ address: host, family }];
   } else {
     try {
-      addresses = await abortable(transport.resolve(host), signal);
+      addresses = await abortable(() => transport.resolve(host), signal);
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       throw new FetchRefused("unresolvable", undefined, undefined, { cause: error });
@@ -184,27 +195,45 @@ async function checkedAddresses(
   return addresses.toSorted((a, b) => a.family - b.family);
 }
 
-// Hands the socket the checked addresses, whatever name it asks about.
-function pinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
-  return (_hostname, options, callback) => {
-    const family = options.family === 4 || options.family === 6 ? options.family : 0;
+// Hands the socket the checked addresses, whatever name it asks about. Bun 1.4.5 calls it
+// with `{ hints, all: true }` for http and https and tries the addresses in order (one
+// refusing the connection, the next is used); Node may pass a family, a number or nothing.
+// Asynchronous like dns.lookup: the request's error listener is attached by then.
+export function pinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
+  return ((
+    _hostname: string,
+    options: LookupOptions | number | undefined,
+    callback: Parameters<LookupFunction>[2],
+  ) => {
+    const settings = typeof options === "number" ? { family: options } : (options ?? {});
+    const family =
+      settings.family === 4 || settings.family === "IPv4"
+        ? 4
+        : settings.family === 6 || settings.family === "IPv6"
+          ? 6
+          : 0;
     const matching = addresses.filter((entry) => family === 0 || entry.family === family);
     const first = matching[0];
-    if (!first) {
-      const error: NodeJS.ErrnoException = new Error("No checked address of that family");
-      error.code = "ENOTFOUND";
-      callback(error, "");
-    } else if (options.all) {
-      callback(null, matching);
-    } else {
-      callback(null, first.address, first.family);
-    }
-  };
+    process.nextTick(() => {
+      if (!first) {
+        const error: NodeJS.ErrnoException = new Error(
+          "No checked address of that family",
+        );
+        error.code = "ENOTFOUND";
+        callback(error, "");
+      } else if (settings.all) {
+        callback(null, matching);
+      } else {
+        callback(null, first.address, first.family);
+      }
+    });
+  }) as LookupFunction;
 }
 
 function request(
   url: URL,
   addresses: ResolvedAddress[],
+  transport: Transport,
   signal: AbortSignal,
 ): Promise<IncomingMessage> {
   const host = hostOf(url);
@@ -227,9 +256,14 @@ function request(
         ...(secure && {
           servername: isIP(host) ? undefined : host,
           rejectUnauthorized: true,
+          ...(transport.ca !== undefined && { ca: transport.ca }),
         }),
       },
       (response) => {
+        // An error on the response (a reset right after the headers) before anyone reads
+        // it would be thrown as an unhandled 'error' event. The stream is destroyed by it,
+        // and whatever reads it next (the pipeline in readBody) sees that.
+        response.on("error", () => {});
         signal.removeEventListener("abort", onAbort);
         resolve(response);
       },
@@ -248,36 +282,60 @@ function request(
   });
 }
 
-function encodingOf(response: IncomingMessage): string {
-  return (response.headers["content-encoding"] ?? "").trim().toLowerCase() || "identity";
-}
-
-function decoded(response: IncomingMessage): Readable {
-  const encoding = encodingOf(response);
-  const decoder =
-    encoding === "gzip" || encoding === "x-gzip"
-      ? createGunzip()
-      : encoding === "deflate"
-        ? createInflate()
-        : encoding === "br"
-          ? createBrotliDecompress()
-          : null;
-  if (decoder === null) {
-    if (encoding === "identity") return response;
-    throw new FetchRefused("unsupported-encoding");
+// zlib's streams respect backpressure: they inflate an input chunk in pieces of
+// `chunkSize` and wait while their output isn't read, so a bomb's output never piles up
+// past the reader, which stops at the cap.
+function decoderFor(encoding: string): Transform | null {
+  const chunkSize = 16 * 1024;
+  switch (encoding) {
+    case "identity":
+      return null;
+    case "gzip":
+    case "x-gzip":
+      return createGunzip({ chunkSize });
+    case "deflate":
+      return createInflate({ chunkSize });
+    case "br":
+      return createBrotliDecompress({ chunkSize });
+    default:
+      throw new FetchRefused("unsupported-encoding");
   }
-  response.on("error", (error) => decoder.destroy(error));
-  return response.pipe(decoder);
 }
 
-function concat(chunks: Uint8Array[], size: number): Uint8Array {
-  const bytes = new Uint8Array(size);
+// The first bytes of what was read, without copying the rest.
+function prefix(chunks: Uint8Array[], length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
   let at = 0;
   for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
+    if (at >= length) break;
+    const piece = chunk.subarray(0, length - at);
+    bytes.set(piece, at);
+    at += piece.length;
   }
-  return bytes;
+  return bytes.subarray(0, at);
+}
+
+// Writes the response into the pipeline, with backpressure; an error or an early close
+// (connection dropped) fails the pipeline. Not part of the pipeline itself: in Bun 1.4.5 a
+// destroyed IncomingMessage doesn't always emit 'close' (a compression bomb's body that
+// had all arrived unread, a stalled body), and a pipeline would wait for it forever.
+function feed(response: IncomingMessage, into: Writable): void {
+  const fail = (error: Error) => into.destroy(error);
+  response.on("data", (chunk: Uint8Array) => {
+    if (!into.write(chunk)) response.pause();
+  });
+  into.on("drain", () => response.resume());
+  response.on("end", () => into.end());
+  response.on("error", fail);
+  response.on("close", () => {
+    if (!response.complete)
+      fail(new Error("The connection closed before the body ended"));
+  });
+  // Whatever happened before the listeners were attached.
+  if (response.errored) fail(response.errored);
+  else if (response.destroyed && !response.complete) {
+    fail(new Error("The connection closed before the body ended"));
+  }
 }
 
 // The cap by what the first bytes say: pages and text are small, documents and images
@@ -286,58 +344,87 @@ function capFor(head: HeadType, maxFileBytes: number): number {
   return head === "html" || head === "text" ? MAX_TEXT_BYTES : maxFileBytes;
 }
 
+// The body, capped twice: the bytes off the wire (a flood of compressed data that inflates
+// to nothing) and the decoded bytes (a compression bomb). Until the first bytes are
+// sniffed the cap is the larger of the two; then the type's.
 async function readBody(
   response: IncomingMessage,
   signal: AbortSignal,
   maxFileBytes: number,
 ): Promise<{ bytes: Uint8Array; type: SniffedType }> {
-  const onAbort = () => response.destroy(signal.reason);
-  signal.addEventListener("abort", onAbort, { once: true });
   try {
     if (signal.aborted) throw signal.reason;
-    // Content-Length counts the encoded bytes, a lower bound for what comes out; a claim
-    // over the cap is refused before reading on.
-    const identity = encodingOf(response) === "identity";
-    const declared = Number(response.headers["content-length"]);
-    const claims = (cap: number) =>
-      identity && Number.isFinite(declared) && declared > cap;
-    if (claims(Math.max(MAX_TEXT_BYTES, maxFileBytes)))
-      throw new FetchRefused("too-large");
+    const decoder = decoderFor(encodingOf(response));
+    const header = response.headers["content-length"];
+    const declared = header === undefined ? null : Number(header);
+    let cap = Math.max(MAX_TEXT_BYTES, maxFileBytes);
+    // Content-Length counts the wire bytes, which are capped too.
+    if (declared !== null && declared > cap) throw new FetchRefused("too-large");
 
-    const body = decoded(response);
     const chunks: Uint8Array[] = [];
+    let wire = 0;
     let size = 0;
-    let sniffed: { head: HeadType; cap: number } | null = null;
+    let head: HeadType | null = null;
     const sniff = () => {
-      const head = sniffHead(concat(chunks, size).subarray(0, SNIFF_BYTES));
+      head = sniffHead(prefix(chunks, SNIFF_BYTES));
       if (head === null) throw new FetchRefused("unsupported-type");
-      const cap = capFor(head, maxFileBytes);
-      if (claims(cap)) throw new FetchRefused("too-large");
-      return { head, cap };
-    };
-    try {
-      for await (const chunk of body as AsyncIterable<Uint8Array>) {
-        chunks.push(chunk);
-        size += chunk.length;
-        if (sniffed === null && size >= SNIFF_BYTES) sniffed = sniff();
-        if (sniffed !== null && size > sniffed.cap) throw new FetchRefused("too-large");
+      cap = capFor(head, maxFileBytes);
+      if ((declared !== null && declared > cap) || wire > cap) {
+        throw new FetchRefused("too-large");
       }
+      return head;
+    };
+    const meter = new Transform({
+      transform(chunk: Uint8Array, _encoding, done) {
+        wire += chunk.length;
+        if (wire > cap) done(new FetchRefused("too-large"));
+        else done(null, chunk);
+      },
+    });
+    const sink = new Writable({
+      write(chunk: Uint8Array, _encoding, done) {
+        try {
+          chunks.push(chunk);
+          size += chunk.length;
+          if (head === null && size >= SNIFF_BYTES) sniff();
+          if (size > cap) throw new FetchRefused("too-large");
+          done();
+        } catch (error) {
+          done(error as Error);
+        }
+      },
+    });
+    try {
+      // The pipeline tears every stage down when one fails or the signal aborts (the
+      // timeout included); the response, which feeds it, is destroyed in `finally`.
+      const done = decoder
+        ? pipeline(meter, decoder, sink, { signal })
+        : pipeline(meter, sink, { signal });
+      feed(response, meter);
+      await done;
     } catch (error) {
       if (error instanceof FetchRefused) throw error;
       if (signal.aborted) throw signal.reason;
       throw new FetchRefused("broken-response", undefined, undefined, { cause: error });
     }
-    const { head } = sniffed ?? sniff();
-    const bytes = concat(chunks, size);
-    if (head !== "zip") return { bytes, type: head };
+    // A connection that ended early without an error: cut off all the same.
+    if (!response.complete || (declared !== null && wire !== declared)) {
+      throw new FetchRefused("broken-response");
+    }
+    const type = head ?? sniff();
+    const bytes = Buffer.concat(chunks, size);
+    if (type !== "zip") return { bytes, type };
     // Only Word and PowerPoint, plainly built and not a zip bomb.
     const office = await sniffFile(bytes);
     if (!office.ok) throw new FetchRefused("unsupported-type", office.message);
     return { bytes, type: office.type };
   } finally {
-    signal.removeEventListener("abort", onAbort);
     response.destroy();
   }
+}
+
+function encodingOf(response: IncomingMessage): string {
+  return (response.headers["content-encoding"] ?? "").trim().toLowerCase() || "identity";
 }
 
 function toHeaders(raw: IncomingHttpHeaders): Headers {
@@ -381,7 +468,7 @@ export async function guardedFetch(
       // oxlint-disable-next-line no-await-in-loop -- each hop depends on the one before
       const addresses = await checkedAddresses(hostOf(url), transport, signal);
       // oxlint-disable-next-line no-await-in-loop -- as above
-      const response = await request(url, addresses, signal);
+      const response = await request(url, addresses, transport, signal);
       const status = response.statusCode ?? 0;
 
       if (REDIRECT_STATUSES.has(status)) {
