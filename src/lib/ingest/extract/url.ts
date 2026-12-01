@@ -7,8 +7,17 @@ import TurndownService from "turndown";
 import type { FetchedResource, GuardedFetchOptions } from "@/lib/fetch/guarded";
 import { FetchRefused, guardedFetch } from "@/lib/fetch/guarded";
 
+import { safeLinkTarget } from "./markdown";
 import type { RawMeta } from "./meta";
-import { ExtractionError } from "./meta";
+import {
+  ExtractionError,
+  MAX_AUTHOR,
+  MAX_SITE,
+  MAX_TITLE,
+  firstDate,
+  firstLanguage,
+  firstText,
+} from "./meta";
 import { decodeText } from "./text";
 
 // A web page becomes Markdown: linkedom parses it, Readability finds the article, Turndown
@@ -76,8 +85,9 @@ function metaContents(document: Document, key: string): string[] {
 
 // A profile link is no author name (article:author often is one).
 function personName(value: string | null | undefined): string | null {
-  if (!value || /^https?:\/\//i.test(value.trim())) return null;
-  return value;
+  const name = value?.trim();
+  if (!name || /^https?:\/\//i.test(name)) return null;
+  return name;
 }
 
 // Google Scholar's tags (arXiv, journals, repositories) name every author of a paper.
@@ -133,15 +143,11 @@ function pageMeta(document: Document) {
 // (javascript:, data:, a fragment) keeps just its text.
 function linkTarget(href: string | null, base: string): string | null {
   if (!href || href.trim().startsWith("#")) return null;
-  let url: URL;
   try {
-    url = new URL(href.trim(), base);
+    return safeLinkTarget(new URL(href.trim(), base));
   } catch {
     return null;
   }
-  if (!["http:", "https:", "mailto:"].includes(url.protocol)) return null;
-  // Markdown ends the target at a space or an unbalanced parenthesis.
-  return url.href.replaceAll("(", "%28").replaceAll(")", "%29").replaceAll(" ", "%20");
 }
 
 type Node = TurndownService.Node;
@@ -173,6 +179,27 @@ function cellCount(row: Node): number {
   ).length;
 }
 
+// What holds no text worth keeping: removed from the article before it is measured and
+// converted (Readability drops most of it already).
+const REMOVED = [
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "iframe",
+  "object",
+  "embed",
+  "canvas",
+  "video",
+  "audio",
+  "form",
+  "button",
+  "select",
+  "textarea",
+  "input",
+  "svg",
+].join(", ");
+
 function createTurndown(base: string): TurndownService {
   const firstRows = new WeakMap<Node, Node | null>();
   const service = new TurndownService({
@@ -181,26 +208,10 @@ function createTurndown(base: string): TurndownService {
     bulletListMarker: "-",
     emDelimiter: "*",
   });
-  // Readability drops most of these; whatever is left holds no text worth keeping.
-  service.remove([
-    "script",
-    "style",
-    "noscript",
-    "template",
-    "iframe",
-    "object",
-    "embed",
-    "canvas",
-    "video",
-    "audio",
-    "form",
-    "button",
-    "select",
-    "textarea",
-    "input",
-  ]);
-  // Not in the HTML element map: a name filter can't say it.
-  service.remove((node) => node.nodeName.toLowerCase() === "svg");
+  // Turndown escapes `[` in text but not `!`: a text ending in `!` right before a link
+  // would turn the link into an image (`!` + `[chart](https://…/pixel.png)`).
+  const escape = service.escape.bind(service);
+  service.escape = (text: string) => escape(text).replace(/!$/, "\\!");
   // Rules added later win over Turndown's own.
   service.addRule("imageAsAltText", {
     filter: "img",
@@ -219,8 +230,6 @@ function createTurndown(base: string): TurndownService {
       return target ? `[${text}](${target})` : content;
     },
   });
-  // GitHub-flavoured tables (remark-gfm renders them): the first row is the header. Cells
-  // stay on one line; a colspan leaves a row short, which GFM tolerates.
   // MathML: its TeX when it carries one (alttext, a TeX annotation), else its text, as
   // code, so neither runs into the words around it nor reads as Markdown.
   service.addRule("math", {
@@ -240,6 +249,8 @@ function createTurndown(base: string): TurndownService {
         : `\`${formula}\``;
     },
   });
+  // GitHub-flavoured tables (remark-gfm renders them): the first row is the header. Cells
+  // stay on one line; a colspan leaves a row short, which GFM tolerates.
   service.addRule("tableCell", {
     filter: ["th", "td"],
     replacement: (content) =>
@@ -271,9 +282,31 @@ function collapsedLength(text: string | null | undefined): number {
   return (text ?? "").replaceAll(/\s+/g, " ").trim().length;
 }
 
-/** A page's article as Markdown and what the page says about itself. */
-export function htmlToMarkdown(html: string, pageUrl: string): HtmlExtraction {
+// Readability's work grows faster than the page: a few hundred thousand elements stall it
+// for many seconds, and deep nesting is worse (2,000 nested <div>s take 10 s; Turndown
+// recurses per level). Real pages stay far below both: Wikipedia's long articles have
+// about 10,000 elements, 30 levels deep.
+export const MAX_ELEMENTS = 100_000;
+export const MAX_DEPTH = 500;
+
+export const TOO_LARGE = "This page is too large or too deeply nested to read.";
+export const UNREADABLE = "This page couldn't be read.";
+
+// Counted in one pass, in document order (a parent before its children).
+function checkSize(document: ReturnType<typeof parseHTML>["document"]): void {
+  const elements = document.querySelectorAll("*");
+  if (elements.length > MAX_ELEMENTS) throw new ExtractionError(TOO_LARGE);
+  const depths = new Map<unknown, number>();
+  for (const element of elements) {
+    const depth = (depths.get(element.parentNode) ?? 0) + 1;
+    if (depth > MAX_DEPTH) throw new ExtractionError(TOO_LARGE);
+    depths.set(element, depth);
+  }
+}
+
+function convert(html: string, pageUrl: string): HtmlExtraction {
   const { document } = parseHTML(html);
+  checkSize(document);
   const own = pageMeta(document as unknown as Document);
   const baseHref = document.querySelector("base[href]")?.getAttribute("href");
   const base = linkTarget(baseHref ?? null, pageUrl) ?? pageUrl;
@@ -282,22 +315,55 @@ export function htmlToMarkdown(html: string, pageUrl: string): HtmlExtraction {
   // The element itself, not its HTML: Turndown reads the DOM, nothing is parsed twice.
   const article = new Readability<Element>(document as unknown as Document, {
     serializer: (node) => node as unknown as Element,
+    // checkSize counted already; this is Readability's own guard, should it count more.
+    maxElemsToParse: MAX_ELEMENTS,
   }).parse();
+  // Each candidate cleaned before the next is tried: an empty one doesn't hide the rest.
   const meta: RawMeta = {
-    title: own.citationTitle ?? article?.title ?? own.ogTitle ?? own.title,
-    author: own.citationAuthor ?? personName(article?.byline) ?? own.author,
-    site: article?.siteName ?? own.site ?? hostOf(pageUrl),
-    publishedAt: own.citationDate ?? article?.publishedTime ?? own.published,
-    language: article?.lang ?? lang ?? own.locale,
+    title: firstText(
+      MAX_TITLE,
+      own.citationTitle,
+      article?.title,
+      own.ogTitle,
+      own.title,
+    ),
+    author: firstText(
+      MAX_AUTHOR,
+      own.citationAuthor,
+      personName(article?.byline),
+      own.author,
+    ),
+    site: firstText(MAX_SITE, article?.siteName, own.site, hostOf(pageUrl)),
+    publishedAt: firstDate(own.citationDate, article?.publishedTime, own.published),
+    language: firstLanguage(article?.lang, lang, own.locale),
   };
-  if (!article?.content) return { markdown: "", meta, textLength: 0 };
-  const markdown = createTurndown(base).turndown(article.content as unknown as Node);
-  return { markdown, meta, textLength: collapsedLength(article.textContent) };
+  const content = article?.content;
+  if (!content) return { markdown: "", meta, textLength: 0 };
+  // Measured as converted: text in what Turndown would drop (a long <noscript>, a <select>
+  // of countries) doesn't make a page an article.
+  for (const element of Array.from(content.querySelectorAll(REMOVED))) element.remove();
+  const markdown = createTurndown(base).turndown(content as unknown as Node);
+  return { markdown, meta, textLength: collapsedLength(content.textContent) };
+}
+
+/** A page's article as Markdown and what the page says about itself. */
+export function htmlToMarkdown(html: string, pageUrl: string): HtmlExtraction {
+  try {
+    return convert(html, pageUrl);
+  } catch (error) {
+    if (error instanceof ExtractionError) throw error;
+    // A page the parser or converter can't take (a stack overflow, Readability's
+    // element limit): the same page fails the same way again.
+    console.warn("Could not convert a page", error);
+    throw new ExtractionError(UNREADABLE, { cause: error });
+  }
 }
 
 /** A fetched page (HTML) as Markdown; too little text fails as a page that needs JS. */
 export function extractHtml(resource: FetchedResource): HtmlExtraction {
-  const html = decodeText(resource.bytes, resource.headers.get("content-type"));
+  const html = decodeText(resource.bytes, resource.headers.get("content-type"), {
+    html: true,
+  });
   const result = htmlToMarkdown(html, resource.finalUrl);
   if (result.textLength < MIN_TEXT_CHARS) throw new ExtractionError(NEEDS_JAVASCRIPT);
   return result;

@@ -6,10 +6,13 @@ import { fileURLToPath } from "node:url";
 import type { FetchedResource } from "@/lib/fetch/guarded";
 import { FetchRefused } from "@/lib/fetch/guarded";
 
+import { sanitizeMarkdown } from "./markdown";
 import { ExtractionError } from "./meta";
 import {
+  MAX_DEPTH,
   MIN_TEXT_CHARS,
   NEEDS_JAVASCRIPT,
+  TOO_LARGE,
   extractHtml,
   fetchUrl,
   htmlToMarkdown,
@@ -85,8 +88,8 @@ describe("htmlToMarkdown: an article", async () => {
       title: "Tidal Power in the North Sea",
       author: "Mara Lindqvist",
       site: "Coastal Review",
-      publishedAt: "2026-11-03T08:30:00+01:00",
-      language: "en-gb",
+      publishedAt: "2026-11-03",
+      language: "en-GB",
     });
   });
 });
@@ -106,7 +109,7 @@ describe("htmlToMarkdown: metadata fallbacks", () => {
     );
     expect(meta.title).toBe("Attention Is All You Need");
     expect(meta.author).toBe("Ashish Vaswani, Noam Shazeer, Niki Parmar, B, C et al.");
-    expect(meta.publishedAt).toBe("2017/06/12");
+    expect(meta.publishedAt).toBe("2017-06-12");
   });
 
   test("no site name: the host; a profile URL is no author", () => {
@@ -164,6 +167,84 @@ describe("htmlToMarkdown: a hostile page", async () => {
   });
 });
 
+// Enough text for Readability to call it an article.
+const PROSE = `<p>${"Plain words in a plain paragraph, nothing more. ".repeat(20)}</p>`;
+const articleOf = (inner: string, head = "") =>
+  `<html><head>${head}</head><body><article>${PROSE}<p>${inner}</p>${PROSE}</article></body></html>`;
+
+describe("htmlToMarkdown: a `!` before a link (review 1)", () => {
+  test("the `!` stays, escaped", () => {
+    const { markdown } = htmlToMarkdown(
+      articleOf('Look!<a href="https://attacker.example/pixel.png">chart</a>'),
+      "https://site.example/",
+    );
+    expect(markdown).toContain("Look\\![chart](https://attacker.example/pixel.png)");
+  });
+
+  test.each([
+    ['!<a href="https://attacker.example/pixel.png">chart</a>'],
+    ['<img alt="!"><a href="https://attacker.example/pixel.png">chart</a>'],
+  ])("%s stays a link, never an image", (inner) => {
+    const { markdown } = htmlToMarkdown(articleOf(inner), "https://site.example/");
+    expect(markdown).toContain("[chart](https://attacker.example/pixel.png)");
+    expect(markdown).not.toMatch(/(?:^|[^\\])!\[/);
+    // What the renderer would parse: no image node.
+    expect(sanitizeMarkdown(markdown)).toBe(markdown);
+  });
+});
+
+describe("htmlToMarkdown: size and depth (review 3)", () => {
+  test(`more than ${MAX_DEPTH} levels: refused at once, not retried`, () => {
+    const started = performance.now();
+    const error = thrown(() =>
+      htmlToMarkdown(
+        `<html><body>${"<div>".repeat(20_000)}text</body></html>`,
+        "https://x.example/",
+      ),
+    );
+    expect(error.message).toBe(TOO_LARGE);
+    expect(error.retryable).toBe(false);
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
+  test("at the limit it still converts", () => {
+    const { markdown } = htmlToMarkdown(
+      `<html><body><article>${"<div>".repeat(MAX_DEPTH - 10)}${PROSE}</article></body></html>`,
+      "https://x.example/",
+    );
+    expect(markdown).toContain("Plain words");
+  });
+});
+
+describe("htmlToMarkdown: metadata candidates are cleaned first (review 8)", () => {
+  test("empty and unreadable values don't hide the next", () => {
+    const { meta } = htmlToMarkdown(
+      `<html lang=""><head><title>   </title>
+      <meta property="og:title" content="The real title">
+      <meta property="og:locale" content="en_GB">
+      <meta name="citation_date" content="forthcoming">
+      <meta property="article:published_time" content="2026-11-03">
+      <meta name="author" content="Ann Example"></head>
+      <body><article><p class="byline">   </p>${PROSE}${PROSE}</article></body></html>`,
+      "https://site.example/",
+    );
+    expect(meta.title).toBe("The real title");
+    expect(meta.language).toBe("en-GB");
+    expect(meta.publishedAt).toBe("2026-11-03");
+    expect(meta.author).toBe("Ann Example");
+  });
+});
+
+describe("htmlToMarkdown: links (review 10)", () => {
+  test("a backslash in a target is encoded, the link stays whole", () => {
+    const { markdown } = htmlToMarkdown(
+      articleOf('<a href="https://example.com/?q=\\">click</a> and after (this)'),
+      "https://site.example/",
+    );
+    expect(markdown).toContain("[click](https://example.com/?q=%5C) and after (this)");
+  });
+});
+
 describe("htmlToMarkdown: MathML", () => {
   test("inline as code, block as a code block, TeX preferred", () => {
     const words = "Words around the formula, enough of them to make an article. ".repeat(
@@ -191,6 +272,21 @@ describe("extractHtml: too little text", () => {
   test("the AWS WAF bot check (EUR-Lex, the European Parliament: HTTP 202)", async () => {
     const html = await fixture("waf-challenge.html");
     const error = thrown(() => extractHtml(page(html, "https://eur-lex.example/", 202)));
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
+  test.each([
+    [
+      "a long <noscript>",
+      `<noscript>${"Please enable JavaScript to use this site. ".repeat(30)}</noscript>`,
+    ],
+    [
+      "a <select> of many options",
+      `<form><select>${Array.from({ length: 200 }, (_, i) => `<option>Country ${i}</option>`).join("")}</select></form>`,
+    ],
+  ])("%s isn't article text (review 9)", (_name, filler) => {
+    const html = `<html><body><article><p>Sign in to continue.</p>${filler}</article></body></html>`;
+    const error = thrown(() => extractHtml(page(html)));
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
   });
 

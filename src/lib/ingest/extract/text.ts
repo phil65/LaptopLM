@@ -19,14 +19,21 @@ export function normalizeText(text: string): string {
 }
 
 // Bytes as text: a byte order mark wins (as in browsers), else the charset the server
-// declared (Content-Type), else the one a page declares in its first bytes
-// (<meta charset>), else UTF-8. An unknown label falls back to UTF-8 rather than failing:
-// a few wrong characters are better than no source.
-export function decodeText(bytes: Uint8Array, contentType?: string | null): string {
+// declared (Content-Type), else, for HTML only, the one the page declares in its first
+// bytes (<meta charset>; a text file that mentions such a tag means nothing by it), else
+// UTF-8. An unknown label falls back to UTF-8 rather than failing: a few wrong characters
+// are better than no source.
+export function decodeText(
+  bytes: Uint8Array,
+  contentType?: string | null,
+  options: { html?: boolean } = {},
+): string {
   const label =
     bomCharset(bytes) ??
     charsetOf(contentType ?? "") ??
-    metaCharset(new TextDecoder("latin1").decode(bytes.subarray(0, 2048))) ??
+    (options.html
+      ? metaCharset(new TextDecoder("latin1").decode(bytes.subarray(0, 2048)))
+      : null) ??
     "utf-8";
   let decoder: TextDecoder;
   try {
@@ -44,7 +51,10 @@ function charsetOf(contentType: string): string | null {
 
 function metaCharset(head: string): string | null {
   const match = /<meta[^>]{0,200}?charset\s*=\s*["']?([\w.:-]{1,40})/i.exec(head);
-  return match?.[1] ?? null;
+  const label = match?.[1];
+  if (label === undefined) return null;
+  // The HTML standard: an ASCII <meta> can't be UTF-16, so such a label means UTF-8.
+  return /^utf-16/i.test(label) ? "utf-8" : label;
 }
 
 function bomCharset(bytes: Uint8Array): string | null {

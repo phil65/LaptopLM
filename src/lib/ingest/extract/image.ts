@@ -1,5 +1,7 @@
 import "server-only";
 
+import { APICallError, RetryError } from "ai";
+
 import type { GenerateOptions } from "@/lib/ai";
 import { generateText } from "@/lib/ai";
 import type { SniffedType } from "@/lib/sniff";
@@ -35,41 +37,90 @@ export const INSTRUCTIONS = [
 const MAX_OUTPUT_TOKENS = 8192;
 
 export const NO_CONTENT = "No text or content could be read from this image.";
+export const IMAGE_MESSAGES = {
+  unreadable: "This image couldn't be read.",
+  busy: "The image reader is busy, try again.",
+  timeout: "Reading this image took too long, try again.",
+} as const;
 
-// Models like to wrap Markdown in a fence despite being asked not to.
+// A page of dense text takes Flash-Lite well under a minute.
+export const TRANSCRIBE_TIMEOUT_MS = 90_000;
+
+// Only an outer fence with nothing fenced inside it: an answer that starts and ends with
+// two separate code blocks keeps both.
 const FENCED = /^```(?:markdown|md)?[ \t]*\n([\s\S]*?)\n```$/;
+const FENCE_LINE = /^[ \t]*(?:```|~~~)/m;
 
 export function unfence(text: string): string {
   const trimmed = text.trim();
-  return FENCED.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  const inner = FENCED.exec(trimmed)?.[1];
+  if (inner === undefined || FENCE_LINE.test(inner)) return trimmed;
+  return inner.trim();
+}
+
+// The provider's own words stay in the log: they name models, quotas and request IDs.
+function failure(error: unknown): ExtractionError {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  console.warn("Could not transcribe an image", cause);
+  if (APICallError.isInstance(cause)) {
+    const status = cause.statusCode;
+    // The request itself was refused (a broken or unsupported image, too large): the
+    // same image fails again. Rate limits and server errors may pass later.
+    if (
+      status !== undefined &&
+      status >= 400 &&
+      status < 500 &&
+      status !== 408 &&
+      status !== 429
+    ) {
+      return new ExtractionError(IMAGE_MESSAGES.unreadable, { cause });
+    }
+  }
+  return new ExtractionError(IMAGE_MESSAGES.busy, { retryable: true, cause });
 }
 
 export async function transcribeImage(
   bytes: Uint8Array,
   type: SniffedType,
-  options: { signal?: AbortSignal; generate?: Generate } = {},
+  options: { signal?: AbortSignal; generate?: Generate; timeoutMs?: number } = {},
 ): Promise<string> {
   if (!isTranscribable(type)) {
     throw new ExtractionError("This type of image isn't supported.");
   }
   const generate = options.generate ?? generateText;
-  const text = await generate({
-    model: "fast",
-    instructions: INSTRUCTIONS,
-    prompt: [
-      {
-        role: "user",
-        content: [
-          { type: "text", text: "Transcribe this image." },
-          // The bytes, never a URL: the SDK would download a URL itself, unguarded.
-          { type: "file", mediaType: CONTENT_TYPES[type], data: bytes },
-        ],
-      },
-    ],
-    maxOutputTokens: MAX_OUTPUT_TOKENS,
-    temperature: 0,
-    abortSignal: options.signal,
-  });
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? TRANSCRIBE_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  let text: string;
+  try {
+    text = await generate({
+      model: "fast",
+      instructions: INSTRUCTIONS,
+      prompt: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Transcribe this image." },
+            // The bytes, never a URL: the SDK would download a URL itself, unguarded.
+            { type: "file", mediaType: CONTENT_TYPES[type], data: bytes },
+          ],
+        },
+      ],
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      temperature: 0,
+      abortSignal: signal,
+    });
+  } catch (error) {
+    // The caller's cancellation goes up as it is: the job decides what it means.
+    if (options.signal?.aborted) throw options.signal.reason;
+    if (timeout.aborted) {
+      throw new ExtractionError(IMAGE_MESSAGES.timeout, {
+        retryable: true,
+        cause: error,
+      });
+    }
+    throw failure(error);
+  }
+  // Gemini's Markdown is untrusted like the image: index.ts sanitizes it with the rest.
   const markdown = unfence(text);
   if (markdown === "") throw new ExtractionError(NO_CONTENT);
   return markdown;

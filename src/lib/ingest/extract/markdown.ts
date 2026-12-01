@@ -1,0 +1,138 @@
+import "server-only";
+
+import type { Nodes, Root } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
+
+// The rules every extracted Markdown keeps, whichever way it came (Turndown, Gemini, a
+// text file, docler): no image syntax (an image is its alt text, so the Markdown never
+// makes a browser load something from elsewhere) and links only to absolute http(s) and
+// mailto URLs (anything else keeps its text). The safe renderer (src/components/
+// markdown.tsx) enforces the same at display time; this is the second line, and it keeps
+// such URLs out of prompts and exports. The text is parsed as the renderer parses it
+// (CommonMark with GFM), so what counts as an image here is what would be one there.
+
+const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+/**
+ * A link target as Markdown can carry it, or null where it may not be a link: absolute
+ * http(s) with a host, or mailto. Characters that would end or escape the target in
+ * Markdown (space, parentheses, a backslash, angle brackets) are percent-encoded.
+ */
+export function safeLinkTarget(url: URL): string | null {
+  if (!LINK_PROTOCOLS.has(url.protocol)) return null;
+  if (url.protocol !== "mailto:" && !url.hostname) return null;
+  return url.href.replaceAll(
+    /[ ()\\<>]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
+}
+
+function allowedUrl(url: string): boolean {
+  try {
+    // Without a base: relative targets and fragments mean nothing outside their page.
+    return safeLinkTarget(new URL(url.trim())) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// Every character Markdown could read as syntax, escaped: alt text put back as text.
+const MARKDOWN_SPECIAL = /[\\`*_{}[\]()#+\-.!|<>~&:]/g;
+
+export function escapeMarkdown(text: string): string {
+  return text.replaceAll(/\s+/g, " ").trim().replaceAll(MARKDOWN_SPECIAL, "\\$&");
+}
+
+type Edit = { start: number; end: number; text: string };
+
+function offsets(node: Nodes): { start: number; end: number } | null {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return start === undefined || end === undefined ? null : { start, end };
+}
+
+function definitions(root: Root): Map<string, string> {
+  const urls = new Map<string, string>();
+  const stack: Nodes[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    // The first definition of a label wins, as in CommonMark.
+    if (node.type === "definition" && !urls.has(node.identifier)) {
+      urls.set(node.identifier, node.url);
+    }
+    if ("children" in node) stack.push(...(node.children as Nodes[]));
+  }
+  return urls;
+}
+
+// A link that may not stay one: its brackets and target go, its text stays (and is still
+// visited, for images inside it).
+function unwrap(node: Nodes & { children: Nodes[] }, edits: Edit[]): boolean {
+  const range = offsets(node);
+  if (range === null) return false;
+  const first = node.children[0];
+  const last = node.children.at(-1);
+  const inner = first && last ? offsets(first) : null;
+  const innerEnd = last ? offsets(last) : null;
+  if (inner === null || innerEnd === null) {
+    edits.push({ ...range, text: "" });
+    return false;
+  }
+  edits.push({ start: range.start, end: inner.start, text: "" });
+  edits.push({ start: innerEnd.end, end: range.end, text: "" });
+  return true;
+}
+
+function sanitizeOnce(markdown: string): string {
+  const root = fromMarkdown(markdown, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  });
+  const urls = definitions(root);
+  const edits: Edit[] = [];
+  const stack: Nodes[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.type === "image" || node.type === "imageReference") {
+      const range = offsets(node);
+      if (range) edits.push({ ...range, text: escapeMarkdown(node.alt ?? "") });
+      continue;
+    }
+    if (node.type === "link" || node.type === "linkReference") {
+      const url = node.type === "link" ? node.url : urls.get(node.identifier);
+      if ((url === undefined || !allowedUrl(url)) && !unwrap(node, edits)) continue;
+    }
+    if ("children" in node) stack.push(...(node.children as Nodes[]));
+  }
+  if (edits.length === 0) return markdown;
+  // The edits never overlap (an unwrapped link's are outside its children's): the text
+  // is put together once, in order.
+  edits.sort((a, b) => a.start - b.start);
+  const parts: string[] = [];
+  let at = 0;
+  for (const edit of edits) {
+    parts.push(markdown.slice(at, edit.start), edit.text);
+    at = edit.end;
+  }
+  parts.push(markdown.slice(at));
+  return parts.join("");
+}
+
+// Taking a link apart can leave text that parses into something new (rarely: brackets
+// around it); a second pass sees that. Past these, every image opener is escaped.
+const MAX_PASSES = 3;
+
+/** Markdown with images as their alt text and only http(s)/mailto links. */
+export function sanitizeMarkdown(markdown: string): string {
+  // Images, links and definitions all need a bracket; autolinks (<scheme:…>) an angle one.
+  if (!/[[<]/.test(markdown)) return markdown;
+  let text = markdown;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const next = sanitizeOnce(text);
+    if (next === text) return text;
+    text = next;
+  }
+  return sanitizeOnce(text) === text ? text : text.replaceAll("![", "!\\[");
+}

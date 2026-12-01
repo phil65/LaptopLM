@@ -28,14 +28,32 @@ describe("decodeText", () => {
   test("a page's <meta charset>", () => {
     const head = new TextEncoder().encode('<html><head><meta charset="windows-1252">');
     const bytes = new Uint8Array([...head, ...latin1]);
-    expect(decodeText(bytes, "text/html")).toBe(
+    expect(decodeText(bytes, "text/html", { html: true })).toBe(
       '<html><head><meta charset="windows-1252">Grüße',
+    );
+  });
+
+  test("<meta charset> only counts for HTML (review 7)", () => {
+    const note = new TextEncoder().encode(
+      'A note on <meta charset="windows-1252">: Grüße',
+    );
+    expect(decodeText(note, "text/plain")).toBe(
+      'A note on <meta charset="windows-1252">: Grüße',
+    );
+    expect(decodeText(note)).toBe('A note on <meta charset="windows-1252">: Grüße');
+  });
+
+  test("a utf-16 label in <meta> means UTF-8 (the HTML standard)", () => {
+    const page = new TextEncoder().encode('<html><head><meta charset="utf-16">Grüße');
+    expect(decodeText(page, "text/html", { html: true })).toBe(
+      '<html><head><meta charset="utf-16">Grüße',
     );
   });
 
   test("a byte order mark wins over a wrong claim", () => {
     const bytes = new Uint8Array([0xff, 0xfe, 0x48, 0x00, 0x69, 0x00]);
     expect(decodeText(bytes, "text/plain; charset=utf-8")).toBe("Hi");
+    expect(decodeText(bytes, "text/html", { html: true })).toBe("Hi");
   });
 
   test("an unknown label falls back to UTF-8", () => {

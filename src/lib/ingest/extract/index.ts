@@ -9,7 +9,15 @@ import { converterFor, docler } from "./docler";
 import type { Generate } from "./image";
 import { isTranscribable, transcribeImage } from "./image";
 import type { Extraction, RawMeta } from "./meta";
-import { ExtractionError, MAX_PAGE_COUNT, cleanMeta } from "./meta";
+import { sanitizeMarkdown } from "./markdown";
+import {
+  ExtractionError,
+  MAX_PAGE_COUNT,
+  MAX_TITLE,
+  boundedPrefix,
+  cleanMeta,
+  firstText,
+} from "./meta";
 import { decodeText, normalizeText } from "./text";
 import type { Fetcher } from "./url";
 import { extractHtml, fetchUrl, hostOf } from "./url";
@@ -73,9 +81,11 @@ async function convertBytes(
   bytes: Uint8Array,
   type: SniffedType,
   options: ExtractOptions,
+  contentType: string | null = null,
 ): Promise<Converted> {
   if (type === "text") {
-    return { markdown: decodeText(bytes), meta: {}, extraction: "text" };
+    const text = decodeText(bytes, contentType);
+    return { markdown: text, meta: { title: markdownTitle(text) }, extraction: "text" };
   }
   if (isTranscribable(type)) {
     const markdown = await transcribeImage(bytes, type, {
@@ -87,30 +97,40 @@ async function convertBytes(
   const converter = converterFor(type);
   if (converter === null)
     throw new ExtractionError("This type of content isn't supported.");
-  // The labels while docler converts: both read the same bytes, pdf.js its own copy.
-  const [document, labels] = await Promise.all([
-    (options.docler ?? docler()).convert(bytes, type, { signal: options.signal }),
-    type === "pdf" ? readPageLabels(bytes) : Promise.resolve(null),
-  ]);
+  // The labels while docler converts: both read the same bytes, pdf.js its own copy. The
+  // labels are an extra and never fail the source (readPageLabels returns null rather than
+  // rejecting; the catch keeps it so): docler's error is the one the user sees, and
+  // nothing waits for the labels when docler fails.
+  const labels =
+    type === "pdf" ? readPageLabels(bytes).catch(() => null) : Promise.resolve(null);
+  const document = await (options.docler ?? docler()).convert(bytes, type, {
+    signal: options.signal,
+  });
+  const pageLabels = await labels;
   return {
     markdown: document.markdown,
     meta: {
-      title: document.title ?? firstHeading(document.markdown),
+      // An empty /Title doesn't hide the heading.
+      title: firstText(MAX_TITLE, document.title, firstHeading(document.markdown)),
       author: document.author,
       publishedAt: document.created,
       pageCount: converter === "docling" ? pageCountOf(document.markdown) : null,
     },
     extraction: `docler:${document.converter}`,
-    ...(labels ? { pageLabels: labels } : {}),
+    ...(pageLabels ? { pageLabels } : {}),
   };
 }
 
+// Everything but the user's own text is untrusted Markdown: a page, a document, a model's
+// transcription of an image. It is sanitized once here, whichever path made it.
 function finish(
   converted: Converted,
   type: SniffedType,
   finalUrl: string | null,
+  options: { own?: boolean } = {},
 ): Extraction {
-  const markdown = normalizeText(converted.markdown);
+  const text = normalizeText(converted.markdown);
+  const markdown = options.own ? text : sanitizeMarkdown(text);
   if (markdown === "") {
     throw new ExtractionError(type === "text" ? EMPTY_TEXT : "This source has no text.");
   }
@@ -133,9 +153,10 @@ export function firstHeading(markdown: string): string | null {
   return EARLY_HEADING.exec(markdown.slice(0, 3000))?.[1] ?? null;
 }
 
-// A Markdown file's title is its first top-level heading, when it starts with one.
+// A Markdown file's title is its first top-level heading, when it starts with one. Only
+// the start is read: a 5 MB file of one line is no title (cleanMeta caps it anyway).
 export function markdownTitle(text: string): string | null {
-  const first = text.trimStart().split("\n", 1)[0] ?? "";
+  const first = boundedPrefix(text, 4096).trimStart().split("\n", 1)[0] ?? "";
   return /^# \S/.test(first) ? first.slice(2) : null;
 }
 
@@ -145,13 +166,25 @@ export async function extract(
 ): Promise<Extraction> {
   switch (input.kind) {
     case "text":
-      return finish({ markdown: input.text, meta: {}, extraction: "text" }, "text", null);
+      // The user's own: as is, not sanitized (the renderer still applies its rules).
+      return finish(
+        { markdown: input.text, meta: {}, extraction: "text" },
+        "text",
+        null,
+        {
+          own: true,
+        },
+      );
     case "file": {
       const type = TYPES_BY_CONTENT_TYPE.get(input.contentType.split(";")[0]!.trim());
       if (type === undefined || type === "html") {
         throw new ExtractionError("This type of file isn't supported.");
       }
-      return finish(await convertBytes(input.bytes, type, options), type, null);
+      return finish(
+        await convertBytes(input.bytes, type, options, input.contentType),
+        type,
+        null,
+      );
     }
     case "url": {
       const resource = await fetchUrl(input.url, {

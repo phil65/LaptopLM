@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -154,6 +154,72 @@ describe("extract: files", () => {
     await expect(
       extract({ kind: "file", bytes: pdf, contentType: "application/zip" }, options),
     ).rejects.toBeInstanceOf(ExtractionError);
+  });
+});
+
+describe("extract: review fixes", () => {
+  test("an empty /Title doesn't hide the first heading (review 8)", async () => {
+    docler.reply((_request, res) =>
+      json(res, 200, convertResponse(doclerMarkdown, { title: "  " })),
+    );
+    const result = await extract(
+      { kind: "file", bytes: pdf, contentType: "application/pdf" },
+      options,
+    );
+    expect(result.meta.title).toBe("Cover");
+  });
+
+  test("docler's failure is the one the user sees, also beside the labels", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    docler.reply((_request, res) => json(res, 503, { detail: "busy" }));
+    // Not a PDF pdf.js can read: the labels fail too, quietly.
+    const broken = new TextEncoder().encode("%PDF-1.7\nbroken");
+    for (const bytes of [pdf, broken]) {
+      const error = await extract(
+        { kind: "file", bytes, contentType: "application/pdf" },
+        options,
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ExtractionError);
+      expect((error as ExtractionError).message).toBe(
+        "The converter is busy, try again.",
+      );
+    }
+  });
+
+  test("Gemini's Markdown is sanitized (review 4)", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+    const result = await extract(
+      { kind: "file", bytes: png, contentType: "image/png" },
+      {
+        ...options,
+        generate: async () =>
+          "# Slide\n\n![diagram](https://attacker.example/pixel.png) [click](javascript:alert(1))",
+      },
+    );
+    expect(result.markdown).toBe("# Slide\n\ndiagram click");
+  });
+
+  test("a text URL's Markdown is sanitized (review 4)", async () => {
+    const url = serve(
+      "/evil.md",
+      "text/plain",
+      "# Notes\n\n![x](https://attacker.example/p.png) and [ok](https://example.org/)",
+    );
+    const result = await extract({ kind: "url", url }, options);
+    expect(result.markdown).toBe("# Notes\n\nx and [ok](https://example.org/)");
+  });
+
+  test("the user's own text stays as it is", async () => {
+    const text = "My note ![x](https://example.org/x.png)";
+    expect((await extract({ kind: "text", text })).markdown).toBe(text);
+  });
+
+  test("a 5 MB one-line Markdown file: its title is read from the start (review 2)", () => {
+    const huge = `# ${"A".repeat(5 * 1024 * 1024)}`;
+    const started = performance.now();
+    const title = markdownTitle(huge);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(title!.length).toBeLessThanOrEqual(4096);
   });
 });
 
