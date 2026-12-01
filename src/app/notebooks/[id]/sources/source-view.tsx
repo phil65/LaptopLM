@@ -30,13 +30,13 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
 
+import { setChatDraft } from "../chat-draft";
 import {
   fetchJson,
   FetchError,
   iconKind,
   isPending,
   sourceKey,
-  storeChatDraft,
   topicPrompt,
   TYPE_LABELS,
   type SourceDetail,
@@ -90,8 +90,9 @@ export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
 
   function askAbout(topic: string) {
     try {
-      storeChatDraft(notebookId, topicPrompt(topic), window.sessionStorage);
-      toast.success("Added to the chat input", { description: topicPrompt(topic) });
+      // M2's chat input takes it (useChatDraft); until then it waits for it.
+      setChatDraft(notebookId, topicPrompt(topic));
+      toast.success("Saved for the chat", { description: topicPrompt(topic) });
     } catch {
       // Storage refused (a private window's quota): nothing to keep it in.
       toast.error("Couldn't keep the question");

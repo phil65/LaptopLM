@@ -5,8 +5,6 @@ import {
   panelInterval,
   POLL_MS,
   precheckFile,
-  readChatDraft,
-  storeChatDraft,
   topicPrompt,
   urlLines,
   type PanelData,
@@ -88,15 +86,6 @@ test("icons: files by their sniffed type, others by kind", () => {
   expect(iconKind({ kind: "note", contentType: null })).toBe("note");
 });
 
-test("the chat draft: per notebook", () => {
-  const values = new Map<string, string>();
-  const store = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value);
-    },
-  } as Pick<Storage, "getItem" | "setItem"> as Storage;
-  storeChatDraft("a", topicPrompt("Plate boundaries"), store);
-  expect(readChatDraft("a", store)).toBe("Tell me about Plate boundaries");
-  expect(readChatDraft("b", store)).toBeNull();
+test("a topic chip asks about its topic", () => {
+  expect(topicPrompt("Plate boundaries")).toBe("Tell me about Plate boundaries");
 });

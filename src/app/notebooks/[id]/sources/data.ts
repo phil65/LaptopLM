@@ -119,18 +119,7 @@ export const TYPE_LABELS: Record<SourceIconKind, string> = {
   note: "Note",
 };
 
-// The topic chips' prompt goes to the chat input that M2 builds; until then it waits in
-// sessionStorage, per notebook (one tab's draft, like a form's).
-const draftKey = (notebookId: string) => `laptoplm:chat-draft:${notebookId}`;
-
+// A topic chip's question for the chat (../chat-draft.ts hands it over).
 export function topicPrompt(topic: string): string {
   return `Tell me about ${topic}`;
-}
-
-export function storeChatDraft(notebookId: string, text: string, store: Storage): void {
-  store.setItem(draftKey(notebookId), text);
-}
-
-export function readChatDraft(notebookId: string, store: Storage): string | null {
-  return store.getItem(draftKey(notebookId));
 }

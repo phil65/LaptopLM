@@ -60,7 +60,7 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
 
   // A topic waits as the chat's draft until M2's input takes it.
   await topic.click();
-  await expect(page.getByText("Added to the chat input")).toBeVisible();
+  await expect(page.getByText("Saved for the chat")).toBeVisible();
   const draft = await page.evaluate(
     (id) => sessionStorage.getItem(`laptoplm:chat-draft:${id}`),
     notebookId,
