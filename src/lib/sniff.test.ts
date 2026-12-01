@@ -37,6 +37,11 @@ function bytes(...parts: (string | number[])[]): Uint8Array {
 
 const MIB = 1024 * 1024;
 
+// A name with one byte that isn't UTF-8 (a CP437 umlaut, as written without flag bit 11).
+function cp437(prefix: string, byte: number, suffix: string): Uint8Array {
+  return new Uint8Array([...encoder.encode(prefix), byte, ...encoder.encode(suffix)]);
+}
+
 // A central directory entry's uncompressed size, rewritten in place: a header that lies.
 function withDeclaredSize(
   archive: Uint8Array,
@@ -144,6 +149,25 @@ describe("sniffFile", () => {
       ok: true,
       type: "docx",
     });
+  });
+
+  test("entry names in CP437 (no UTF-8 flag) pass, also two that differ only there (M1 review)", async () => {
+    // "word/media/Übersicht.png" and "…/Ä.png", "…/Ö.png" as an older Windows tool writes
+    // them: CP437 0x9A, 0x8E, 0x99, invalid as UTF-8.
+    const archive = zip([
+      ...DOCX,
+      { name: cp437("word/media/", 0x9a, "bersicht.png"), data: "png" },
+      { name: cp437("word/media/", 0x8e, ".png"), data: "a" },
+      { name: cp437("word/media/", 0x99, ".png"), data: "o" },
+    ]);
+    expect(await sniffFile(archive)).toMatchObject({ ok: true, type: "docx" });
+    // The same bytes twice are still a duplicate.
+    const twice = zip([
+      ...DOCX,
+      { name: cp437("word/media/", 0x8e, ".png"), data: "a" },
+      { name: cp437("word/media/", 0x8e, ".png"), data: "b" },
+    ]);
+    expect(await sniffFile(twice)).toMatchObject(refused("zip-corrupt"));
   });
 
   describe("zip bombs: the inflated bytes are measured", () => {

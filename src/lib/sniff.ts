@@ -242,6 +242,9 @@ const READ_CHUNK = 64 * 1024;
 
 type ZipEntry = {
   name: string;
+  // The name's bytes, one character each (latin1): what the local header and the
+  // duplicate check compare, whatever the encoding.
+  rawName: string;
   method: number;
   crc: number;
   compressedSize: number;
@@ -338,7 +341,8 @@ async function readDirectory(source: ByteSource, directory: Directory) {
     throw new ZipRefused("zip-too-many-entries");
   const bytes = await readExactly(source, directory.offset, directory.size);
   const data = view(bytes);
-  const decoder = new TextDecoder("utf-8");
+  const utf8 = new TextDecoder("utf-8");
+  const latin1 = new TextDecoder("latin1");
   const entries: Omit<ZipEntry, "dataOffset">[] = [];
   let at = 0;
   // Entry by entry until the directory's bytes are used up: the end record's count is
@@ -380,13 +384,17 @@ async function readDirectory(source: ByteSource, directory: Directory) {
     if (method === STORED && compressedSize !== size) throw new ZipRefused("zip-corrupt");
 
     // Names are UTF-8 with flag bit 11 and CP437 without; the names checked here are
-    // ASCII, the same in both.
-    const name = decoder.decode(bytes.subarray(nameStart, extraStart));
-    entries.push({ name, method, crc, compressedSize, size, headerOffset });
+    // ASCII, the same in both (and in latin1, which stands in for CP437). Decoded as
+    // UTF-8, a CP437 name would turn its other bytes into U+FFFD: no longer the local
+    // header's, and two names could become one.
+    const nameBytes = bytes.subarray(nameStart, extraStart);
+    const rawName = latin1.decode(nameBytes);
+    const name = flags & 0x800 ? utf8.decode(nameBytes) : rawName;
+    entries.push({ name, rawName, method, crc, compressedSize, size, headerOffset });
     at = next;
   }
   if (entries.length !== directory.entries) throw new ZipRefused("zip-corrupt");
-  if (new Set(entries.map((entry) => entry.name)).size !== entries.length) {
+  if (new Set(entries.map((entry) => entry.rawName)).size !== entries.length) {
     throw new ZipRefused("zip-corrupt");
   }
   return entries;
@@ -401,7 +409,8 @@ async function readLocalHeaders(
   directoryOffset: number,
 ): Promise<ZipEntry[]> {
   const sorted = entries.toSorted((a, b) => a.headerOffset - b.headerOffset);
-  const encoder = new TextEncoder();
+  // As rawName was made: one character per byte, so equal strings are equal bytes.
+  const latin1 = new TextDecoder("latin1");
   const located: ZipEntry[] = [];
   let end = 0;
   for (const entry of sorted) {
@@ -414,19 +423,13 @@ async function readLocalHeaders(
     if (header.getUint16(8, true) !== entry.method) throw new ZipRefused("zip-corrupt");
     const nameLength = header.getUint16(26, true);
     const extraLength = header.getUint16(28, true);
-    const name = encoder.encode(entry.name);
     // oxlint-disable-next-line no-await-in-loop -- as above
     const localName = await readExactly(
       source,
       entry.headerOffset + LOCAL_HEADER_SIZE,
       nameLength,
     );
-    if (
-      localName.length !== name.length ||
-      localName.some((byte, index) => byte !== name[index])
-    ) {
-      throw new ZipRefused("zip-corrupt");
-    }
+    if (latin1.decode(localName) !== entry.rawName) throw new ZipRefused("zip-corrupt");
     const dataOffset = entry.headerOffset + LOCAL_HEADER_SIZE + nameLength + extraLength;
     end = dataOffset + entry.compressedSize;
     if (end > directoryOffset) throw new ZipRefused("zip-corrupt");

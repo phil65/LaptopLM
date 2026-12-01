@@ -6,7 +6,8 @@ import { crc32, deflateRawSync } from "node:zlib";
 const encoder = new TextEncoder();
 
 export type Entry = {
-  name: string;
+  // Bytes for a name that isn't UTF-8 (CP437, as without flag bit 11).
+  name: string | Uint8Array;
   data?: string | Uint8Array;
   // Deflate unless stored (0) or something else.
   method?: number;
@@ -61,7 +62,7 @@ export function zip(entries: Entry[], options: ZipOptions = {}): Uint8Array {
   const base = out.length;
   const central: number[] = [];
   for (const entry of entries) {
-    const name = encoder.encode(entry.name);
+    const name = typeof entry.name === "string" ? encoder.encode(entry.name) : entry.name;
     const data =
       typeof entry.data === "string"
         ? encoder.encode(entry.data)
