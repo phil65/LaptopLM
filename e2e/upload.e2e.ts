@@ -1,6 +1,4 @@
-import type { Page } from "@playwright/test";
-
-import { expect, test } from "./fixtures";
+import { expect, guestNotebook, test } from "./fixtures";
 
 // The upload and file routes through the real server: the session check, the proxy and
 // the headers as a browser gets them (the logic itself: src/lib/sources/files.test.ts).
@@ -8,15 +6,6 @@ import { expect, test } from "./fixtures";
 const PDF = Buffer.from(
   "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
 );
-
-async function guestNotebook(page: Page): Promise<string> {
-  await page.goto("/sign-in");
-  await page.getByRole("button", { name: "Try as guest" }).click();
-  await expect(page).toHaveURL("/");
-  await page.getByRole("button", { name: "New notebook" }).first().click();
-  await expect(page).toHaveURL(/\/notebooks\/[0-9a-f-]{36}$/);
-  return new URL(page.url()).pathname.split("/").at(-1)!;
-}
 
 test("a guest uploads a PDF and downloads it; nobody else can", async ({
   page,
@@ -124,8 +113,8 @@ function pdfHead(streamLength: number): Buffer {
 }
 
 // A PDF of about `size` bytes, made in memory (never a file in the repository): a catalog
-// and one stream of padding. Only its first bytes decide its type (src/lib/sniff.ts), and
-// nothing parses it here (no worker runs in E2E).
+// and one stream of padding. Only its first bytes decide its type (src/lib/sniff.ts); the
+// worker hands it to the run's docler mock, which doesn't parse it either.
 function largePdf(size: number): Buffer {
   const streamLength = size - 128;
   return Buffer.concat([

@@ -1,0 +1,131 @@
+import type { SourcesPanel, SourceView } from "@/lib/sources/queries";
+
+// What the sources panel and the chat column share on the client: the polled data's
+// types and keys, when to poll, and small pure helpers (tested in data.test.ts).
+
+export type PanelData = SourcesPanel;
+export type SourceItem = SourcesPanel["sources"][number];
+export type SourceStatus = SourceItem["status"];
+
+// The view's source as it comes from the route: its dates as JSON strings.
+type JsonValue<V> = V extends Date ? string : V;
+type Jsonified<T> = { [K in keyof T]: JsonValue<T[K]> };
+export type SourceDetail = Jsonified<SourceView>;
+
+export const POLL_MS = 2000;
+
+export const panelKey = (notebookId: string) => `/api/notebooks/${notebookId}/sources`;
+export const sourceKey = (sourceId: string) => `/api/sources/${sourceId}`;
+
+export class FetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "FetchError";
+  }
+}
+
+export async function fetchJson<T>(url: string): Promise<T> {
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new FetchError(response.status, body?.message ?? "Couldn't load, try again");
+  }
+  return (await response.json()) as T;
+}
+
+export function isPending(status: SourceStatus): boolean {
+  return status === "queued" || status === "processing";
+}
+
+/** Poll while a source is being ingested or the notebook summary is being written. */
+export function panelInterval(data: PanelData | undefined): number {
+  if (!data) return 0;
+  const busy =
+    data.notebook.summaryStatus === "pending" ||
+    data.sources.some((item) => isPending(item.status));
+  return busy ? POLL_MS : 0;
+}
+
+export type UrlLine = { line: number; url: string };
+
+/** The Websites tab's textarea: one URL per line, blank lines skipped. Lines count from 1. */
+export function urlLines(text: string): UrlLine[] {
+  return text
+    .split(/\r?\n/)
+    .map((url, index) => ({ line: index + 1, url: url.trim() }))
+    .filter(({ url }) => url !== "");
+}
+
+// What uploads take (the server decides by the bytes: src/lib/sources/files.ts); the
+// picker and the drop zone only filter what's obviously something else.
+export const UPLOAD_ACCEPT = ".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.gif";
+const UPLOAD_EXTENSIONS = new Set(UPLOAD_ACCEPT.split(","));
+
+/** A message for a file the server would refuse anyway, or null to send it. */
+export function precheckFile(
+  file: { name: string; size: number },
+  maxUploadMb: number,
+): string | null {
+  const dot = file.name.lastIndexOf(".");
+  const extension = dot === -1 ? "" : file.name.slice(dot).toLowerCase();
+  if (!UPLOAD_EXTENSIONS.has(extension)) {
+    return "Upload a PDF, Word or PowerPoint file, or an image (PNG, JPEG, WebP, GIF).";
+  }
+  if (file.size > maxUploadMb * 1024 * 1024) {
+    return `Files can be at most ${maxUploadMb} MB.`;
+  }
+  if (file.size === 0) return "The file is empty.";
+  return null;
+}
+
+export type SourceIconKind =
+  "pdf" | "word" | "slides" | "image" | "web" | "text" | "note";
+
+/** Which icon a row gets: files by their sniffed type, the rest by kind. */
+export function iconKind(item: Pick<SourceItem, "kind" | "contentType">): SourceIconKind {
+  switch (item.kind) {
+    case "url":
+      return "web";
+    case "text":
+      return "text";
+    case "note":
+      return "note";
+    case "file": {
+      const type = item.contentType ?? "";
+      if (type === "application/pdf") return "pdf";
+      if (type.startsWith("image/")) return "image";
+      if (type.includes("presentationml")) return "slides";
+      if (type.includes("wordprocessingml")) return "word";
+      return "text";
+    }
+  }
+}
+
+export const TYPE_LABELS: Record<SourceIconKind, string> = {
+  pdf: "PDF",
+  word: "Word document",
+  slides: "PowerPoint",
+  image: "Image",
+  web: "Web page",
+  text: "Text",
+  note: "Note",
+};
+
+// The topic chips' prompt goes to the chat input that M2 builds; until then it waits in
+// sessionStorage, per notebook (one tab's draft, like a form's).
+const draftKey = (notebookId: string) => `laptoplm:chat-draft:${notebookId}`;
+
+export function topicPrompt(topic: string): string {
+  return `Tell me about ${topic}`;
+}
+
+export function storeChatDraft(notebookId: string, text: string, store: Storage): void {
+  store.setItem(draftKey(notebookId), text);
+}
+
+export function readChatDraft(notebookId: string, store: Storage): string | null {
+  return store.getItem(draftKey(notebookId));
+}

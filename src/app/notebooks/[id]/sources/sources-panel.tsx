@@ -1,0 +1,104 @@
+"use client";
+
+import { FileUp, Plus } from "lucide-react";
+import Link from "next/link";
+import { useRef, useState, type DragEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+import { FetchError } from "./data";
+import { AddSourcesDialog } from "./add-sources-dialog";
+import { SourceList } from "./source-list";
+import { SourceView } from "./source-view";
+import { useWorkspace } from "./workspace";
+
+function hasFiles(event: DragEvent): boolean {
+  return event.dataTransfer.types.includes("Files");
+}
+
+// The left column: the list, or one source in its place; the whole panel takes dropped
+// files (NotebookLM's too), which upload as the dialog's Upload tab shows.
+export function SourcesPanel() {
+  const { data, loadError, openAdd, upload } = useWorkspace();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  // dragenter and dragleave fire for every child the pointer crosses: counted, the zone
+  // shows until the pointer has left the panel itself.
+  const depth = useRef(0);
+  const gone = loadError instanceof FetchError && loadError.status === 404;
+  const count = data.sources.length;
+
+  return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a drop target for the pointer; the keyboard's way in is the Add sources button
+    <section
+      aria-label="Sources"
+      className="relative flex max-h-[85dvh] min-h-64 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
+      onDragEnter={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        depth.current++;
+        setDragging(true);
+      }}
+      onDragOver={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(event) => {
+        if (!hasFiles(event)) return;
+        depth.current = Math.max(0, depth.current - 1);
+        if (depth.current === 0) setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        depth.current = 0;
+        setDragging(false);
+        upload([...event.dataTransfer.files]);
+      }}
+    >
+      <div className="flex items-center gap-2 border-b px-5 py-3">
+        <h2 className="text-sm font-medium">Sources</h2>
+        {count > 0 && <span className="text-xs text-muted-foreground">{count}</span>}
+      </div>
+      {gone ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-sm text-muted-foreground">This notebook no longer exists.</p>
+          <Button variant="outline" asChild>
+            <Link href="/">Back to notebooks</Link>
+          </Button>
+        </div>
+      ) : openId !== null ? (
+        <SourceView key={openId} id={openId} onBack={() => setOpenId(null)} />
+      ) : (
+        <>
+          <div className="px-4 pt-3 pb-1">
+            <Button
+              variant="outline"
+              className="w-full rounded-full"
+              onClick={() => openAdd()}
+            >
+              <Plus />
+              Add sources
+            </Button>
+          </div>
+          <SourceList onOpen={setOpenId} />
+        </>
+      )}
+      <AddSourcesDialog />
+      {dragging && (
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-2 z-10 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-card/90 text-center",
+          )}
+        >
+          <FileUp className="size-8 text-primary" strokeWidth={1.5} />
+          <p className="font-medium">Drop files to add them</p>
+          <p className="text-xs text-muted-foreground">PDF, Word, PowerPoint, images</p>
+        </div>
+      )}
+    </section>
+  );
+}

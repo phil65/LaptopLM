@@ -1,10 +1,4 @@
-import {
-  ArrowLeft,
-  FileText,
-  MessageSquare,
-  Sparkles,
-  type LucideIcon,
-} from "lucide-react";
+import { ArrowLeft, Sparkles } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -14,9 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UserMenu } from "@/components/user-menu";
 import { requireUser } from "@/lib/auth/session";
+import { limitsEnv } from "@/lib/env";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import { sourcesPanel } from "@/lib/sources/queries";
 
+import { ChatPanel } from "./chat-panel";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
+import { SourcesPanel } from "./sources/sources-panel";
+import { NotebookWorkspace } from "./sources/workspace";
 
 export const metadata: Metadata = { title: "Notebook · LaptopLM" };
 
@@ -27,7 +26,15 @@ type Props = { params: Promise<{ id: string }> };
 // so a foreign or missing id shows the 404 and nothing of the frame's content.
 export default function NotebookPage({ params }: Props) {
   return (
-    <Suspense fallback={<Workspace header={<HeaderSkeleton />} />}>
+    <Suspense
+      fallback={
+        <Workspace
+          header={<HeaderSkeleton />}
+          sources={<PanelSkeleton title="Sources" />}
+          chat={<PanelSkeleton title="Chat" />}
+        />
+      }
+    >
       <LoadedWorkspace params={params} />
     </Suspense>
   );
@@ -37,33 +44,54 @@ async function LoadedWorkspace({ params }: Props) {
   const { id } = await params;
   const user = await requireUser();
   let notebook;
+  let panel;
   try {
     notebook = await requireNotebook(user.id, id);
+    panel = await sourcesPanel(user.id, notebook.id);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
+  const limits = limitsEnv();
 
   return (
-    <Workspace
-      header={
-        <>
-          <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
-          <NotebookTitle id={notebook.id} title={notebook.title} />
-          <div className="ml-auto shrink-0">
-            <UserMenu name={user.name} isGuest={Boolean(user.isAnonymous)} />
-          </div>
-        </>
-      }
-    />
+    <NotebookWorkspace
+      notebookId={notebook.id}
+      initial={panel}
+      limits={{ maxUploadMb: limits.MAX_UPLOAD_MB, maxUrls: limits.MAX_URLS_PER_ADD }}
+    >
+      <Workspace
+        header={
+          <>
+            <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
+            <NotebookTitle id={notebook.id} title={notebook.title} />
+            <div className="ml-auto shrink-0">
+              <UserMenu name={user.name} isGuest={Boolean(user.isAnonymous)} />
+            </div>
+          </>
+        }
+        sources={<SourcesPanel />}
+        chat={<ChatPanel />}
+      />
+    </NotebookWorkspace>
   );
 }
 
 // Desktop first: three columns from lg (sources and studio a quarter each); narrower,
-// they stack and the page scrolls. M5 turns them into tabs on phones.
-function Workspace({ header }: { header: ReactNode }) {
+// they stack and the page scrolls. M5 turns them into tabs on phones. From lg the frame
+// is the viewport's height (min-h-0: a flex item is at least as tall as its content), and
+// so is the grid's one row, so each column scrolls inside itself.
+function Workspace({
+  header,
+  sources,
+  chat,
+}: {
+  header: ReactNode;
+  sources: ReactNode;
+  chat: ReactNode;
+}) {
   return (
-    <div className="flex flex-1 flex-col lg:h-dvh">
+    <div className="flex flex-1 flex-col lg:h-dvh lg:min-h-0 lg:flex-none">
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
         <Button variant="ghost" size="icon" asChild className="shrink-0 rounded-full">
           <Link href="/" aria-label="Back to notebooks">
@@ -72,39 +100,36 @@ function Workspace({ header }: { header: ReactNode }) {
         </Button>
         {header}
       </header>
-      <main className="grid flex-1 gap-3 px-3 pb-3 sm:px-4 sm:pb-4 lg:min-h-0 lg:grid-cols-[1fr_2fr_1fr]">
-        <Panel title="Sources" icon={FileText}>
-          Sources you add appear here
-        </Panel>
-        <Panel title="Chat" icon={MessageSquare}>
-          Add a source to start chatting
-        </Panel>
-        <Panel title="Studio" icon={Sparkles}>
-          Studio outputs appear here
-        </Panel>
+      <main className="grid flex-1 gap-3 px-3 pb-3 sm:px-4 sm:pb-4 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+        {sources}
+        {chat}
+        <section
+          aria-label="Studio"
+          className="flex min-h-64 min-w-0 flex-col rounded-3xl border bg-card"
+        >
+          <h2 className="border-b px-5 py-3 text-sm font-medium">Studio</h2>
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <Sparkles className="size-8 text-muted-foreground" strokeWidth={1.5} />
+            <p className="text-sm text-muted-foreground">Studio outputs appear here</p>
+          </div>
+        </section>
       </main>
     </div>
   );
 }
 
-function Panel({
-  title,
-  icon: Icon,
-  children,
-}: {
-  title: string;
-  icon: LucideIcon;
-  children: ReactNode;
-}) {
+// The loading frame's columns: the same card, its content still coming.
+function PanelSkeleton({ title }: { title: string }) {
   return (
     <section
       aria-label={title}
       className="flex min-h-64 min-w-0 flex-col rounded-3xl border bg-card"
     >
       <h2 className="border-b px-5 py-3 text-sm font-medium">{title}</h2>
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <Icon className="size-8 text-muted-foreground" strokeWidth={1.5} />
-        <p className="text-sm text-muted-foreground">{children}</p>
+      <div className="grid gap-3 p-5">
+        <Skeleton className="h-9 w-full rounded-full" />
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-2/3" />
       </div>
     </section>
   );

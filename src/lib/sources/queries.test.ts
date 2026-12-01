@@ -23,7 +23,10 @@ import {
   getSource,
   listSources,
   removeSource,
+  renameSource,
   retrySource,
+  setSourceNote,
+  sourcesPanel,
   setAllSourcesSelected,
   setSourceSelected,
   SourceLimitError,
@@ -252,6 +255,7 @@ describe("the list and the view", () => {
       title: "One",
       site: null,
       error: null,
+      note: null,
       selected: true,
       contentType: "text/plain",
       createdAt: first.createdAt,
@@ -332,6 +336,55 @@ describe("retry, remove, select", () => {
     await expect(setAllSourcesSelected(other.id, notebook.id)).rejects.toThrow(
       NotFoundError,
     );
+  });
+});
+
+describe("rename, note, the panel's data", () => {
+  test("rename: trimmed, one line, never empty; another user's: not found", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: "x" }, LIMITS);
+    await renameSource(user.id, added.id, "  Field notes  ");
+    expect((await getSource(user.id, added.id)).title).toBe("Field notes");
+    for (const title of ["   ", "two\nlines", "a".repeat(201)]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      await expect(renameSource(user.id, added.id, title)).rejects.toThrow(ZodError);
+    }
+    const other = await createTestUser();
+    await expect(renameSource(other.id, added.id, "Mine")).rejects.toThrow(
+      SourceNotFoundError,
+    );
+    expect((await getSource(user.id, added.id)).title).toBe("Field notes");
+  });
+
+  test("note: line breaks kept, NUL dropped, empty clears it", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: "x" }, LIMITS);
+    await setSourceNote(user.id, added.id, " Advertorial\r\nby the vendor\0 ");
+    expect((await getSource(user.id, added.id)).note).toBe("Advertorial\nby the vendor");
+    await setSourceNote(user.id, added.id, "  ");
+    expect((await getSource(user.id, added.id)).note).toBeNull();
+    await expect(setSourceNote(user.id, added.id, "a".repeat(1001))).rejects.toThrow(
+      ZodError,
+    );
+    const other = await createTestUser();
+    await expect(setSourceNote(other.id, added.id, "Mine")).rejects.toThrow(
+      SourceNotFoundError,
+    );
+  });
+
+  test("the panel: the sources and the notebook's summary; another user's: not found", async () => {
+    const { user, notebook } = await setup();
+    await addTextSource(user.id, notebook.id, { title: "One", text: "x" }, LIMITS);
+    const panel = await sourcesPanel(user.id, notebook.id);
+    expect(panel.notebook).toEqual({
+      summary: null,
+      summaryStatus: "none",
+      suggestedQuestions: [],
+    });
+    expect(panel.sources.map((item) => item.title)).toEqual(["One"]);
+    expect(panel.sources[0]).not.toHaveProperty("markdown");
+    const other = await createTestUser();
+    await expect(sourcesPanel(other.id, notebook.id)).rejects.toThrow(NotFoundError);
   });
 });
 

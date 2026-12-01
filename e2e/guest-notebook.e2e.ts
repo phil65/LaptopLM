@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "./fixtures";
+import { clickWhenHydrated, expect, test } from "./fixtures";
 
 // Resolves once the next Server Action call has answered: the title saves in the
 // background, without anything on the page that says when it's done.
@@ -15,13 +15,13 @@ function nextActionResponse(page: Page) {
 test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveURL("/sign-in");
-  await page.getByRole("button", { name: "Try as guest" }).click();
+  await clickWhenHydrated(page.getByRole("button", { name: "Try as guest" }));
 
   await expect(page).toHaveURL("/");
   await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();
 
   // The header's button; the empty state has one too.
-  await page.getByRole("button", { name: "New notebook" }).first().click();
+  await clickWhenHydrated(page.getByRole("button", { name: "New notebook" }).first());
   await expect(page).toHaveURL(/\/notebooks\/[0-9a-f-]{36}$/);
   for (const column of ["Sources", "Chat", "Studio"]) {
     await expect(page.getByRole("region", { name: column })).toBeVisible();

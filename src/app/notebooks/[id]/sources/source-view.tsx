@@ -1,0 +1,341 @@
+"use client";
+
+import {
+  ArrowLeft,
+  CircleAlert,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  LoaderCircle,
+  NotebookPen,
+  Pencil,
+  RotateCw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useState, useTransition, type ReactNode } from "react";
+import useSWR from "swr";
+import { toast } from "sonner";
+
+import { retrySourceAction } from "@/app/actions/sources";
+import { Markdown, safeHref } from "@/components/markdown";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Skeleton } from "@/components/ui/skeleton";
+import { callAction } from "@/lib/call-action";
+
+import {
+  fetchJson,
+  FetchError,
+  iconKind,
+  isPending,
+  sourceKey,
+  storeChatDraft,
+  topicPrompt,
+  TYPE_LABELS,
+  type SourceDetail,
+} from "./data";
+import { SourceDialogs, type SourceDialog } from "./source-dialogs";
+import { SourceIcon } from "./source-icon";
+import { useWorkspace } from "./workspace";
+
+// A source inside the panel, in place of the list (NotebookLM's source reader): what it
+// is, its guide (summary and topics) and its full text. Everything shown comes from the
+// source or a model: text only, Markdown through <Markdown>.
+
+export function SourceView({ id, onBack }: { id: string; onBack: () => void }) {
+  const { notebookId, data: panel, mutate: refreshList } = useWorkspace();
+  // The list polls while anything is pending; the view refetches when the list's copy
+  // of its source changes (ready, failed, renamed), so it needn't poll itself.
+  const listed = panel.sources.find((source) => source.id === id);
+  const { data, error, mutate } = useSWR(
+    [sourceKey(id), listed?.status, listed?.title, listed?.note],
+    ([url]) => fetchJson<SourceDetail>(url),
+    { keepPreviousData: true },
+  );
+  const [dialog, setDialog] = useState<SourceDialog | null>(null);
+  const [retrying, startRetry] = useTransition();
+
+  function retry() {
+    startRetry(async () => {
+      const result = await callAction(
+        () => retrySourceAction({ id }),
+        "Couldn't retry, try again",
+      );
+      if (!result.ok) toast.error(result.error);
+      await Promise.all([mutate(), refreshList()]);
+    });
+  }
+
+  function askAbout(topic: string) {
+    try {
+      storeChatDraft(notebookId, topicPrompt(topic), window.sessionStorage);
+      toast.success("Added to the chat input", { description: topicPrompt(topic) });
+    } catch {
+      // Storage refused (a private window's quota): nothing to keep it in.
+      toast.error("Couldn't keep the question");
+    }
+  }
+
+  const gone = error instanceof FetchError && error.status === 404;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-1 border-b px-2 py-1.5">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onBack}
+          className="rounded-full"
+          aria-label="Back to sources"
+        >
+          <ArrowLeft />
+          Sources
+        </Button>
+        {data && !gone && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="ml-auto rounded-full"
+                aria-label={`Actions for ${data.title}`}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={isPending(data.status)}
+                onSelect={() => setDialog("rename")}
+              >
+                <Pencil />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setDialog("note")}>
+                <NotebookPen />
+                {data.note ? "Edit note" : "Add note"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("remove")}
+              >
+                <Trash2 />
+                Remove
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {gone ? (
+          <p className="text-sm text-muted-foreground">This source no longer exists.</p>
+        ) : error && !data ? (
+          <p className="text-sm text-muted-foreground">
+            Couldn't load the source.{" "}
+            <button
+              type="button"
+              onClick={() => void mutate()}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Try again
+            </button>
+          </p>
+        ) : !data ? (
+          <ViewSkeleton />
+        ) : (
+          <article
+            aria-label={data.title}
+            className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5"
+          >
+            <header className="grid gap-2">
+              <h3 className="text-lg leading-snug font-semibold break-words">
+                {data.title}
+              </h3>
+              <Metadata source={data} />
+              {data.note && (
+                <p className="rounded-lg bg-muted px-3 py-2 text-xs whitespace-pre-line">
+                  <span className="font-medium">Your note: </span>
+                  {data.note}
+                </p>
+              )}
+            </header>
+
+            {isPending(data.status) && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                Reading this source…
+              </p>
+            )}
+            {data.status === "failed" && (
+              <div className="flex items-start gap-2 rounded-xl border border-destructive/30 p-3 text-sm">
+                <CircleAlert
+                  className="mt-0.5 size-4 shrink-0 text-destructive"
+                  aria-hidden
+                />
+                <p className="min-w-0 flex-1">
+                  {data.error ?? "This source couldn't be read."}
+                </p>
+                <Button variant="outline" size="xs" onClick={retry} disabled={retrying}>
+                  <RotateCw />
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            {data.summary && (
+              <section
+                aria-label="Source guide"
+                className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-2xl bg-muted/70 p-4"
+              >
+                <h4 className="flex items-center gap-2 text-sm font-medium">
+                  <Sparkles className="size-4 text-primary" aria-hidden />
+                  Source guide
+                </h4>
+                <Markdown>{data.summary}</Markdown>
+                {data.topics.length > 0 && (
+                  <ul aria-label="Topics" className="flex flex-wrap gap-2">
+                    {data.topics.map((topic) => (
+                      <li key={topic}>
+                        <button
+                          type="button"
+                          onClick={() => askAbout(topic)}
+                          className="rounded-full border bg-background px-3 py-1 text-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        >
+                          {topic}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {data.status === "ready" && data.markdown && (
+              <section
+                aria-label="Full text"
+                className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2"
+              >
+                <h4 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  Full text
+                </h4>
+                <Markdown>{data.markdown}</Markdown>
+              </section>
+            )}
+          </article>
+        )}
+      </div>
+
+      {data && (
+        <SourceDialogs
+          source={data}
+          open={dialog}
+          onOpenChange={setDialog}
+          onRemoved={onBack}
+        />
+      )}
+    </div>
+  );
+}
+
+// A published date is a day without a time zone: that day wherever the reader is.
+function formatDay(value: string): string {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function Metadata({ source }: { source: SourceDetail }) {
+  const kind = iconKind(source);
+  const link =
+    source.kind === "url" ? safeHref(source.finalUrl ?? source.originalUrl ?? "") : null;
+  const items: { label: string; value: ReactNode }[] = [];
+  if (source.site || link) {
+    items.push({
+      label: "Site",
+      value: link ? (
+        <a
+          href={link}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="inline-flex max-w-full items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+        >
+          <span className="truncate">{source.site ?? new URL(link).host}</span>
+          <ExternalLink className="size-3 shrink-0" aria-hidden />
+        </a>
+      ) : (
+        source.site
+      ),
+    });
+  }
+  if (source.author) items.push({ label: "Author", value: source.author });
+  if (source.publishedDate) {
+    items.push({ label: "Published", value: formatDay(source.publishedDate) });
+  }
+  if (source.pageCount) {
+    items.push({
+      label: "Pages",
+      value: String(source.pageCount),
+    });
+  }
+  items.push({
+    label: "Type",
+    value: (
+      <span className="inline-flex items-center gap-1.5">
+        <SourceIcon source={source} className="size-3.5" />
+        {TYPE_LABELS[kind]}
+      </span>
+    ),
+  });
+  if (source.kind === "file") {
+    items.push({
+      label: "File",
+      value: (
+        <a
+          href={`/api/files/${source.id}`}
+          download
+          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+        >
+          <Download className="size-3.5" aria-hidden />
+          Download
+        </a>
+      ),
+    });
+  }
+
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
+      {items.map(({ label, value }) => (
+        <div key={label} className="contents">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="min-w-0">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function ViewSkeleton() {
+  return (
+    <div className="grid gap-3" aria-label="Loading the source">
+      <Skeleton className="h-6 w-3/4" />
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="h-28 w-full rounded-2xl" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-5/6" />
+    </div>
+  );
+}

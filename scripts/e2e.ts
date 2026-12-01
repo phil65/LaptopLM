@@ -1,14 +1,18 @@
 // `bun e2e [Playwright options]`: the Playwright tests against a production server with
-// its own database and file storage, created here and removed however the run ends.
+// its own database and file storage, created here and removed however the run ends. The
+// worker runs too, on the same database and storage, with mock models and a docler mock,
+// so sources are ingested as on the server.
 //
 // Here and not in Playwright's globalSetup: Playwright's runner is Node, and src/lib/db
 // is Bun-only (Bun.sql). And the web server, which needs the database's URL, starts
 // before globalSetup runs.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { convertResponse, json, startDoclerMock } from "../test/docler-mock";
 
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
@@ -48,6 +52,48 @@ function runPlaywright(env: Record<string, string>): Promise<number> {
   });
 }
 
+// The worker's output, shown when the run fails: interleaved with Playwright's it would
+// bury the test results.
+const workerLog: string[] = [];
+function keepWorkerOutput(chunk: Buffer): void {
+  // Timed, to read it next to Playwright's trace.
+  workerLog.push(`[${new Date().toISOString().slice(11, 23)}] ${chunk.toString()}`);
+}
+
+function startWorker(env: Record<string, string>): ChildProcess {
+  const child = spawn(
+    "bun",
+    ["--no-env-file", "--preload", "./src/bun-preload.ts", "src/worker/index.ts"],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      // Only what the run sets: .env.local's key or docler must not reach it.
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        // As on the server (compose), where `next start` runs the app too.
+        NODE_ENV: "production",
+        ...env,
+      },
+    },
+  );
+  child.stdout.on("data", keepWorkerOutput);
+  child.stderr.on("data", keepWorkerOutput);
+  child.on("exit", (code, signal) =>
+    workerLog.push(`worker exited: ${code ?? signal}\n`),
+  );
+  return child;
+}
+
+// SIGTERM, as compose stops it: it releases its job and exits. Killed if it hangs.
+async function stopWorker(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  child.kill("SIGTERM");
+  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  await exited;
+  clearTimeout(timer);
+}
+
 try {
   await createDatabase(serverUrl, name);
 } catch (error) {
@@ -67,18 +113,47 @@ let status = 1;
 // The run's uploads: nothing left from an earlier run, nothing shared with one at the
 // same time.
 let storageDir: string | undefined;
+let worker: ChildProcess | undefined;
+// docler converts PDFs and Office files; its mock answers each with a document of its
+// own (the same text twice would be refused as a duplicate source).
+const docler = await startDoclerMock();
+let converted = 0;
+docler.reply((request, res) => {
+  converted++;
+  json(
+    res,
+    200,
+    convertResponse(
+      `# Converted document ${converted}\n\n${request.fileSize} bytes, converted by ` +
+        "the E2E run's docler mock.",
+    ),
+  );
+});
 try {
   storageDir = await mkdtemp(join(tmpdir(), "laptoplm-e2e-"));
   const url = databaseUrl(serverUrl, name);
   process.env.DATABASE_URL = url;
   await runMigrations();
   await closeDb();
+  worker = startWorker({
+    DATABASE_URL: url,
+    STORAGE_DIR: storageDir,
+    AI_MOCK: "1",
+    DOCLER_URL: docler.url,
+  });
   status = await runPlaywright({
     E2E_DATABASE_URL: url,
     E2E_STORAGE_DIR: storageDir,
     E2E_PORT: String(await freePort()),
   });
 } finally {
+  if (worker) await stopWorker(worker);
+  if (status !== 0 && workerLog.length > 0) {
+    console.error(
+      `\n--- worker output ---\n${workerLog.join("")}--- end of worker output ---`,
+    );
+  }
+  await docler.close();
   await closeDb();
   await dropDatabase(serverUrl, name).catch((error: unknown) => {
     console.error(`Could not drop ${name}:`, error);

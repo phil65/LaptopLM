@@ -7,7 +7,12 @@ import { getDb, schema } from "@/lib/db";
 import { limitsEnv } from "@/lib/env";
 import { enqueueIngest, summarizeWhenSettled } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
-import { lockNotebook, NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import {
+  lockNotebook,
+  NotFoundError,
+  parseNotebookId,
+  requireNotebook,
+} from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 
@@ -73,18 +78,15 @@ export type SourceListItem = Pick<
   | "title"
   | "site"
   | "error"
+  | "note"
   | "selected"
   | "contentType"
   | "createdAt"
 >;
 
 // In the order they were added, as NotebookLM lists them.
-export async function listSources(
-  userId: string,
-  notebookId: string,
-): Promise<SourceListItem[]> {
-  const notebook = await requireNotebook(userId, notebookId);
-  return getDb()
+function selectSources(db: Pick<Tx, "select">, notebookId: string) {
+  return db
     .select({
       id: source.id,
       kind: source.kind,
@@ -92,13 +94,59 @@ export async function listSources(
       title: source.title,
       site: source.site,
       error: source.error,
+      note: source.note,
       selected: source.selected,
       contentType: source.contentType,
       createdAt: source.createdAt,
     })
     .from(source)
-    .where(eq(source.notebookId, notebook.id))
+    .where(eq(source.notebookId, notebookId))
     .orderBy(asc(source.createdAt), asc(source.id));
+}
+
+export async function listSources(
+  userId: string,
+  notebookId: string,
+): Promise<SourceListItem[]> {
+  const notebook = await requireNotebook(userId, notebookId);
+  return selectSources(getDb(), notebook.id);
+}
+
+export type SourcesPanel = {
+  notebook: Pick<schema.Notebook, "summary" | "summaryStatus" | "suggestedQuestions">;
+  sources: Omit<SourceListItem, "createdAt">[];
+};
+
+// What the sources panel and the chat column poll for: the list and the notebook's
+// summary, which follows the sources. Without dates, so the page's first copy (a server
+// component's props) and the polled one (JSON) are the same.
+export async function sourcesPanel(
+  userId: string,
+  notebookId: string,
+): Promise<SourcesPanel> {
+  const id = parseNotebookId(notebookId);
+  // One snapshot for both: read one after the other, a source that became ready in
+  // between would show next to the summary status from before (none, where its
+  // transaction set pending), and the panel would stop polling with no summary coming.
+  return getDb().transaction(
+    async (tx) => {
+      const [notebook] = await tx
+        .select({
+          summary: schema.notebook.summary,
+          summaryStatus: schema.notebook.summaryStatus,
+          suggestedQuestions: schema.notebook.suggestedQuestions,
+        })
+        .from(schema.notebook)
+        .where(and(eq(schema.notebook.id, id), eq(schema.notebook.ownerId, userId)));
+      if (!notebook) throw new NotFoundError();
+      const sources = await selectSources(tx, id);
+      return {
+        notebook,
+        sources: sources.map(({ createdAt: _createdAt, ...item }) => item),
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 export type SourceView = Omit<schema.Source, "fileKey" | "contentHash">;
@@ -122,6 +170,28 @@ const httpUrl = z
   .pipe(z.url({ protocol: /^https?$/, message: "Enter a URL starting with http(s)://" }));
 
 const MAX_TITLE = 200;
+const MAX_NOTE = 1000;
+
+const sourceTitle = z
+  .string()
+  .trim()
+  .min(1, "The title can't be empty")
+  .max(MAX_TITLE, `The title can have at most ${MAX_TITLE} characters`)
+  .regex(/^\P{Cc}*$/u, "The title can't contain control characters");
+
+// The user's own remark, a line or a few: line breaks stay, other control characters
+// (NUL, which Postgres refuses) don't. Empty clears it.
+const sourceNote = z
+  .string()
+  .max(MAX_NOTE, `The note can have at most ${MAX_NOTE} characters`)
+  .transform((note) =>
+    note
+      .replaceAll("\r\n", "\n")
+      .replaceAll(/[^\P{Cc}\n\t]/gu, "")
+      .trim(),
+  )
+  .transform((note) => note || null);
+
 // About 250 pages of text: more is a document to upload.
 export const MAX_TEXT_LENGTH = 500_000;
 
@@ -314,6 +384,32 @@ export async function removeFile(storage: Storage, key: string): Promise<void> {
   } catch (error) {
     console.error("Could not remove a source's file:", error);
   }
+}
+
+/**
+ * The user's title for a source. A source still being ingested may get its page's title
+ * over it when the job finishes (task 1.6's titleFor): the panel offers renaming only once
+ * it has settled.
+ */
+export async function renameSource(
+  userId: string,
+  id: string,
+  title: string,
+): Promise<void> {
+  const parsed = sourceTitle.parse(title);
+  const existing = await requireSource(userId, id);
+  await getDb().update(source).set({ title: parsed }).where(eq(source.id, existing.id));
+}
+
+/** The user's note on a source ("advertorial"); empty removes it. */
+export async function setSourceNote(
+  userId: string,
+  id: string,
+  note: string,
+): Promise<void> {
+  const parsed = sourceNote.parse(note);
+  const existing = await requireSource(userId, id);
+  await getDb().update(source).set({ note: parsed }).where(eq(source.id, existing.id));
 }
 
 /** The checkbox: only selected sources are searched. */
