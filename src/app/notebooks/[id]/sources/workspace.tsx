@@ -11,7 +11,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 import useSWR, { type KeyedMutator } from "swr";
+
+import type { SourceActionResult } from "@/app/actions/sources";
+import { callAction } from "@/lib/call-action";
 
 import { fetchJson, panelInterval, panelKey, precheckFile, type PanelData } from "./data";
 import { uploadFile } from "./upload";
@@ -45,6 +49,10 @@ type Workspace = {
   closeAdd: () => void;
   uploads: Upload[];
   upload: (files: File[]) => void;
+  saveSelection: (
+    change: (data: PanelData) => PanelData,
+    save: () => Promise<SourceActionResult>,
+  ) => Promise<void>;
 };
 
 const WorkspaceContext = createContext<Workspace | null>(null);
@@ -75,9 +83,13 @@ export function NotebookWorkspace({
   // timer and only again from the timer, so polling that stopped (all settled) would
   // never start again after an add. A changed number restarts the timer.
   const [interval, setPollInterval] = useState(() => panelInterval(initial));
+  // Selection saves on their way: the list isn't reloaded meanwhile (SWR's isPaused), so
+  // a reload between two saves can't show the server's state from before the second.
+  const saving = useRef(0);
   const { data, error, mutate } = useSWR(panelKey(notebookId), fetchJson<PanelData>, {
     fallbackData: initial,
     refreshInterval: interval,
+    isPaused: () => saving.current > 0,
   });
   const nextInterval = panelInterval(data);
   if (nextInterval !== interval) setPollInterval(nextInterval);
@@ -155,6 +167,29 @@ export function NotebookWorkspace({
     );
   }, []);
 
+  // Shown at once, saved one after another (Next sends Server Actions in order); the list
+  // is reloaded after the last, or a failure would leave the optimistic state.
+  const saveSelection = useCallback(
+    async (
+      change: (data: PanelData) => PanelData,
+      save: () => Promise<SourceActionResult>,
+    ) => {
+      saving.current++;
+      let result: SourceActionResult;
+      try {
+        await mutate((current) => (current ? change(current) : current), {
+          revalidate: false,
+        });
+        result = await callAction(save);
+      } finally {
+        saving.current--;
+      }
+      if (!result.ok) toast.error(result.error);
+      if (saving.current === 0) await mutate();
+    },
+    [mutate],
+  );
+
   const value = useMemo(
     () => ({
       notebookId,
@@ -167,8 +202,21 @@ export function NotebookWorkspace({
       closeAdd,
       uploads,
       upload,
+      saveSelection,
     }),
-    [notebookId, limits, data, error, mutate, addTab, openAdd, closeAdd, uploads, upload],
+    [
+      notebookId,
+      limits,
+      data,
+      error,
+      mutate,
+      addTab,
+      openAdd,
+      closeAdd,
+      uploads,
+      upload,
+      saveSelection,
+    ],
   );
 
   return <WorkspaceContext value={value}>{children}</WorkspaceContext>;

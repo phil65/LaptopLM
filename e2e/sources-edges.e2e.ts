@@ -8,6 +8,8 @@ import { expect, guestNotebook, test } from "./fixtures";
 // end after the user moved on. Requests are held or rewritten with page.route() to make
 // each race happen every time.
 
+const INGESTED = { timeout: 30_000 };
+
 const PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 
 function panels(page: Page) {
@@ -20,6 +22,20 @@ function panels(page: Page) {
 const isAction = (route: Route) =>
   route.request().method() === "POST" &&
   route.request().headers()["next-action"] !== undefined;
+
+async function addText(page: Page, title: string, text: string): Promise<void> {
+  const { sources } = panels(page);
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByRole("tab", { name: "Text" }).click();
+  await dialog.getByLabel("Title (optional)").fill(title);
+  await dialog.getByRole("textbox", { name: "Text", exact: true }).fill(text);
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(sources.getByRole("checkbox", { name: `Use ${title}` })).toBeEnabled(
+    INGESTED,
+  );
+}
 
 // A DataTransfer with one PDF, for dispatched drag events.
 function droppedPdf(page: Page, name: string) {
@@ -72,6 +88,53 @@ test("a file dropped into the dialog uploads once, without the panel's drop zone
   await expect(rows.filter({ hasText: "Elsewhere.pdf" })).toContainText("Added");
   await expect(rows).toHaveCount(2);
   expect(uploads).toHaveLength(2);
+});
+
+test("a checkbox clicked while Select all saves keeps its state", async ({ page }) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  await addText(page, "Alpha", "The first text about plate tectonics.");
+  await addText(page, "Beta", "The second text about volcanoes and magma.");
+  const alpha = sources.getByRole("checkbox", { name: "Use Alpha" });
+  await expect(alpha).toBeChecked();
+
+  // Every state the checkbox shows from here on.
+  await alpha.evaluate((element) => {
+    const seen: string[] = [];
+    (window as unknown as { alphaStates: string[] }).alphaStates = seen;
+    new MutationObserver(() => seen.push(element.getAttribute("data-state")!)).observe(
+      element,
+      { attributes: true, attributeFilter: ["data-state"] },
+    );
+  });
+
+  // Next sends actions one at a time: "select none" first, held; then Alpha's, held
+  // longer, so a reload between the two sees "none" on the server.
+  let actions = 0;
+  await page.route(/\/notebooks\/[0-9a-f-]{36}$/, async (route) => {
+    if (!isAction(route)) return route.fallback();
+    actions++;
+    await new Promise((resolve) => setTimeout(resolve, actions === 1 ? 800 : 1500));
+    await route.fallback();
+  });
+  await sources.getByRole("checkbox", { name: "Select all" }).click();
+  await expect(alpha).not.toBeChecked();
+  await alpha.click();
+  await expect(alpha).toBeChecked();
+
+  await expect.poll(() => actions).toBe(2);
+  // Both saved and reloaded.
+  await page.waitForTimeout(2500);
+  await expect(alpha).toBeChecked();
+  await expect(sources.getByRole("checkbox", { name: "Use Beta" })).not.toBeChecked();
+  const states = await page.evaluate(
+    () => (window as unknown as { alphaStates: string[] }).alphaStates,
+  );
+  // Unchecked by Select all, checked by the click, never unchecked again.
+  expect(states).toEqual(["unchecked", "checked"]);
+  await page.unroute(/\/notebooks\/[0-9a-f-]{36}$/);
+  await page.reload();
+  await expect(alpha).toBeChecked();
 });
 
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({

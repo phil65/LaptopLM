@@ -17,7 +17,6 @@ import {
   retrySourceAction,
   setAllSourcesSelectedAction,
   setSourceSelectedAction,
-  type SourceActionResult,
 } from "@/app/actions/sources";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -31,13 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { callAction } from "@/lib/call-action";
 
-import {
-  iconKind,
-  isPending,
-  TYPE_LABELS,
-  type PanelData,
-  type SourceItem,
-} from "./data";
+import { iconKind, isPending, TYPE_LABELS, type SourceItem } from "./data";
 import { SourceDialogs, type SourceDialog } from "./source-dialogs";
 import { SourceIcon } from "./source-icon";
 import { useWorkspace } from "./workspace";
@@ -78,23 +71,8 @@ export function SourceList({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-// Changes the selection at once and saves it; a failure puts the server's state back.
-function useSelection() {
-  const { mutate } = useWorkspace();
-  return async (
-    change: (data: PanelData) => PanelData,
-    save: () => Promise<SourceActionResult>,
-  ) => {
-    await mutate((data) => (data ? change(data) : data), { revalidate: false });
-    const result = await callAction(save);
-    if (!result.ok) toast.error(result.error);
-    await mutate();
-  };
-}
-
 function SelectAll({ sources }: { sources: SourceItem[] }) {
-  const { notebookId } = useWorkspace();
-  const select = useSelection();
+  const { notebookId, saveSelection: select } = useWorkspace();
   const id = useId();
   // Only ready sources are searched, so only they count; "select all" sets every one, so a
   // source that becomes ready later follows the choice.
@@ -136,8 +114,7 @@ function SelectAll({ sources }: { sources: SourceItem[] }) {
 }
 
 function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void }) {
-  const { mutate } = useWorkspace();
-  const select = useSelection();
+  const { mutate, saveSelection: select } = useWorkspace();
   const [dialog, setDialog] = useState<SourceDialog | null>(null);
   const [retrying, startRetry] = useTransition();
   const describedBy = useId();
