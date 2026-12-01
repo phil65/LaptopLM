@@ -301,7 +301,7 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const written = await db.transaction(async (tx): Promise<Written> => {
         if (!(await lockNotebook(tx, row.notebookId))) return "gone";
         const [locked] = await tx
-          .select({ status: source.status })
+          .select({ status: source.status, title: source.title })
           .from(source)
           .where(eq(source.id, sourceId))
           .for("update");
@@ -333,7 +333,8 @@ export function createIngestJob(deps: IngestDeps = {}) {
           .set({
             status: "ready",
             error: null,
-            title,
+            // From the title as it is now: a rename while the job ran stays.
+            title: titleFor({ ...row, title: locked.title }, meta),
             finalUrl: meta.finalUrl,
             site: meta.site,
             author: meta.author,

@@ -20,6 +20,7 @@ import {
   addTextSource,
   addUrlSources,
   removeSource,
+  renameSource,
   retrySource,
 } from "@/lib/sources/queries";
 import { createStorage } from "@/lib/storage";
@@ -742,6 +743,28 @@ describe("the notebook summary's trigger", () => {
 });
 
 describe("titles", () => {
+  test("a rename while the job runs stays (M1 review)", async () => {
+    const { user, notebook } = await setup();
+    const pasted = await addTextSource(user.id, notebook.id, {
+      title: "Before",
+      text: article(300),
+    });
+    const upload = await fileSource(notebook.id, "scan0001.pdf");
+    for (const id of [pasted.id, upload.id]) {
+      // oxlint-disable-next-line no-await-in-loop -- one source after another
+      await ingest(id, {
+        extract: async (input, options) => {
+          await renameSource(user.id, id, "Renamed meanwhile");
+          return id === upload.id
+            ? extracted(article(300), { title: "Annual report" })()
+            : realExtract(input, options);
+        },
+      });
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      expect((await sourceRow(id))!.title).toBe("Renamed meanwhile");
+    }
+  });
+
   test("generic file names", () => {
     for (const name of [
       "",
