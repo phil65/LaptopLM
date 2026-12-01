@@ -192,7 +192,13 @@ export function release(lease: Lease): Promise<ReleaseOutcome> {
 // newer duplicate is queued: it's superseded instead) must not hold up the others, and a
 // single UPDATE over all of them would fail as a whole on that conflict. Newest first:
 // of two expired jobs with one dedupe key, the newer goes back and the older gives way.
-export async function reapExpired(): Promise<{
+// `onFailed` hears of each job failed here, after the write (the worker calls the type's
+// own onFailed: the source the job worked on shows the error).
+export async function reapExpired(
+  options: {
+    onFailed?: (failed: Pick<Job, "id" | "type" | "payload">) => Promise<void>;
+  } = {},
+): Promise<{
   requeued: number;
   failed: number;
   superseded: number;
@@ -202,6 +208,8 @@ export async function reapExpired(): Promise<{
   const expired = await db
     .select({
       id: job.id,
+      type: job.type,
+      payload: job.payload,
       lockedBy: job.lockedBy,
       attempts: job.attempts,
       maxAttempts: job.maxAttempts,
@@ -229,6 +237,10 @@ export async function reapExpired(): Promise<{
         .where(where)
         .returning({ id: job.id });
       counts.failed += rows.length;
+      if (rows.length > 0) {
+        // oxlint-disable-next-line no-await-in-loop -- row by row, on purpose (above)
+        await options.onFailed?.({ id: row.id, type: row.type, payload: row.payload });
+      }
       continue;
     }
     // oxlint-disable-next-line no-await-in-loop -- row by row, on purpose (above)

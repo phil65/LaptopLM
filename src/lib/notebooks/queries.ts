@@ -1,11 +1,13 @@
 import "server-only";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
+import * as defaultStorage from "@/lib/storage";
+import type { Storage } from "@/lib/storage";
 
-import { NotFoundError, parseNotebookId } from "./access";
+import { lockNotebook, NotFoundError, parseNotebookId } from "./access";
 
 // One line of text: no control characters (NUL, line breaks, tabs, C1 codes), which
 // Postgres rejects (NUL) or the UI can't show on one line.
@@ -93,15 +95,36 @@ export async function setNotebookEmoji(
   return updateOwned(userId, id, { emoji: notebookEmoji.parse(emoji) });
 }
 
-export async function deleteNotebook(userId: string, id: string): Promise<void> {
-  const deleted = await getDb()
-    .delete(schema.notebook)
-    .where(
-      and(
-        eq(schema.notebook.id, parseNotebookId(id)),
-        eq(schema.notebook.ownerId, userId),
-      ),
-    )
-    .returning({ id: schema.notebook.id });
-  if (deleted.length === 0) throw new NotFoundError();
+/**
+ * Deletes a notebook with everything in it (rows cascade), then its sources' files. The
+ * notebook's row is locked first: an upload committing at the same time (it holds the
+ * same lock) either commits before, and its file is collected here, or finds the notebook
+ * gone and removes its file itself.
+ */
+export async function deleteNotebook(
+  userId: string,
+  id: string,
+  options: { storage?: Storage } = {},
+): Promise<void> {
+  const storage = options.storage ?? defaultStorage;
+  const notebookId = parseNotebookId(id);
+  const fileKeys = await getDb().transaction(async (tx) => {
+    if (!(await lockNotebook(tx, notebookId, userId))) throw new NotFoundError();
+    const files = await tx
+      .select({ fileKey: schema.source.fileKey })
+      .from(schema.source)
+      .where(
+        and(eq(schema.source.notebookId, notebookId), isNotNull(schema.source.fileKey)),
+      );
+    await tx.delete(schema.notebook).where(eq(schema.notebook.id, notebookId));
+    return files.map((file) => file.fileKey!);
+  });
+  // After the commit, so a rollback never loses a file its row still names; a file that
+  // can't be removed is only logged (the notebook is gone either way).
+  for (const key of fileKeys) {
+    // oxlint-disable-next-line no-await-in-loop -- one file after another, few per notebook
+    await storage.remove(key).catch((error: unknown) => {
+      console.error("Could not remove a deleted notebook's file:", error);
+    });
+  }
 }

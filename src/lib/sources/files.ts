@@ -14,7 +14,8 @@ import { z } from "zod";
 
 import { getDb, schema, type Db } from "@/lib/db";
 import { limitsEnv } from "@/lib/env";
-import { enqueue, type Tx } from "@/lib/jobs/queue";
+import { enqueueIngest } from "@/lib/ingest/queue";
+import type { Tx } from "@/lib/jobs/queue";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { fileSource, sniffFile, type SniffedType } from "@/lib/sniff";
 import * as defaultStorage from "@/lib/storage";
@@ -402,11 +403,7 @@ export async function createFileSource(
             fileKey: stored.key,
           })
           .returning();
-        await enqueue(
-          "ingest",
-          { sourceId: row!.id },
-          { tx, dedupeKey: `ingest:${row!.id}` },
-        );
+        await enqueueIngest(tx, row!.id);
         return row!;
       });
     } catch (error) {
@@ -462,12 +459,15 @@ export async function fileResponse(
   const [row] = await getDb()
     .select({
       notebookId: schema.source.notebookId,
+      kind: schema.source.kind,
       title: schema.source.title,
       fileKey: schema.source.fileKey,
     })
     .from(schema.source)
     .where(eq(schema.source.id, parsed.data));
-  if (!row?.fileKey) return notFound();
+  // Only uploads are served: a key on another kind of source (generated audio, say) is
+  // none of this route's business.
+  if (row?.kind !== "file" || !row.fileKey) return notFound();
   try {
     await requireNotebook(userId, row.notebookId);
   } catch (error) {

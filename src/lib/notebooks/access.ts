@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
+import type { Tx } from "@/lib/jobs/queue";
 
 // Missing and someone else's look the same: a guessed ID must not reveal that a notebook
 // exists. Pages and actions turn it into notFound().
@@ -40,4 +41,26 @@ export async function requireNotebook(
     );
   if (!row) throw new NotFoundError();
   return row;
+}
+
+// Holds the notebook's row for the rest of the transaction: the source limit, deleting the
+// notebook, a source finishing (the notebook summary's trigger). Everything that locks
+// both takes the notebook first, then its sources (deleting the notebook does the same
+// through the cascade), so two of them never wait for each other. False: it's gone (or,
+// with an owner, someone else's).
+export async function lockNotebook(
+  tx: Tx,
+  id: string,
+  ownerId?: string,
+): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: schema.notebook.id })
+    .from(schema.notebook)
+    .where(
+      ownerId === undefined
+        ? eq(schema.notebook.id, id)
+        : and(eq(schema.notebook.id, id), eq(schema.notebook.ownerId, ownerId)),
+    )
+    .for("update");
+  return row !== undefined;
 }

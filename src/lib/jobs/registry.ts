@@ -23,7 +23,17 @@ export type JobDefinition<Schema extends z.ZodType = z.ZodType> = {
   // A hung handler would otherwise renew its lease forever.
   timeoutMs?: number;
   run(payload: z.output<Schema>, context: JobContext): Promise<void>;
+  // After the job failed for good (no attempts left, or not retryable), when the queue has
+  // recorded it: for what the job works on, which would otherwise stay "processing" (a
+  // source shows the error). Also when the worker running the last attempt died and the
+  // reaper fails the job. Errors are reported, never retried.
+  onFailed?(payload: z.output<Schema>, failure: JobFailure): Promise<void>;
 };
+
+// Why a job failed for good: its handler threw (a JobError's message is for the user),
+// it ran out of time, or the worker running its last attempt stopped responding.
+export type JobFailure =
+  { kind: "error"; error: unknown } | { kind: "timeout" } | { kind: "lease-expired" };
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
@@ -77,5 +87,5 @@ export const noopJob = defineJob({
   },
 });
 
-// The worker's registry; later tasks add their types here (ingest, notebook-summary).
-export const jobs = createRegistry([noopJob]);
+// The worker's registry is built in src/worker/index.ts: the job types import this module,
+// so a list of them here would be an import cycle.

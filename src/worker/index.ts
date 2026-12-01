@@ -2,9 +2,13 @@
 import { writeFile } from "node:fs/promises";
 
 import { observabilityEnv } from "@/lib/env";
-import { jobs } from "@/lib/jobs/registry";
+import { ingestJob } from "@/lib/ingest/job";
+import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
+import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
 import { sentryOptions } from "@/lib/observability";
+
+const jobs = createRegistry([noopJob, ingestJob, notebookSummaryJob]);
 
 // compose's healthcheck fails when it's older than 30 s, so a worker that hangs or never
 // gets going isn't healthy (and `up --wait`, the deploy, fails).

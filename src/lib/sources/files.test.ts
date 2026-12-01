@@ -721,6 +721,25 @@ describe("file serving", () => {
     rmSync(root, { recursive: true });
     expect((await fileResponse(user.id, source.id, opts)).status).toBe(404);
   });
+
+  test("only uploads are served: another kind of source with a file key isn't", async () => {
+    const { user, notebook, source, opts } = await uploaded("a.pdf");
+    const [uploadedRow] = await getDb()
+      .select({ fileKey: schema.source.fileKey })
+      .from(schema.source)
+      .where(eq(schema.source.id, source.id));
+    const [url] = await getDb()
+      .insert(schema.source)
+      .values({
+        notebookId: notebook.id,
+        kind: "url",
+        title: "Page",
+        fileKey: uploadedRow!.fileKey,
+      })
+      .returning();
+    expect((await fileResponse(user.id, url!.id, opts)).status).toBe(404);
+    expect((await fileResponse(user.id, source.id, opts)).status).toBe(200);
+  });
 });
 
 describe("names", () => {

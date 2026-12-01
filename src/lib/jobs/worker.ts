@@ -17,7 +17,13 @@ import {
   release,
   type ClaimedJob,
 } from "./queue";
-import { DEFAULT_TIMEOUT_MS, JobError, type Registry } from "./registry";
+import {
+  DEFAULT_TIMEOUT_MS,
+  JobError,
+  type JobDefinition,
+  type JobFailure,
+  type Registry,
+} from "./registry";
 
 // The worker loop: claim a job, run its handler, record the outcome; when there's
 // nothing to do, wait for a notification or a timer. src/worker/index.ts runs it.
@@ -81,7 +87,19 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   function reap(): Promise<void> {
     reaping ??= (async () => {
       try {
-        const counts = await reapExpired();
+        const counts = await reapExpired({
+          onFailed: async (failed) => {
+            const definition = options.registry.get(failed.type);
+            const payload = definition?.payload.safeParse(failed.payload);
+            if (!definition || !payload?.success) return;
+            await failedForGood(
+              definition,
+              payload.data,
+              { kind: "lease-expired" },
+              options,
+            );
+          },
+        });
         if (counts.requeued + counts.failed + counts.superseded > 0) {
           options.log?.(`worker: reaped expired leases ${JSON.stringify(counts)}`);
           wakeup.wake();
@@ -242,21 +260,31 @@ export async function runJob(
     // Stopped by the shutdown: not the job's failure.
     if (options.signal.aborted) return await releaseJob(job, log);
     if (timeout.aborted) {
-      return await fail(job, `Timed out after ${Math.round(timeoutMs / 1000)} s`, {
-        retryable: true,
-      });
-    }
-    const error = "error" in result ? result.error : undefined;
-    if (error instanceof JobError) {
-      const outcome = await fail(job, error.message, { retryable: error.retryable });
-      log(`worker: job ${job.id} ${outcome}: ${error.message}`);
+      const outcome = await fail(
+        job,
+        `Timed out after ${Math.round(timeoutMs / 1000)} s`,
+        { retryable: true },
+      );
+      if (outcome === "failed") {
+        await failedForGood(definition, parsed.data, { kind: "timeout" }, options);
+      }
       return outcome;
     }
-    // Not a failure the handler foresaw: a bug or a transient error, worth a report.
-    options.onError?.(error);
-    const message = error instanceof Error ? error.message : String(error);
-    const outcome = await fail(job, message, { retryable: true });
-    log(`worker: job ${job.id} ${outcome}: ${message}`);
+    const error = "error" in result ? result.error : undefined;
+    let outcome: JobOutcome;
+    if (error instanceof JobError) {
+      outcome = await fail(job, error.message, { retryable: error.retryable });
+      log(`worker: job ${job.id} ${outcome}: ${error.message}`);
+    } else {
+      // Not a failure the handler foresaw: a bug or a transient error, worth a report.
+      options.onError?.(error);
+      const message = error instanceof Error ? error.message : String(error);
+      outcome = await fail(job, message, { retryable: true });
+      log(`worker: job ${job.id} ${outcome}: ${message}`);
+    }
+    if (outcome === "failed") {
+      await failedForGood(definition, parsed.data, { kind: "error", error }, options);
+    }
     return outcome;
   } finally {
     clearInterval(renew);
@@ -268,6 +296,21 @@ export async function runJob(
       abandoned.add(handler);
       void handler.finally(() => abandoned.delete(handler));
     }
+  }
+}
+
+// The type's onFailed, once the queue has recorded the failure. Its own failure is
+// reported and goes no further: the job's outcome stands.
+async function failedForGood(
+  definition: JobDefinition,
+  payload: unknown,
+  failure: JobFailure,
+  options: Pick<WorkerOptions, "onError">,
+): Promise<void> {
+  try {
+    await definition.onFailed?.(payload, failure);
+  } catch (error) {
+    options.onError?.(error);
   }
 }
 

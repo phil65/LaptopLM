@@ -138,6 +138,38 @@ describe("runJob", () => {
     expect(errors).toEqual([thrown[2]]);
   });
 
+  test("onFailed runs once a job failed for good, not while it is retried", async () => {
+    const failures: unknown[] = [];
+    const errors: unknown[] = [];
+    const failing = new JobError("Gone for good", { retryable: true });
+    const registry = createRegistry([
+      defineJob({
+        type: "watched",
+        payload: z.object({}),
+        run: () => Promise.reject(failing),
+        onFailed: async (_payload, failure) => {
+          failures.push(failure);
+          throw new Error("the hook itself failed");
+        },
+      }),
+    ]);
+    const id = await enqueue("watched", {}, { maxAttempts: 2 });
+    const run = () =>
+      claimed().then((job) =>
+        runJob(job, options({ registry, onError: (e) => errors.push(e) })),
+      );
+    expect(await run()).toBe("retrying");
+    expect(failures).toEqual([]);
+    await getDb()
+      .update(schema.job)
+      .set({ runAfter: sql`now()` })
+      .where(eq(schema.job.id, id!));
+    // The hook's own failure is reported; the job's outcome stands.
+    expect(await run()).toBe("failed");
+    expect(failures).toEqual([{ kind: "error", error: failing }]);
+    expect(errors).toEqual([new Error("the hook itself failed")]);
+  });
+
   test("a timeout aborts the handler and counts as a retryable failure", async () => {
     const registry = createRegistry([
       defineJob({ ...noopJob, type: "slow", timeoutMs: 50 }),
@@ -382,6 +414,38 @@ describe("runWorker", () => {
         await sleep(20);
       }
       expect(await row(id!)).toMatchObject({ status: "done", attempts: 2 });
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("a job the reaper fails for good: the type's onFailed hears of it", async () => {
+    const failures: unknown[] = [];
+    const registry = createRegistry([
+      defineJob({
+        type: "watched",
+        payload: z.object({ n: z.number() }),
+        run: async () => {},
+        onFailed: async (payload, failure) => {
+          failures.push([payload, failure]);
+        },
+      }),
+    ]);
+    const id = await enqueue("watched", { n: 7 }, { maxAttempts: 1 });
+    const stale = await claimed();
+    await getDb()
+      .update(schema.job)
+      .set({ lockedUntil: sql`now() - interval '1 second'` })
+      .where(eq(schema.job.id, stale.id));
+    const shutdown = new AbortController();
+    const worker = runWorker(options({ registry, signal: shutdown.signal, idleMs: 50 }));
+    try {
+      for (let i = 0; i < 50 && failures.length === 0; i++) {
+        await sleep(20);
+      }
+      expect((await row(id!)).status).toBe("failed");
+      expect(failures).toEqual([[{ n: 7 }, { kind: "lease-expired" }]]);
     } finally {
       shutdown.abort();
       await worker;
