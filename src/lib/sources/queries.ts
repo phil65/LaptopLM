@@ -16,6 +16,8 @@ import {
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 
+import { INVISIBLE } from "./files";
+
 // The sources panel's queries (task 1.8 calls them from server actions). Each starts with
 // the owner check; adding sources holds the notebook's row, like an upload
 // (src/lib/sources/files.ts), so concurrent adds can't pass the source limit.
@@ -180,12 +182,23 @@ const httpUrl = z
 const MAX_TITLE = 200;
 const MAX_NOTE = 1000;
 
+// A title the user typed, on one line. Bidi controls and invisible characters go, as from
+// a file name (titleFromFilename): they could reorder the download name ("invoice‮fdp.exe")
+// or make a title that looks empty.
+function displayTitle(title: string): string {
+  return title.replaceAll(INVISIBLE, " ").replaceAll(/\s+/gu, " ").trim();
+}
+
 const sourceTitle = z
   .string()
-  .trim()
-  .min(1, "The title can't be empty")
-  .max(MAX_TITLE, `The title can have at most ${MAX_TITLE} characters`)
-  .regex(/^\P{Cc}*$/u, "The title can't contain control characters");
+  .regex(/^\P{Cc}*$/u, "The title can't contain control characters")
+  .transform(displayTitle)
+  .pipe(
+    z
+      .string()
+      .min(1, "The title can't be empty")
+      .max(MAX_TITLE, `The title can have at most ${MAX_TITLE} characters`),
+  );
 
 // The user's own remark, a line or a few: line breaks stay, other control characters
 // (NUL, which Postgres refuses) don't. Empty clears it.
@@ -206,9 +219,9 @@ export const MAX_TEXT_LENGTH = 500_000;
 const textInput = z.object({
   title: z
     .string()
-    .trim()
-    .max(MAX_TITLE, `The title can have at most ${MAX_TITLE} characters`)
     .regex(/^\P{Cc}*$/u, "The title can't contain control characters")
+    .transform(displayTitle)
+    .pipe(z.string().max(MAX_TITLE, `The title can have at most ${MAX_TITLE} characters`))
     .optional(),
   text: z
     .string()
@@ -231,11 +244,11 @@ export function firstLineTitle(text: string): string {
   const line =
     text
       .split("\n", 50)
-      // Control characters (tabs, and those trim() leaves) out, then trimmed; by code
-      // points below, so a cut never splits a pair.
+      // Control characters (tabs, and those trim() leaves), bidi controls and invisible
+      // characters out, then trimmed; by code points below, so a cut never splits a pair.
       .map((part) =>
         part
-          .replaceAll(/\p{Cc}+/gu, " ")
+          .replaceAll(INVISIBLE, " ")
           .replaceAll(/\s+/g, " ")
           .trim()
           .replace(/^#+\s*/, ""),

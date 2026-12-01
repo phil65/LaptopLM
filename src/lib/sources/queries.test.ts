@@ -155,6 +155,13 @@ describe("adding sources", () => {
       LIMITS,
     );
     expect(titled).toMatchObject({ kind: "text", title: "Notes", markdown: "Hello" });
+    const invisible = await addTextSource(
+      user.id,
+      notebook.id,
+      { title: "\u200B\u2066", text: "Its first line" },
+      LIMITS,
+    );
+    expect(invisible.title).toBe("Its first line");
     const untitled = await addTextSource(
       user.id,
       notebook.id,
@@ -168,6 +175,8 @@ describe("adding sources", () => {
     expect(firstLineTitle("\u0001 \u007f")).toBe("Pasted text");
     expect(firstLineTitle("  ## A\u0007title  ")).toBe("A title");
     expect(firstLineTitle("   ")).toBe("Pasted text");
+    expect(firstLineTitle("\u200B\u202E\nSecond")).toBe("Second");
+    expect(firstLineTitle("Ab\u202Ecd")).toBe("Ab cd");
     for (const input of [
       { text: "  \n " },
       { text: "x", title: "a\nb" },
@@ -349,7 +358,18 @@ describe("rename, note, the panel's data", () => {
     const added = await addTextSource(user.id, notebook.id, { text: "x" }, LIMITS);
     await renameSource(user.id, added.id, "  Field notes  ");
     expect((await getSource(user.id, added.id)).title).toBe("Field notes");
-    for (const title of ["   ", "two\nlines", "a".repeat(201)]) {
+    // Bidi controls and invisible characters go (M1 review): no reordered download
+    // names, no title that looks empty.
+    await renameSource(user.id, added.id, "invoice\u202Efdp.exe");
+    expect((await getSource(user.id, added.id)).title).toBe("invoice fdp.exe");
+    await renameSource(user.id, added.id, "  Field notes  ");
+    for (const title of [
+      "   ",
+      "two\nlines",
+      "a".repeat(201),
+      "\u200B",
+      "\u2066 \u2069",
+    ]) {
       // oxlint-disable-next-line no-await-in-loop -- one case after another
       await expect(renameSource(user.id, added.id, title)).rejects.toThrow(ZodError);
     }

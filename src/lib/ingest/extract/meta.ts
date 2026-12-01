@@ -54,7 +54,7 @@ export const MAX_PAGE_COUNT = 100_000;
 // Control characters (NUL included, which Postgres refuses in text), zero-width
 // characters and the bidi marks, embeddings, overrides and isolates that would reorder
 // what is shown around them.
-const UNPRINTABLE = /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu;
+const UNPRINTABLE = /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu;
 
 // A field is cut to this many UTF-16 units per allowed code point before anything else
 // touches it: a 5 MB title is mostly thrown away, so it isn't copied, scanned and split

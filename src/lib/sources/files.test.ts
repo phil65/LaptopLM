@@ -786,5 +786,13 @@ describe("names", () => {
     expect(contentDisposition("Q1/Q2 C:\\x.pdf")).toBe(
       `attachment; filename="Q1_Q2 C__x.pdf"; filename*=UTF-8''Q1%2FQ2%20C%3A%5Cx.pdf`,
     );
+    // No bidi controls or invisible characters in the name browsers use (M1 review):
+    // "invoice\u202Efdp.exe" would show as "invoiceexe.pdf".
+    expect(contentDisposition("invoice\u202Efdp.exe.pdf")).toBe(
+      `attachment; filename="invoice fdp.exe.pdf"; filename*=UTF-8''invoice%20fdp.exe.pdf`,
+    );
+    expect(contentDisposition("a\u200Bb\u2066c\u061Cd.pdf")).toBe(
+      `attachment; filename="a b c d.pdf"; filename*=UTF-8''a%20b%20c%20d.pdf`,
+    );
   });
 });

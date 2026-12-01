@@ -98,7 +98,7 @@ function limitReached(maxSources: number): UploadError {
 // Bidi controls (U+061C, U+200E/F, U+202A to U+202E, U+2066 to U+2069) would let a name
 // show as something else ("invoice‮fdp.exe"); zero-width characters and the BOM hide
 // in it. Control characters can't go on one line (and Postgres rejects NUL).
-const INVISIBLE = /[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu;
+export const INVISIBLE = /[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu;
 
 // The file name as a display title, and nothing else: it never reaches the file system
 // (storage keys are made by the server) and never decides the type (the bytes do).
@@ -137,7 +137,10 @@ export function downloadName(title: string, contentType: string): string {
 
 // RFC 6266 with RFC 8187's UTF-8 name, and a plain ASCII one for clients without it.
 // encodeURIComponent leaves `'()*` alone, which the extended value must encode.
-export function contentDisposition(filename: string): string {
+export function contentDisposition(name: string): string {
+  // Whatever title the name came from: no bidi controls or invisible characters in the
+  // name the browser saves under (the UTF-8 one).
+  const filename = name.replaceAll(INVISIBLE, " ").replaceAll(/\s+/gu, " ").trim();
   // Path separators too (RFC 6266 4.3): a title can contain them.
   const fallback = filename.replaceAll(/[^\x20-\x7e]|["\\%/:]/g, "_");
   const encoded = encodeURIComponent(filename).replaceAll(

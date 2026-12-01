@@ -39,6 +39,8 @@ describe("cleanMeta", () => {
       "Evil title with breaks",
     );
     expect(cleanText("\u0007\u200B ", 300)).toBeNull();
+    // The Arabic letter mark is a bidi control too (M1 review).
+    expect(cleanText("a\u061Cb", 300)).toBe("a b");
     expect(cleanText("half \uD800 pair", 300)).toBe("half \uFFFD pair");
   });
 
