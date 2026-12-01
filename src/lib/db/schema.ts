@@ -15,11 +15,20 @@ import {
   index,
   uniqueIndex,
   uuid,
-  jsonb,
   date,
   vector,
   customType,
 } from "drizzle-orm/pg-core";
+
+// Instead of drizzle's jsonb, which JSON.stringifies the value: Bun.sql binds a string to
+// a jsonb parameter as a JSON string, so the row held "{\"a\":1}" (jsonb_typeof: string),
+// which drizzle parsed back but SQL (`->>`, `@>`) couldn't see into. Bun.sql encodes an
+// object or an array itself and parses jsonb on read, so the value passes through both
+// ways. Only objects and arrays: Bun needs `sql.json()` for a JSON scalar, and this file
+// can't import Bun (drizzle-kit loads it in Node).
+function jsonb<T extends object>(name: string) {
+  return customType<{ data: T; driverData: T }>({ dataType: () => "jsonb" })(name);
+}
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -143,10 +152,7 @@ export const notebook = pgTable(
     emoji: text("emoji").notNull().default("📓"),
     // Generated from the ready sources' summaries (the notebook-summary job).
     summary: text("summary"),
-    suggestedQuestions: jsonb("suggested_questions")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
+    suggestedQuestions: jsonb<string[]>("suggested_questions").notNull().default([]),
     summaryStatus: summaryStatus("summary_status").notNull().default("none"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -204,11 +210,8 @@ export const source = pgTable(
     note: text("note"),
     markdown: text("markdown"),
     summary: text("summary"),
-    topics: jsonb("topics").$type<string[]>().notNull().default([]),
-    suggestedQuestions: jsonb("suggested_questions")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
+    topics: jsonb<string[]>("topics").notNull().default([]),
+    suggestedQuestions: jsonb<string[]>("suggested_questions").notNull().default([]),
     // A storage key (src/lib/storage), for uploads; removed with the source.
     fileKey: text("file_key"),
     // The checkbox: only selected sources are searched.
@@ -279,7 +282,7 @@ export const job = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     type: text("type").notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    payload: jsonb<Record<string, unknown>>("payload").notNull().default({}),
     status: jobStatus("status").notNull().default("queued"),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(3),

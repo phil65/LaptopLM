@@ -128,3 +128,123 @@ test("a new notebook has no summary yet", async () => {
     summaryStatus: "none",
   });
 });
+
+async function typeOf(table: string, column: string, id: string): Promise<unknown> {
+  const rows = await getDb().execute<{ type: string }>(
+    sql`SELECT jsonb_typeof(${sql.identifier(column)}) AS type FROM ${sql.identifier(table)} WHERE id = ${id}`,
+  );
+  return rows[0]?.type;
+}
+
+// Bun.sql sends a string bound to a jsonb parameter as a JSON string, so a column type that
+// stringified first stored `"{\"a\":1}"`: Drizzle read it back fine, SQL saw a string.
+describe("jsonb columns", () => {
+  test("job.payload is stored as an object and readable with ->>", async () => {
+    const payload = { sourceId: crypto.randomUUID(), nested: { n: 1 }, list: [1, "a"] };
+    const [row] = await getDb()
+      .insert(schema.job)
+      .values({ type: "test", payload })
+      .returning();
+    expect(row!.payload).toEqual(payload);
+    expect(await typeOf("job", "payload", row!.id)).toBe("object");
+    const [hit] = await getDb()
+      .select({ id: schema.job.id })
+      .from(schema.job)
+      .where(sql`${schema.job.payload}->>'sourceId' = ${payload.sourceId}`);
+    expect(hit?.id).toBe(row!.id);
+    const [contained] = await getDb()
+      .select({ id: schema.job.id })
+      .from(schema.job)
+      .where(sql`${schema.job.payload} @> ${{ sourceId: payload.sourceId }}::jsonb`);
+    expect(contained?.id).toBe(row!.id);
+
+    const [updated] = await getDb()
+      .update(schema.job)
+      .set({ payload: { sourceId: "other" } })
+      .where(eq(schema.job.id, row!.id))
+      .returning();
+    expect(updated!.payload).toEqual({ sourceId: "other" });
+    expect(await typeOf("job", "payload", row!.id)).toBe("object");
+  });
+
+  test("the defaults are an object and arrays", async () => {
+    const { notebook, source } = await notebookWithSource();
+    const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+    expect(await typeOf("job", "payload", job!.id)).toBe("object");
+    expect(await typeOf("notebook", "suggested_questions", notebook.id)).toBe("array");
+    expect(await typeOf("source", "topics", source.id)).toBe("array");
+    expect(await typeOf("source", "suggested_questions", source.id)).toBe("array");
+  });
+
+  test("source and notebook arrays are stored as arrays", async () => {
+    const { notebook, source } = await notebookWithSource();
+    const questions = ["Why?", 'A "quoted" one'];
+    const [updatedSource] = await getDb()
+      .update(schema.source)
+      .set({ topics: ["a", "b"], suggestedQuestions: questions })
+      .where(eq(schema.source.id, source.id))
+      .returning();
+    expect(updatedSource).toMatchObject({
+      topics: ["a", "b"],
+      suggestedQuestions: questions,
+    });
+    const [updatedNotebook] = await getDb()
+      .update(schema.notebook)
+      .set({ suggestedQuestions: questions })
+      .where(eq(schema.notebook.id, notebook.id))
+      .returning();
+    expect(updatedNotebook!.suggestedQuestions).toEqual(questions);
+
+    expect(await typeOf("source", "topics", source.id)).toBe("array");
+    expect(await typeOf("source", "suggested_questions", source.id)).toBe("array");
+    expect(await typeOf("notebook", "suggested_questions", notebook.id)).toBe("array");
+    const rows = await getDb().execute<{ first: string }>(
+      sql`SELECT ${schema.source.topics}->>0 AS first FROM ${schema.source} WHERE ${schema.source.id} = ${source.id}`,
+    );
+    expect(rows[0]?.first).toBe("a");
+  });
+});
+
+test("migration 0004 turns double-encoded rows back into JSON", async () => {
+  const { notebook, source } = await notebookWithSource();
+  const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+  // As the old column type wrote them: the JSON text as a JSON string.
+  await getDb().execute(
+    sql`UPDATE job SET payload = to_jsonb(${'{"sourceId":"s1"}'}::text) WHERE id = ${job!.id}`,
+  );
+  await getDb().execute(
+    sql`UPDATE notebook SET suggested_questions = to_jsonb(${'["Why?"]'}::text) WHERE id = ${notebook.id}`,
+  );
+  await getDb().execute(
+    sql`UPDATE source SET topics = to_jsonb(${'["a"]'}::text), suggested_questions = to_jsonb(${'["How?"]'}::text) WHERE id = ${source.id}`,
+  );
+
+  const file = new URL(
+    "../../../drizzle/0004_fix-double-encoded-jsonb.sql",
+    import.meta.url,
+  );
+  for (const statement of (await Bun.file(file).text()).split(
+    "--> statement-breakpoint",
+  )) {
+    await getDb().execute(sql.raw(statement));
+  }
+
+  const rows = await getDb().execute<Record<string, unknown>>(sql`
+    SELECT
+      (SELECT payload->>'sourceId' FROM job WHERE id = ${job!.id}) AS payload,
+      (SELECT suggested_questions->>0 FROM notebook WHERE id = ${notebook.id}) AS notebook,
+      (SELECT topics->>0 FROM source WHERE id = ${source.id}) AS topics,
+      (SELECT suggested_questions->>0 FROM source WHERE id = ${source.id}) AS questions
+  `);
+  expect(rows[0]).toEqual({
+    payload: "s1",
+    notebook: "Why?",
+    topics: "a",
+    questions: "How?",
+  });
+  const [read] = await getDb()
+    .select()
+    .from(schema.source)
+    .where(eq(schema.source.id, source.id));
+  expect(read).toMatchObject({ topics: ["a"], suggestedQuestions: ["How?"] });
+});
