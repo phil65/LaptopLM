@@ -175,7 +175,10 @@ function chatTurn(options: CallOptions): Turn | undefined {
     question?.role === "user"
       ? question.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
       : [];
-  const query = texts.join("\n").trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+  let query = texts.join("\n").trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+  // A cut through an emoji leaves a lone high surrogate, which jsonb refuses.
+  if (/[\uD800-\uDBFF]$/.test(query)) query = query.slice(0, -1);
+  if (query === "") return { type: "text", text: NO_COVERAGE_ANSWER };
   return {
     type: "tool-call",
     toolName: SEARCH_SOURCES_TOOL,

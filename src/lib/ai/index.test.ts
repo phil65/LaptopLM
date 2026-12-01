@@ -413,6 +413,26 @@ describe("streamChat with the mock (the contract of task 2.0)", () => {
     expect(queries[0]!.startsWith("word word")).toBe(true);
   });
 
+  test("the cut never splits an emoji", async () => {
+    const { tools, queries } = searchSources([1]);
+    await ask(tools, [{ role: "user", content: `${"a".repeat(299)}🔍 more` }]);
+    expect(queries[0]).toBe("a".repeat(299));
+    expect(queries[0]!.isWellFormed()).toBe(true);
+  });
+
+  test("a question without text answers without a search", async () => {
+    const { tools, queries } = searchSources([1]);
+    const ai = createAi(createModels(MOCK_ENV));
+    const result = ai.streamChat({
+      instructions: "Answer from the sources.",
+      messages: [{ role: "user", content: "   " }],
+      tools,
+      stopWhen: isStepCount(4),
+    });
+    expect(await result.text).toBe("The sources don't cover this.");
+    expect(queries).toEqual([]);
+  });
+
   test("generated (not streamed) the same way", async () => {
     const { tools, queries } = searchSources([1]);
     const ai = createAi(createModels(MOCK_ENV));
