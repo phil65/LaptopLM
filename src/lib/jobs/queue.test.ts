@@ -97,6 +97,36 @@ describe("enqueue", () => {
     expect(await enqueue("noop", {}, { dedupeKey })).toBeNull();
   });
 
+  test("a duplicate brings a job waiting out a backoff forward, with fresh attempts (M1 review)", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    const first = await enqueue("noop", {}, { dedupeKey });
+    expect(await fail(await claimed(), "transient", { retryable: true })).toBe(
+      "retrying",
+    );
+    expect(await claim()).toBeNull();
+
+    const notification = Promise.withResolvers<void>();
+    const subscription = await listen(JOBS_CHANNEL, () => notification.resolve());
+    try {
+      expect(await enqueue("noop", {}, { dedupeKey })).toBeNull();
+      await notification.promise;
+    } finally {
+      await subscription.unlisten();
+    }
+    // Due now, all its attempts again: the request is a new one.
+    const job = await claimed();
+    expect(job.id).toBe(first!);
+    expect(job.attempts).toBe(1);
+  });
+
+  test("a duplicate never delays a queued job", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    const first = await enqueue("noop", {}, { dedupeKey });
+    const later = new Date(Date.now() + 60_000);
+    expect(await enqueue("noop", {}, { dedupeKey, runAfter: later })).toBeNull();
+    expect((await claimed()).id).toBe(first!);
+  });
+
   test("other keys and no key never collide", async () => {
     expect(await enqueue("noop", {}, { dedupeKey: "a" })).not.toBeNull();
     expect(await enqueue("noop", {}, { dedupeKey: "b" })).not.toBeNull();

@@ -36,9 +36,12 @@ export type ClaimedJob = Job & { lockedBy: string };
 type Lease = Pick<ClaimedJob, "id" | "lockedBy">;
 
 type EnqueueOptions = {
-  // While a job with this key is queued, another request with it is ignored: the queued
-  // one will see the newest state when it runs. A running one doesn't count (it may have
-  // read the old state), so then a new job is queued.
+  // While a job with this key is queued, another request with it queues none: the queued
+  // one will see the newest state when it runs. It is due no later than the request's
+  // time, with all its attempts again (one waiting out a backoff after failures would
+  // otherwise keep the request waiting, up to 10 minutes, with its attempts nearly used).
+  // A running one doesn't count (it may have read the old state), so then a new job is
+  // queued.
   dedupeKey?: string;
   runAfter?: Date;
   maxAttempts?: number;
@@ -63,15 +66,20 @@ export async function enqueue(
       runAfter: options.runAfter,
       maxAttempts: options.maxAttempts,
     })
-    .onConflictDoNothing({
+    .onConflictDoUpdate({
       target: job.dedupeKey,
       // Names the partial index (job_dedupe_key_queued_idx) as the arbiter.
-      where: sql`${job.status} = 'queued'`,
+      targetWhere: sql`${job.status} = 'queued'`,
+      set: {
+        runAfter: sql`least(${job.runAfter}, excluded.run_after)`,
+        attempts: 0,
+      },
     })
-    .returning({ id: job.id });
-  if (!row) return null;
+    // xmax is 0 in a row this statement inserted, the updating transaction's ID otherwise.
+    .returning({ id: job.id, inserted: sql<boolean>`xmax = 0` });
+  if (!row) throw new Error("The job's insert returned no row");
   await db.execute(sql`SELECT pg_notify(${JOBS_CHANNEL}, '')`);
-  return row.id;
+  return row.inserted ? row.id : null;
 }
 
 // Takes the next due job: running, its attempt counted (so a job that crashes the worker
