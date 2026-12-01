@@ -1,5 +1,7 @@
 import "server-only";
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { z } from "zod";
 
 import { listen } from "@/lib/db";
@@ -27,6 +29,15 @@ export const REAP_EVERY_MS = 30_000;
 // After a shutdown, how long a handler may take to stop before its job is released
 // anyway; within compose's stop_grace_period (30 s), with room for the error flush.
 export const SHUTDOWN_GRACE_MS = 20_000;
+// Handlers still running after their job was settled without them (a timeout, a lost
+// lease: they ignored their signal). One or two may still stop; more mean something is
+// stuck for good, and the worker exits so that Docker restarts it.
+export const MAX_ABANDONED = 2;
+// After a database error in the loop: 1 s, doubling, up to 30 s, until a pass succeeds.
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 30_000;
+// Cleanup on the way out must not hang on a database that's gone.
+const CLEANUP_MS = 2000;
 
 export type WorkerOptions = {
   registry: Registry;
@@ -36,6 +47,7 @@ export type WorkerOptions = {
   idleMs?: number;
   reapEveryMs?: number;
   shutdownGraceMs?: number;
+  retryBaseMs?: number;
   // Signs of life: every pass of the loop and every renewed lease (the heartbeat file).
   onTick?: () => void;
   // Errors that aren't a job's expected failure: bugs in handlers, the queue's own.
@@ -46,10 +58,15 @@ export type WorkerOptions = {
 export type JobOutcome =
   "done" | "retrying" | "failed" | "superseded" | "released" | "lost";
 
+// Settles when the shutdown signal aborts and the running job (if any) is recorded;
+// rejects only when too many handlers were abandoned (MAX_ABANDONED). Database errors
+// are reported and retried: a database that's briefly away doesn't end the worker.
 export async function runWorker(options: WorkerOptions): Promise<void> {
   const { signal } = options;
   const idleMs = options.idleMs ?? IDLE_MS;
+  const retryBaseMs = options.retryBaseMs ?? RETRY_BASE_MS;
   const wakeup = new Wakeup();
+  const abandoned: Abandoned = new Set();
   // Also on every (re)connect of the listening connection: notifications sent while it
   // was down are lost, so the loop looks again.
   const subscription = await listen(
@@ -58,53 +75,88 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     () => wakeup.wake(),
   );
 
-  let reaping = false;
-  async function reap(): Promise<void> {
-    if (reaping) return;
-    reaping = true;
-    try {
-      const counts = await reapExpired();
-      if (counts.requeued + counts.failed + counts.superseded > 0) {
-        options.log?.(`worker: reaped expired leases ${JSON.stringify(counts)}`);
-        wakeup.wake();
+  // The reap in flight, so the interval never starts a second one and the way out
+  // waits for it.
+  let reaping: Promise<void> | undefined;
+  function reap(): Promise<void> {
+    reaping ??= (async () => {
+      try {
+        const counts = await reapExpired();
+        if (counts.requeued + counts.failed + counts.superseded > 0) {
+          options.log?.(`worker: reaped expired leases ${JSON.stringify(counts)}`);
+          wakeup.wake();
+        }
+      } catch (error) {
+        options.onError?.(error);
+      } finally {
+        reaping = undefined;
       }
-    } catch (error) {
-      options.onError?.(error);
-    } finally {
-      reaping = false;
-    }
+    })();
+    return reaping;
   }
   const reaper = setInterval(() => void reap(), options.reapEveryMs ?? REAP_EVERY_MS);
 
   try {
     // Jobs a stopped worker left behind.
     await reap();
+    let failures = 0;
     while (!signal.aborted) {
       options.onTick?.();
       // Before the claim: a notification during the claim keeps the next wait short.
       wakeup.reset();
-      // oxlint-disable-next-line no-await-in-loop -- the loop: one job after another
-      const job = await claim({ leaseMs: options.leaseMs });
-      if (job) {
+      try {
         // oxlint-disable-next-line no-await-in-loop -- the loop: one job after another
-        await runJob(job, options);
-        continue;
+        const job = await claim({ leaseMs: options.leaseMs });
+        // oxlint-disable-next-line no-await-in-loop -- the loop: one job after another
+        if (job) await runJob(job, options, abandoned);
+        // oxlint-disable-next-line no-await-in-loop -- the loop: one wait after another
+        else await wakeup.wait(idleMs, signal);
+        failures = 0;
+      } catch (error) {
+        // The claim or a job's outcome couldn't be written. A job left running keeps no
+        // renewed lease, so the reaper gives it back.
+        options.onError?.(error);
+        failures++;
+        const delay = Math.min(retryBaseMs * 2 ** (failures - 1), RETRY_MAX_MS);
+        options.log?.(`worker: database error, trying again in ${delay} ms`);
+        // oxlint-disable-next-line no-await-in-loop -- the backoff between tries
+        await sleep(delay, undefined, { signal }).catch(() => {});
       }
-      // oxlint-disable-next-line no-await-in-loop -- the loop: one wait after another
-      await wakeup.wait(idleMs, signal);
+      if (abandoned.size > MAX_ABANDONED) {
+        throw new Error(
+          `${abandoned.size} job handlers still run after their jobs were given up`,
+        );
+      }
     }
   } finally {
     clearInterval(reaper);
-    await subscription.unlisten();
+    await within(reaping, CLEANUP_MS);
+    await within(
+      subscription.unlisten().catch((error: unknown) => options.onError?.(error)),
+      CLEANUP_MS,
+    );
   }
 }
 
-// Runs one claimed job and records how it went.
+// Handlers abandoned and still running, each removed when it ends after all.
+type Abandoned = Set<Promise<unknown>>;
+
+type Result =
+  | { ok: true }
+  | { ok: false; error: unknown }
+  | { ok: false; cut: "timeout" | "lease" | "shutdown" };
+
+// Runs one claimed job and records how it went. The outcome is recorded when the handler
+// ends, or without it when its timeout runs out, its lease is lost, or a shutdown's grace
+// period ends: a handler that ignores its signal can't hold the job (or the worker).
 export async function runJob(
   job: ClaimedJob,
   options: WorkerOptions,
+  abandoned: Abandoned = new Set(),
 ): Promise<JobOutcome> {
   const log = options.log ?? (() => {});
+  // The shutdown came while the claim was on its way: give the job straight back.
+  if (options.signal.aborted) return releaseJob(job, log);
   const definition = options.registry.get(job.type);
   if (!definition) {
     return fail(job, `Unknown job type: ${job.type}`, { retryable: false });
@@ -121,40 +173,65 @@ export async function runJob(
   const lease = new AbortController();
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([options.signal, lease.signal, timeout]);
-  // Ends the timers and listeners below once the job is settled.
+  // Aborted as soon as the outcome is decided: ends the renewals and the listeners below.
   const settled = new AbortController();
 
+  // One renewal at a time: a slow database must not pile them up.
+  let renewing = false;
   const renew = setInterval(() => {
-    heartbeat(job, { leaseMs }).then(
-      (held) => {
-        // A renewal that crossed the job's own finish: nothing was lost.
-        if (settled.signal.aborted) return;
-        if (held) return options.onTick?.();
-        log(`worker: lost the lease of job ${job.id}, stopping it`);
-        lease.abort(new Error("The job's lease was lost"));
-      },
-      // A failed renewal (the database briefly away) isn't a lost lease: the next one
-      // tells, and the lease outlasts two missed renewals.
-      (error: unknown) => options.onError?.(error),
-    );
+    if (renewing) return;
+    renewing = true;
+    heartbeat(job, { leaseMs })
+      .then(
+        (held) => {
+          // A renewal that crossed the job's own outcome: nothing was lost.
+          if (settled.signal.aborted) return;
+          if (held) return options.onTick?.();
+          clearInterval(renew);
+          log(`worker: lost the lease of job ${job.id}, stopping it`);
+          lease.abort(new Error("The job's lease was lost"));
+        },
+        // A failed renewal (the database briefly away) isn't a lost lease: the next one
+        // tells, and the lease outlasts two missed renewals.
+        (error: unknown) => {
+          if (!settled.signal.aborted) options.onError?.(error);
+        },
+      )
+      .finally(() => {
+        renewing = false;
+      });
   }, leaseMs / 3);
+  // A timed-out job is no sign of life and holds no lease any more.
+  timeout.addEventListener("abort", () => clearInterval(renew), {
+    once: true,
+    signal: settled.signal,
+  });
+
+  let running = true;
+  const handler = (async () => definition.run(parsed.data, { signal, job }))()
+    .then(
+      (): Result => ({ ok: true }),
+      (error: unknown): Result => ({ ok: false, error }),
+    )
+    .finally(() => {
+      running = false;
+    });
 
   log(`worker: job ${job.id} (${job.type}), attempt ${job.attempts}`);
   try {
     const result = await Promise.race([
-      // Async, so a handler that throws before its first await counts like a rejection.
-      (async () => definition.run(parsed.data, { signal, job }))().then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
+      handler,
+      whenAborted(timeout, settled.signal, { ok: false, cut: "timeout" }),
+      whenAborted(lease.signal, settled.signal, { ok: false, cut: "lease" }),
       // A handler that ignores the abort must not keep the worker past its grace period.
-      abandonAfterShutdown(
+      afterShutdown(
         options.signal,
         options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS,
         settled.signal,
       ),
     ]);
     clearInterval(renew);
+    settled.abort();
 
     if (lease.signal.aborted) return "lost";
     if (result.ok) {
@@ -162,18 +239,14 @@ export async function runJob(
       log(`worker: job ${job.id} ${done ? "done" : "finished, but its lease was lost"}`);
       return done ? "done" : "lost";
     }
-    // Stopped by the shutdown (or abandoned after it): not the job's failure.
-    if ("abandoned" in result || options.signal.aborted) {
-      const outcome = await release(job);
-      log(`worker: job ${job.id} released (${outcome})`);
-      return outcome === "queued" ? "released" : outcome;
-    }
-    const { error } = result;
+    // Stopped by the shutdown: not the job's failure.
+    if (options.signal.aborted) return await releaseJob(job, log);
     if (timeout.aborted) {
       return await fail(job, `Timed out after ${Math.round(timeoutMs / 1000)} s`, {
         retryable: true,
       });
     }
+    const error = "error" in result ? result.error : undefined;
     if (error instanceof JobError) {
       const outcome = await fail(job, error.message, { retryable: error.retryable });
       log(`worker: job ${job.id} ${outcome}: ${error.message}`);
@@ -188,24 +261,62 @@ export async function runJob(
   } finally {
     clearInterval(renew);
     settled.abort();
+    // Checked after the outcome is written: a handler that obeyed its signal has ended
+    // by now.
+    if (running) {
+      log(`worker: the handler of job ${job.id} still runs; abandoned`);
+      abandoned.add(handler);
+      void handler.finally(() => abandoned.delete(handler));
+    }
   }
 }
 
+async function releaseJob(
+  job: ClaimedJob,
+  log: (message: string) => void,
+): Promise<JobOutcome> {
+  const outcome = await release(job);
+  log(`worker: job ${job.id} released (${outcome})`);
+  return outcome === "queued" ? "released" : outcome;
+}
+
+// Resolves with `value` once `signal` aborts; never once `settled` is.
+function whenAborted<T>(signal: AbortSignal, settled: AbortSignal, value: T): Promise<T> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(value);
+    signal.addEventListener("abort", () => resolve(value), {
+      once: true,
+      signal: settled,
+    });
+  });
+}
+
 // Resolves `grace` ms after `shutdown` aborts; never before, and never once `settled`.
-function abandonAfterShutdown(
+function afterShutdown(
   shutdown: AbortSignal,
   grace: number,
   settled: AbortSignal,
-): Promise<{ ok: false; abandoned: true }> {
+): Promise<Result> {
   return new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
-      timer = setTimeout(() => resolve({ ok: false, abandoned: true }), grace);
+      timer = setTimeout(() => resolve({ ok: false, cut: "shutdown" }), grace);
     };
     if (shutdown.aborted) start();
     else shutdown.addEventListener("abort", start, { once: true, signal: settled });
     settled.addEventListener("abort", () => clearTimeout(timer), { once: true });
   });
+}
+
+// Waits for `promise` (if any), at most `ms`.
+async function within(promise: Promise<unknown> | undefined, ms: number): Promise<void> {
+  if (!promise) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    promise,
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, ms))),
+  ]);
+  clearTimeout(timer);
 }
 
 // One idle wait at a time: `wake` (a notification) ends it, or makes the next one return

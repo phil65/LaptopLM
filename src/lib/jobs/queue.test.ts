@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 
 import { getDb, listen, schema } from "@/lib/db";
 
@@ -138,6 +138,12 @@ describe("claim", () => {
 
     expect(got).toHaveLength(30);
     expect(new Set(got)).toEqual(ids);
+    // And each claim leased exactly its one job: none is running unseen.
+    const running = await getDb()
+      .select({ id: schema.job.id })
+      .from(schema.job)
+      .where(eq(schema.job.status, "running"));
+    expect(running).toHaveLength(30);
   });
 });
 
@@ -287,6 +293,58 @@ describe("fail", () => {
     const id = await enqueue("noop", {});
     await fail(await claimed(), "x".repeat(10_000), { retryable: false });
     expect((await row(id!)).error).toHaveLength(2000);
+  });
+});
+
+// Two jobs with one key can run at once (the index covers queued jobs only).
+async function twoRunning(): Promise<{ older: ClaimedJob; newer: ClaimedJob }> {
+  const dedupeKey = `key-${crypto.randomUUID()}`;
+  await enqueue("noop", {}, { dedupeKey });
+  const older = await claimed();
+  await enqueue("noop", {}, { dedupeKey });
+  const newer = await claimed();
+  expect(newer.id).not.toBe(older.id);
+  return { older, newer };
+}
+
+describe("supersede: the newer of two jobs with one key stays", () => {
+  test("the older one requeued first, then the newer released", async () => {
+    const { older, newer } = await twoRunning();
+    expect(await fail(older, "transient", { retryable: true })).toBe("retrying");
+    expect(await release(newer)).toBe("queued");
+    expect(await row(older.id)).toMatchObject({ status: "done", error: SUPERSEDED });
+    expect(await row(newer.id)).toMatchObject({ status: "queued", attempts: 0 });
+  });
+
+  test("the newer one requeued first, then the older one fails over to it", async () => {
+    const { older, newer } = await twoRunning();
+    expect(await release(newer)).toBe("queued");
+    expect(await fail(older, "transient", { retryable: true })).toBe("superseded");
+    expect(await row(older.id)).toMatchObject({ status: "done", error: SUPERSEDED });
+    expect((await row(newer.id)).status).toBe("queued");
+  });
+
+  test("the reaper takes the newer one back, whatever the scan order", async () => {
+    const { older, newer } = await twoRunning();
+    await expireLease(older.id);
+    await expireLease(newer.id);
+    expect(await reapExpired()).toEqual({ requeued: 1, failed: 0, superseded: 1 });
+    expect(await row(older.id)).toMatchObject({ status: "done", error: SUPERSEDED });
+    expect((await row(newer.id)).status).toBe("queued");
+  });
+
+  test("the same created_at: the ID decides", async () => {
+    const { older, newer } = await twoRunning();
+    const at = new Date("2026-01-01T00:00:00Z");
+    await getDb()
+      .update(schema.job)
+      .set({ createdAt: at })
+      .where(inArray(schema.job.id, [older.id, newer.id]));
+    const [low, high] = [older, newer].toSorted((a, b) => (a.id < b.id ? -1 : 1));
+    expect(await fail(low!, "transient", { retryable: true })).toBe("retrying");
+    expect(await release(high!)).toBe("queued");
+    expect((await row(low!.id)).status).toBe("done");
+    expect((await row(high!.id)).status).toBe("queued");
   });
 });
 

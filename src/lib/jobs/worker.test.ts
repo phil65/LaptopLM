@@ -63,6 +63,16 @@ function controlled() {
   };
 }
 
+// A handler that ignores its signal: it only ends after `ms`.
+function stubborn(ms: number, timeoutMs?: number) {
+  return defineJob({
+    type: "stubborn",
+    payload: z.object({}),
+    timeoutMs,
+    run: () => sleep(ms),
+  });
+}
+
 function options(overrides: Partial<WorkerOptions> = {}): WorkerOptions {
   return {
     registry: createRegistry([noopJob]),
@@ -217,6 +227,84 @@ describe("runJob", () => {
     expect(Date.now() - stopped).toBeLessThan(1000);
     expect((await row(id!)).status).toBe("queued");
   });
+  test("a shutdown during the claim releases the job without running it", async () => {
+    const handler = controlled();
+    const shutdown = new AbortController();
+    const id = await enqueue("controlled", { n: 1 });
+    const job = await claimed();
+    shutdown.abort();
+    const registry = createRegistry([handler.definition]);
+    expect(await runJob(job, options({ registry, signal: shutdown.signal }))).toBe(
+      "released",
+    );
+    expect(handler.starts).toHaveLength(0);
+    expect(await row(id!)).toMatchObject({ status: "queued", attempts: 0 });
+  });
+
+  test("a timeout settles the job even if the handler ignores it, and ends the renewals", async () => {
+    const registry = createRegistry([stubborn(2000, 50)]);
+    const id = await enqueue("stubborn", {});
+    const job = await claim({ leaseMs: 60 });
+    const abandoned = new Set<Promise<unknown>>();
+    let ticks = 0;
+    const logs: string[] = [];
+    const begun = Date.now();
+    const outcome = await runJob(
+      job!,
+      options({
+        registry,
+        leaseMs: 60,
+        onTick: () => ticks++,
+        log: (line) => logs.push(line),
+      }),
+      abandoned,
+    );
+    expect(outcome).toBe("retrying");
+    expect(Date.now() - begun).toBeLessThan(1000);
+    expect((await row(id!)).error).toStartWith("Timed out after");
+    expect(abandoned.size).toBe(1);
+    expect(logs.some((line) => line.includes("abandoned"))).toBe(true);
+    // No more renewals, so no more signs of life from this job.
+    const after = ticks;
+    await sleep(200);
+    expect(ticks).toBe(after);
+  });
+
+  test("a lost lease settles the job even if the handler ignores it, and stops renewing", async () => {
+    const registry = createRegistry([stubborn(2000)]);
+    const id = await enqueue("stubborn", {});
+    const job = await claim({ leaseMs: 60 });
+    const logs: string[] = [];
+    const running = runJob(
+      job!,
+      options({ registry, leaseMs: 60, log: (line) => logs.push(line) }),
+    );
+    const token = crypto.randomUUID();
+    await getDb()
+      .update(schema.job)
+      .set({ lockedBy: token })
+      .where(eq(schema.job.id, id!));
+    const begun = Date.now();
+    expect(await running).toBe("lost");
+    expect(Date.now() - begun).toBeLessThan(1000);
+    await sleep(200);
+    expect(logs.filter((line) => line.includes("lost the lease"))).toHaveLength(1);
+    expect(await row(id!)).toMatchObject({ status: "running", lockedBy: token });
+  });
+
+  test("a renewal crossing the job's finish is no lost lease", async () => {
+    const registry = createRegistry([defineJob({ ...noopJob, type: "quick" })]);
+    const logs: string[] = [];
+    for (let i = 0; i < 15; i++) {
+      await enqueue("quick", { ms: 25 });
+      // Renewals every 10 ms, so some are in flight when the job ends.
+      const job = await claim({ leaseMs: 30 });
+      expect(
+        await runJob(job!, options({ registry, leaseMs: 30, log: (l) => logs.push(l) })),
+      ).toBe("done");
+    }
+    expect(logs.filter((line) => line.includes("lost the lease"))).toEqual([]);
+  });
 });
 
 describe("runWorker", () => {
@@ -316,5 +404,52 @@ describe("runWorker", () => {
     await worker;
     expect(await row(id!)).toMatchObject({ status: "queued", attempts: 0 });
     expect(handler.starts).toHaveLength(1);
+  });
+  test("a database error doesn't end the loop: reported, then tried again", async () => {
+    const errors: unknown[] = [];
+    const shutdown = new AbortController();
+    // claim() fails for real while the table is away.
+    await getDb().execute(sql`ALTER TABLE job RENAME TO job_away`);
+    let worker: Promise<void> | undefined;
+    try {
+      worker = runWorker(
+        options({
+          signal: shutdown.signal,
+          idleMs: 50,
+          retryBaseMs: 50,
+          onError: (error) => errors.push(error),
+        }),
+      );
+      for (let i = 0; i < 100 && errors.length < 3; i++) await sleep(20);
+      // The startup reap and claims after it, backing off in between.
+      expect(errors.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      await getDb().execute(sql`ALTER TABLE job_away RENAME TO job`);
+    }
+    try {
+      const id = await enqueue("noop", {});
+      for (let i = 0; i < 100 && (await row(id!)).status !== "done"; i++) await sleep(20);
+      expect((await row(id!)).status).toBe("done");
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("exits when more than two abandoned handlers still run", async () => {
+    const shutdown = new AbortController();
+    for (let i = 0; i < 3; i++) await enqueue("stubborn", {}, { maxAttempts: 1 });
+    const worker = runWorker(
+      options({
+        registry: createRegistry([stubborn(3000, 30)]),
+        signal: shutdown.signal,
+        idleMs: 50,
+      }),
+    );
+    try {
+      await expect(worker).rejects.toThrow("3 job handlers still run");
+    } finally {
+      shutdown.abort();
+    }
   });
 });

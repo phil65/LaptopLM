@@ -1,7 +1,7 @@
 import "server-only";
 
-import { and, asc, eq, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
-import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+import { and, asc, desc, eq, lt, lte, sql, type SQL } from "drizzle-orm";
+import { alias, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import { getDb, isUniqueViolation, schema, type Db } from "@/lib/db";
 
@@ -24,7 +24,7 @@ const BACKOFF_MAX_MS = 10 * 60_000;
 const MAX_ERROR_LENGTH = 2000;
 
 export const SUPERSEDED =
-  "Superseded: a newer job with the same dedupe key was queued and does this work";
+  "Superseded: a newer job with the same dedupe key does this work";
 export const LEASE_EXPIRED = "The worker running this job stopped responding";
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -98,7 +98,9 @@ export async function claim(
       lockedBy: crypto.randomUUID(),
       lockedUntil: after(leaseMs),
     })
-    .where(inArray(job.id, next))
+    // A scalar subquery, evaluated once. Under `IN (…)` the planner may run it again per
+    // row, and with SKIP LOCKED each run can pick another job: one claim leased several.
+    .where(eq(job.id, sql`(${next})`))
     .returning();
   return (row as ClaimedJob | undefined) ?? null;
 }
@@ -159,7 +161,7 @@ export async function fail(
       .where(held(lease));
     if (!current) return "lost";
     if (current.attempts < current.maxAttempts) {
-      const outcome = await requeue(held(lease), {
+      const outcome = await requeue(lease.id, held(lease), {
         error: message,
         runAfter: after(backoffMs(current.attempts)),
       });
@@ -179,7 +181,7 @@ export type ReleaseOutcome = "queued" | "superseded" | "lost";
 // Gives a job back unfinished (the worker shuts down): queued again at once, and the
 // attempt its claim counted is taken back, since the job didn't fail.
 export function release(lease: Lease): Promise<ReleaseOutcome> {
-  return requeue(held(lease), {
+  return requeue(lease.id, held(lease), {
     attempts: sql`${job.attempts} - 1`,
     runAfter: sql`now()`,
   });
@@ -188,7 +190,8 @@ export function release(lease: Lease): Promise<ReleaseOutcome> {
 // Puts running jobs whose lease ran out back in the queue (their attempt stays counted),
 // or fails them when that was their last. Row by row: one job that can't go back (a
 // newer duplicate is queued: it's superseded instead) must not hold up the others, and a
-// single UPDATE over all of them would fail as a whole on that conflict.
+// single UPDATE over all of them would fail as a whole on that conflict. Newest first:
+// of two expired jobs with one dedupe key, the newer goes back and the older gives way.
 export async function reapExpired(): Promise<{
   requeued: number;
   failed: number;
@@ -204,7 +207,8 @@ export async function reapExpired(): Promise<{
       maxAttempts: job.maxAttempts,
     })
     .from(job)
-    .where(and(eq(job.status, "running"), lt(job.lockedUntil, sql`now()`)));
+    .where(and(eq(job.status, "running"), lt(job.lockedUntil, sql`now()`)))
+    .orderBy(desc(job.createdAt), desc(job.id));
   for (const row of expired) {
     if (!row.lockedBy) continue;
     // Still expired and still that claim's: a heartbeat or a finish in between wins.
@@ -228,7 +232,10 @@ export async function reapExpired(): Promise<{
       continue;
     }
     // oxlint-disable-next-line no-await-in-loop -- row by row, on purpose (above)
-    const outcome = await requeue(where, { error: LEASE_EXPIRED, runAfter: sql`now()` });
+    const outcome = await requeue(row.id, where, {
+      error: LEASE_EXPIRED,
+      runAfter: sql`now()`,
+    });
     if (outcome === "queued") counts.requeued++;
     if (outcome === "superseded") counts.superseded++;
   }
@@ -236,30 +243,63 @@ export async function reapExpired(): Promise<{
 }
 
 // Back to queued. The dedupe index covers queued jobs only, so this collides (23505) when
-// a newer job with the same key was queued meanwhile: that one does the same work with
-// fresher data, so this one is done, marked superseded, rather than queued twice.
+// another job with the same key is queued; both would do the same work, so one is done,
+// marked superseded. The newer one stays (created later, then by ID: its request saw the
+// fresher state, and its attempts and run time are its own), whichever came back first:
+// two jobs with one key can run at once, and the older may have been requeued first.
 async function requeue(
+  id: string,
   where: SQL | undefined,
   values: PgUpdateSetSource<typeof job>,
 ): Promise<ReleaseOutcome> {
   const db = getDb();
-  try {
-    const rows = await db
+  const queued = alias(job, "queued");
+  // Each round requeues this job or settles one collision; more than a few means jobs
+  // with this key keep arriving faster than we can tell them apart.
+  for (let round = 0; round < 5; round++) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- retried after a collision
+      const rows = await db
+        .update(job)
+        .set({ ...values, status: "queued", lockedBy: null, lockedUntil: null })
+        .where(where)
+        .returning({ id: job.id });
+      return rows.length > 0 ? "queued" : "lost";
+    } catch (error) {
+      if (!isUniqueViolation(error, "job_dedupe_key_queued_idx")) throw error;
+    }
+    // Statements of their own, no transaction: the failed UPDATE would have aborted it.
+    // oxlint-disable-next-line no-await-in-loop -- retried after a collision
+    const [other] = await db
+      .select({
+        id: queued.id,
+        newer: sql<boolean>`(${queued.createdAt}, ${queued.id}) > (${job.createdAt}, ${job.id})`,
+      })
+      .from(job)
+      .innerJoin(
+        queued,
+        and(eq(queued.dedupeKey, job.dedupeKey), eq(queued.status, "queued")),
+      )
+      .where(eq(job.id, id));
+    // Claimed in between: no collision any more.
+    if (!other) continue;
+    if (other.newer) {
+      // oxlint-disable-next-line no-await-in-loop -- at most once, then done
+      const rows = await db
+        .update(job)
+        .set({ status: "done", lockedBy: null, lockedUntil: null, error: SUPERSEDED })
+        .where(where)
+        .returning({ id: job.id });
+      return rows.length > 0 ? "superseded" : "lost";
+    }
+    // The queued one is older: it gives way (unless claimed meanwhile), then try again.
+    // oxlint-disable-next-line no-await-in-loop -- retried after a collision
+    await db
       .update(job)
-      .set({ ...values, status: "queued", lockedBy: null, lockedUntil: null })
-      .where(where)
-      .returning({ id: job.id });
-    return rows.length > 0 ? "queued" : "lost";
-  } catch (error) {
-    if (!isUniqueViolation(error, "job_dedupe_key_queued_idx")) throw error;
+      .set({ status: "done", error: SUPERSEDED })
+      .where(and(eq(job.id, other.id), eq(job.status, "queued")));
   }
-  // Outside a transaction on purpose: the failed UPDATE would have aborted it.
-  const rows = await db
-    .update(job)
-    .set({ status: "done", lockedBy: null, lockedUntil: null, error: SUPERSEDED })
-    .where(where)
-    .returning({ id: job.id });
-  return rows.length > 0 ? "superseded" : "lost";
+  throw new Error(`Job ${id} keeps colliding with others of its dedupe key`);
 }
 
 // The database's clock, not this process's: every lease is compared with now() there.
