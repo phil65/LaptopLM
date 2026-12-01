@@ -212,6 +212,53 @@ describe("chunk", () => {
   });
 });
 
+describe("chunk edge cases from review", () => {
+  test("hard splits of long code lines and table rows stay trimmed and non-blank", () => {
+    const code = `\`\`\`\na${" ".repeat(500)}b\n\`\`\``;
+    const row = `| c${" ".repeat(500)}d |`;
+    const table = `| h | i |\n|---|---|\n${row}`;
+    const glued = "```\n" + "z".repeat(450) + "\n```";
+    for (const text of [code, table, glued]) {
+      const chunks = chunk(text, [], SMALL);
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const part of chunks) expect(part.text.length).toBeLessThanOrEqual(200 + 20);
+      expectExactOffsets(text, chunks);
+    }
+  });
+
+  test("no prose overlap into a heading that comes with a size cut", () => {
+    const text = "Intro sentence.\n\n## " + "Long heading ".repeat(7).trim();
+    const chunks = chunk(text, [], SMALL);
+    expect(chunks.map((part) => part.text)).toEqual([
+      "Intro sentence.",
+      "## " + "Long heading ".repeat(7).trim(),
+    ]);
+  });
+
+  test("an inline code span at a line start opens no fence", () => {
+    // Read as a fence, it would run to the end: one code chunk (it fits twice the target).
+    const text = "```foo``` is a token.\n\n# Next\n\nMore text.";
+    const chunks = chunk(text, [], { targetTokens: 20, overlapTokens: 0 });
+    expect(chunks.map((part) => part.text)).toEqual([
+      "```foo``` is a token.",
+      "# Next\n\nMore text.",
+    ]);
+  });
+
+  test("a fence closes only on the same fence, alone on its line", () => {
+    // Inside a four-backtick fence: an opening fence with an info string, a fence with
+    // text after it and a shorter fence close nothing; the fence of four does.
+    const block = "````md\nExample:\n```ts\nconst a = 1;\n``` trailing\n```\n````  \t";
+    const text = `${block}\n\n# After\n\nText.`;
+    const chunks = chunk(text, [], { targetTokens: 20, overlapTokens: 0 });
+    expect(chunks[0]?.text).toBe(block.trimEnd());
+    expect(chunks.at(-1)?.text).toBe("# After\n\nText.");
+    // A tilde fence is not closed by backticks, nor by a shorter fence.
+    const tilde = "~~~~\n```\n~~~\n~~~~";
+    expect(chunk(`${tilde}\n\n# H`, [], { targetTokens: 10 })[0]?.text).toBe(tilde);
+  });
+});
+
 describe("chunk with pages", () => {
   test("each chunk gets the page of its start, across breaks", () => {
     // Pages of three sentences, about 110 characters each; chunks of about 100.

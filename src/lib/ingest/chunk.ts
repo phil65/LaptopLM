@@ -18,7 +18,11 @@ export type Chunk = { text: string; start: number; end: number; page: number | n
 type Kind = "heading" | "prose" | "code" | "table";
 type Piece = { start: number; end: number; kind: Kind };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+// CommonMark: an opening backtick fence's info string has no backtick (else the line is an
+// inline code span); a closing fence is the same character, at least as long, and alone
+// on its line but for spaces and tabs.
+const OPEN_FENCE = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/;
+const CLOSE_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const TABLE_ROW = /^\s*\|/;
 const BLANK = /^\s*$/;
@@ -66,14 +70,14 @@ function blocks(text: string): Piece[] {
       index++;
       continue;
     }
-    const fence = FENCE.exec(line.text)?.[1];
+    const open = OPEN_FENCE.exec(line.text);
+    const fence = open?.[1] ?? open?.[2];
     if (fence !== undefined) {
-      const char = fence[0] as string;
       let last = index + 1;
       // An unclosed fence runs to the end of the text, as in CommonMark.
       while (last < all.length) {
-        const close = FENCE.exec((all[last] as Line).text)?.[1];
-        if (close !== undefined && close[0] === char && close.length >= fence.length)
+        const close = CLOSE_FENCE.exec((all[last] as Line).text)?.[1];
+        if (close !== undefined && close[0] === fence[0] && close.length >= fence.length)
           break;
         last++;
       }
@@ -86,7 +90,7 @@ function blocks(text: string): Piece[] {
     let last = index;
     while (last + 1 < all.length) {
       const next = (all[last + 1] as Line).text;
-      if (BLANK.test(next) || HEADING.test(next) || FENCE.test(next)) break;
+      if (BLANK.test(next) || HEADING.test(next) || OPEN_FENCE.test(next)) break;
       if (TABLE_ROW.test(next) !== table) break;
       last++;
     }
@@ -125,7 +129,8 @@ function safeCut(text: string, start: number, at: number): number {
   return at - 1 > start ? at - 1 : at + 1;
 }
 
-// A block too long for one chunk: by lines, then sentences, then words, then hard cuts.
+// A block too long for one chunk: by lines, then sentences (prose only), then words, then
+// hard cuts.
 function split(text: string, piece: Piece, max: number, level = 0): Piece[] {
   if (piece.end - piece.start <= max) return [piece];
   const kind = piece.kind === "heading" ? "prose" : piece.kind;
@@ -134,15 +139,18 @@ function split(text: string, piece: Piece, max: number, level = 0): Piece[] {
     for (let start = piece.start; start < piece.end;) {
       const end =
         start + max >= piece.end ? piece.end : safeCut(text, start, start + max);
-      result.push({ start, end, kind });
+      // A cut line of code or a table row can hold runs of spaces: trimmed, and none blank.
+      const part = trimmed(text, start, end);
+      part.kind = kind;
+      if (part.end > part.start) result.push(part);
       start = end;
     }
     return result;
   }
   const separator = [LINE_BREAK, SENTENCE_END, WHITESPACE][level] as RegExp;
   const parts = cut(text, piece.start, piece.end, separator);
-  // Code and tables are split by lines only: a sentence inside them means nothing.
-  const deeper = kind === "prose" ? level + 1 : 3;
+  // Code and tables: lines, then words (a sentence inside them means nothing).
+  const deeper = kind === "prose" || level === 2 ? level + 1 : 2;
   return parts.flatMap((part) => split(text, { ...part, kind }, max, deeper));
 }
 
@@ -241,10 +249,9 @@ export function chunk(
         const end = (current.at(-1) as Piece).end;
         emit(end);
         const next = carried[0] ?? piece;
+        // No overlap into a new section, whatever ended the chunk.
         const from =
-          carried.length > 0 || atHeading
-            ? null
-            : overlapStart(cleaned, start, current, overlap);
+          next.kind === "heading" ? null : overlapStart(cleaned, start, current, overlap);
         start = from ?? next.start;
         current = carried;
       }

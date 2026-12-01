@@ -11,10 +11,14 @@ export type PageStart = { start: number; page: number };
 export type PageMap = { text: string; pages: PageStart[] };
 
 // The whitespace docler puts around a marker goes with it: between blocks one blank line
-// keeps them apart, inside a line one space. No `\s*` in front (the text before is trimmed
-// instead) and a bounded payload: an unanchored repetition would make a long run of
-// whitespace or a stray `{` in a hostile document quadratic.
-const MARKER = /<!--\s*docler:page_break\s*(\{[^}]{0,200}\})\s*-->(\s*)/g;
+// keeps them apart, inside a line one space. After it only the rest of its line and the
+// line breaks: the next line's indentation (a nested list item, code) is the text's. No
+// `\s*` in front (the text before is trimmed instead) and a bounded payload: an unanchored
+// repetition would make a long run of whitespace or a stray `{` in a hostile document
+// quadratic.
+const MARKER = /<!--\s*docler:page_break\s*(\{[^}]{0,200}\})\s*-->([ \t]*\n*)/g;
+// Blank lines at the start of the text after a marker (anchored, so linear).
+const LEADING_BLANK_LINES = /^(?:[ \t]*\n)+/;
 
 // A page number, not a count: anything larger is a broken or hostile marker.
 const MAX_PAGE = 100_000;
@@ -48,6 +52,9 @@ export function pageMap(markdown: string): PageMap {
   let text = "";
   // The separator owed to the next text: none at the start or end, one for several markers.
   let separator = "";
+  // The page the markers since the last text opened: it starts where the next text does,
+  // so markers without text between them leave no page behind.
+  let opened: number | null = null;
   const owe = (space: string) => {
     if (space.includes("\n")) separator = "\n\n";
     else if (space !== "" && separator === "") separator = " ";
@@ -59,30 +66,40 @@ export function pageMap(markdown: string): PageMap {
     }
     if (text !== "") text += separator;
     separator = "";
+    if (opened !== null) {
+      const previous = pages.at(-1);
+      // Text before the first marker is page 1; at the very start the marker's page wins.
+      if (previous?.start === text.length) previous.page = opened;
+      else if (previous?.page !== opened)
+        pages.push({ start: text.length, page: opened });
+      opened = null;
+    }
     text += slice;
+  };
+  // The text from `from` to `to`: after a marker without its leading blank lines (their
+  // line breaks are owed as a separator), the indentation of its first line kept.
+  const take = (from: number, to: number) => {
+    const slice = markdown.slice(from, to);
+    if (from === 0) return slice;
+    const blank = LEADING_BLANK_LINES.exec(slice)?.[0] ?? "";
+    owe(blank);
+    return slice.slice(blank.length);
   };
   let last = 0;
   for (const match of markdown.matchAll(MARKER)) {
     const [whole, json = "", after = ""] = match;
-    const slice = markdown.slice(last, match.index);
+    const slice = take(last, match.index);
     const content = slice.trimEnd();
     append(content);
-    last = match.index + whole.length;
     owe(slice.slice(content.length) + after);
+    last = match.index + whole.length;
     if (pages.length === 0) pages.push({ start: 0, page: 1 });
-    const page = pageOf(json);
-    if (page === null) continue;
-    const start = text === "" ? 0 : text.length + separator.length;
-    const previous = pages.at(-1);
-    // A page without text (two markers in a row) leaves nothing to point at.
-    if (previous?.start === start) previous.page = page;
-    else pages.push({ start, page });
+    // A broken marker leaves what the markers before it opened.
+    opened = pageOf(json) ?? opened;
   }
   if (last === 0) return { text: markdown, pages };
-  append(markdown.slice(last));
-  // Pages after the last text (markers at the end).
-  while (pages.length > 1 && (pages.at(-1) as PageStart).start >= text.length)
-    pages.pop();
+  // Pages opened after the last text start nowhere.
+  append(take(last, markdown.length));
   return { text, pages };
 }
 

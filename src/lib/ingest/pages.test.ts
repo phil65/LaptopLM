@@ -105,6 +105,48 @@ describe("pageMap", () => {
   });
 });
 
+describe("pageMap between markers", () => {
+  test("markers without text between them leave no phantom page", () => {
+    for (const markdown of [
+      `A.${marker(2)}${marker(3)}\nB.`,
+      `A. ${marker(2)} ${marker(3)}\nB.`,
+    ]) {
+      const { text, pages } = pageMap(markdown);
+      expect(text).toBe("A.\n\nB.");
+      expect(pages).toEqual([
+        { start: 0, page: 1 },
+        { start: 4, page: 3 },
+      ]);
+    }
+  });
+
+  test("a marker repeating the current page adds no interval", () => {
+    expect(pageMap(`Intro ${marker(1)} more.`).pages).toEqual([{ start: 0, page: 1 }]);
+  });
+
+  test("a broken marker after a valid one keeps the page start on the next text", () => {
+    const { text, pages } = pageMap(
+      `A.${marker(2)}<!-- docler:page_break {broken} -->\nB.`,
+    );
+    expect(text).toBe("A.\n\nB.");
+    expect(pages).toEqual([
+      { start: 0, page: 1 },
+      { start: 4, page: 2 },
+    ]);
+  });
+
+  test("keeps the indentation of the first line after a break", () => {
+    const list = pageMap(`- Parent\n${marker(2)}\n  - Child`);
+    expect(list.text).toBe("- Parent\n\n  - Child");
+    expect(pageAt(list.pages, list.text.indexOf("- Child"))).toBe(2);
+    const code = pageMap(`\`\`\`py\ndef f():\n${marker(2)}\n    return 1\n\`\`\``);
+    expect(code.text).toBe("```py\ndef f():\n\n    return 1\n```");
+    expect(pageAt(code.pages, code.text.indexOf("    return"))).toBe(2);
+    // Blank lines after a marker go, the indentation of the text after them stays.
+    expect(pageMap(`A\n\n${marker(2)}\n \n\t\n\tB`).text).toBe("A\n\n\tB");
+  });
+});
+
 describe("pageAt", () => {
   test("binary search over many pages", () => {
     const pages = Array.from({ length: 1000 }, (_, index) => ({
