@@ -48,9 +48,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      # The preload creates and drops its own database on this server.
-      DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -58,6 +55,10 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun test
+        env:
+          # Step level: the `job` context (the random host port) doesn't exist in a
+          # job's env. The preload creates and drops its own database on this server.
+          DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm
 
   build:
     name: Build
