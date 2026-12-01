@@ -24,17 +24,13 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- M2: 2.0 (schema, `streamChat`, mock contract) and 2.2 (passage highlight,
-  `openSourceAt` in `src/app/notebooks/[id]/sources/open-source.ts`,
-  `pageDisplay` in `passage.ts`) are in `main` and pushed. 2.1 (hybrid search)
-  is in its review-fix round in the worktree `search` (branch
-  `m2-task-2.1-search`, review `docs/reviews/review-20261202-001410.md`; save
-  it as `2026-12-02-m2-task-2.1.md` with the outcome table when merging).
-  Next: 2.3 (chat route) → 2.4 → 2.5 → 2.6.
-- The CI E2E flake is fixed (cause: SWR ignores focus for 5 s after mount, so
-  the tests' focus trigger never fired; the tests now cause the failing load
-  themselves). CI on the latest push is watched in the background
-  (`/tmp/user/1000/laptoplm-ci.txt`).
+- M2: 2.0, 2.1 (hybrid search) and 2.2 (passage highlight) are in `main` and
+  pushed, with their reviews. 2.3 (chat route) is being implemented directly
+  in `main`; it leaves a seam for 2.4 (citation validation, loading,
+  clearing) and reads `chat_generation`. Then 2.4 → 2.5 (chat UI) → 2.6
+  (real-model check).
+- CI runs are watched in the background (`/tmp/user/1000/laptoplm-ci.txt`);
+  docs-only pushes no longer run CI.
 
 ## How to work here (what proved itself)
 
