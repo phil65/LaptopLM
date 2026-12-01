@@ -142,7 +142,12 @@ Neon reviews every task marked R, and the milestone at the end.
       then failed; `release(job)` (on shutdown) puts it back to queued
       **without** counting an attempt.
 - [ ] `reapExpired()`: expired leases back to queued (an attempt counted),
-      run every 30 s.
+      run every 30 s, row by row.
+- [ ] The queued-only dedupe index (task 1.0's review): a retry or a reaped
+      job going back to queued collides (`23505`) when a newer job with the
+      same `dedupe_key` is already queued. Then the old job is superseded
+      (status done, a note in `error`), not retried: the queued one does the
+      same work with fresher data. Tested.
 - [ ] A registry of handlers by job type with Zod payload schemas; unknown
       types fail the job.
 - [ ] Worker loop: claim; run the handler with an `AbortSignal` (shutdown)

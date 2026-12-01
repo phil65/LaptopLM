@@ -94,6 +94,10 @@ Those marked (lint) are checked; the rest is on you and the reviews.
 - Environment variables: read and validated per area on first use
   (`src/lib/env.ts`), never at import time, so builds and unit tests run
   without secrets.
+- Every model call goes through `src/lib/ai`. `AI_MOCK=1` switches to mock
+  models (E2E, local work without a key); it is refused when
+  `APP_ENV=production`, which compose sets on the server (not `NODE_ENV`:
+  `next start` sets that in E2E runs too).
 - The session check (`src/lib/auth/session.ts`): pages and Server Actions call
   `requireUser()`, which redirects to `/sign-in`; route handlers call
   `requireApiUser()` and return the `Response` it gives without a session (a 401

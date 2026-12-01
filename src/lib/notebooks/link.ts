@@ -11,10 +11,10 @@ export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 // would otherwise go with it (ON DELETE CASCADE). Into a new account or an existing one.
 //
 // What moves, as later milestones add it:
-// - notebooks (here); sources, chunks, notes, chat messages, audio overviews and studio
-//   outputs hang off a notebook and follow it;
-// - queued jobs that name a user (M1, the job queue): moved here, or they'd run for a
-//   user that no longer exists;
+// - notebooks (here); sources and chunks (M1), notes, chat messages, audio overviews and
+//   studio outputs hang off a notebook (a foreign key) and follow it;
+// - jobs need nothing: their payloads name sources and notebooks, never a user, and those
+//   keep their IDs;
 // - usage rows (M6, usage and budget): moved here, so a guest can't reset their quotas
 //   by signing in.
 //

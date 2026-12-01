@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import { sql as q } from "drizzle-orm";
 
 import { dbEnv } from "@/lib/env";
 
-import { closeDb, createClient, getDb } from "./index";
+import { closeDb, createClient, getDb, listen } from "./index";
 
 const PG_VARS = ["PGHOST", "PGPORT", "PGUSER", "PGUSERNAME", "PGPASSWORD", "PGDATABASE"];
 const saved = Object.fromEntries(PG_VARS.map((key) => [key, process.env[key]]));
@@ -45,4 +45,47 @@ test("getDb keeps one client until closeDb", async () => {
   // The preload's database, still there for the files after this one.
   const [row] = await next.execute<{ db: string }>(q`SELECT current_database() AS db`);
   expect(row?.db).toBe(new URL(dbEnv().DATABASE_URL).pathname.slice(1));
+});
+
+describe("listen", () => {
+  test("receives NOTIFY on its channel, sent on commit, until unlisten", async () => {
+    const channel = `test_${crypto.randomUUID().replaceAll("-", "")}`;
+    const received: string[] = [];
+    let listening = 0;
+    let delivered: (() => void) | undefined;
+    const subscription = await listen(
+      channel,
+      (payload) => {
+        received.push(payload);
+        delivered?.();
+      },
+      () => listening++,
+    );
+    try {
+      expect(listening).toBe(1);
+
+      const arrived = new Promise<void>((resolve) => (delivered = resolve));
+      await getDb().transaction(async (tx) => {
+        await tx.execute(q`SELECT pg_notify(${channel}, 'first')`);
+        // Not before the commit: a job enqueued in a transaction can't be claimed yet.
+        await Bun.sleep(50);
+        expect(received).toEqual([]);
+      });
+      await arrived;
+      expect(received).toEqual(["first"]);
+
+      // Rolled back: never delivered.
+      await getDb()
+        .transaction(async (tx) => {
+          await tx.execute(q`SELECT pg_notify(${channel}, 'rolled back')`);
+          throw new Error("rollback");
+        })
+        .catch(() => {});
+    } finally {
+      await subscription.unlisten();
+    }
+    await getDb().execute(q`SELECT pg_notify(${channel}, 'after')`);
+    await Bun.sleep(100);
+    expect(received).toEqual(["first"]);
+  });
 });

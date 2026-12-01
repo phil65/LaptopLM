@@ -38,6 +38,51 @@ export const schemas = {
       .optional(),
     NODE_ENV: z.string().optional(),
   }),
+  ai: z
+    .object({
+      // Required unless AI_MOCK is on; passed to the provider explicitly, never read from
+      // the SDK's own default variable.
+      GEMINI_API_KEY: z.string().min(1).optional(),
+      MODEL_CHAT: z.string().min(1).default("gemini-3.8-flash"),
+      MODEL_GENERATE: z.string().min(1).default("gemini-3.8-flash"),
+      // Summaries, transcription: fast and cheap.
+      MODEL_FAST: z.string().min(1).default("gemini-3.5-flash-lite"),
+      MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
+      // Mock models with deterministic output (src/lib/ai/mock.ts): E2E runs and local
+      // work without a key.
+      AI_MOCK: z.stringbool().default(false),
+      // `production` on the deployed server (compose.yml). Not NODE_ENV: `next start` sets
+      // that to production everywhere, also in E2E runs, which need the mock models.
+      APP_ENV: z.string().optional(),
+    })
+    .superRefine((env, ctx) => {
+      // The server on mock models would answer every user with canned text.
+      if (env.AI_MOCK && env.APP_ENV === "production") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["AI_MOCK"],
+          message: "AI_MOCK is not allowed when APP_ENV=production",
+        });
+      }
+      if (!env.AI_MOCK && !env.GEMINI_API_KEY) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GEMINI_API_KEY"],
+          message: "GEMINI_API_KEY is required (or AI_MOCK=1 outside production)",
+        });
+      }
+    }),
+  docler: z.object({
+    // The document converter: http://docler:9090 in the containers (docler_default).
+    DOCLER_URL: z.url({ protocol: /^https?$/ }),
+    // Its bearer token; a local docler may run without one.
+    DOCLER_API_TOKEN: z.string().min(1).optional(),
+  }),
+  limits: z.object({
+    MAX_UPLOAD_MB: z.coerce.number().int().positive().default(20),
+    MAX_URLS_PER_ADD: z.coerce.number().int().positive().default(10),
+    MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(50),
+  }),
 };
 
 export function parseEnv<T extends z.ZodType>(
@@ -65,5 +110,9 @@ export const dbEnv = lazyEnv("database", schemas.database);
 export const storageEnv = lazyEnv("storage", schemas.storage);
 export const authEnv = lazyEnv("auth", schemas.auth);
 export const observabilityEnv = lazyEnv("observability", schemas.observability);
+export const aiEnv = lazyEnv("ai", schemas.ai);
+export const doclerEnv = lazyEnv("docler", schemas.docler);
+export const limitsEnv = lazyEnv("limits", schemas.limits);
 
 export type AuthEnv = ReturnType<typeof authEnv>;
+export type AiEnv = ReturnType<typeof aiEnv>;

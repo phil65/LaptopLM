@@ -35,3 +35,20 @@ export async function closeDb(): Promise<void> {
   cache.laptoplmDb = undefined;
   await current?.$client.close();
 }
+
+export type Subscription = { unlisten(): Promise<void> };
+
+// Postgres LISTEN, so the job queue waits for NOTIFY without touching Bun.sql itself.
+// Bun keeps one connection for all subscriptions and reconnects it when it drops;
+// `onListen` runs once the server has acknowledged the LISTEN, and again after every
+// reconnect, when notifications sent in between are lost: a caller re-checks then.
+// Sending is plain SQL (`SELECT pg_notify(channel, payload)`), which in a transaction is
+// delivered on commit.
+export async function listen(
+  channel: string,
+  onNotify: (payload: string) => void,
+  onListen?: () => void,
+): Promise<Subscription> {
+  const subscription = await getDb().$client.listen(channel, onNotify, onListen);
+  return { unlisten: () => subscription.unlisten() };
+}

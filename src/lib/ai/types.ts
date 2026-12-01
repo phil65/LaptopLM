@@ -1,0 +1,13 @@
+import "server-only";
+
+import type { EmbeddingModel, LanguageModel } from "ai";
+
+// What a model is for; each role's model ID comes from the environment (src/lib/env.ts).
+// chat: answers in the chat; generate: studio texts and longer generation; fast: summaries,
+// transcription and other short, cheap calls.
+export type Role = "chat" | "generate" | "fast";
+
+export type Models = {
+  language: Record<Role, LanguageModel>;
+  embedding: EmbeddingModel;
+};

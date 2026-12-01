@@ -1,0 +1,155 @@
+import "server-only";
+
+import { createGoogle } from "@ai-sdk/google";
+import {
+  embed,
+  embedMany,
+  generateText as sdkGenerateText,
+  Output,
+  type ModelMessage,
+} from "ai";
+import type { z } from "zod";
+
+import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
+import { aiEnv, type AiEnv } from "@/lib/env";
+
+import { mockModels } from "./mock";
+import type { Models, Role } from "./types";
+
+export type { Models, Role } from "./types";
+
+// Every model call goes through this module: it is the one place where M6 reserves a
+// user's budget before a call and settles it with the call's usage afterwards.
+
+export function createModels(env: AiEnv): Models {
+  if (env.AI_MOCK) return mockModels();
+  // The key is passed explicitly: the SDK would otherwise read its own variable
+  // (GOOGLE_GENERATIVE_AI_API_KEY), which env.ts doesn't validate.
+  const google = createGoogle({ apiKey: env.GEMINI_API_KEY });
+  return {
+    language: {
+      chat: google(env.MODEL_CHAT),
+      generate: google(env.MODEL_GENERATE),
+      fast: google(env.MODEL_FAST),
+    },
+    embedding: google.embeddingModel(env.MODEL_EMBEDDING),
+  };
+}
+
+type Signal = { abortSignal?: AbortSignal };
+
+export type GenerateOptions = Signal & {
+  model: Role;
+  // AI SDK 7's name for the system prompt.
+  instructions?: string;
+  prompt: string | ModelMessage[];
+  maxOutputTokens?: number;
+  temperature?: number;
+};
+
+// Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
+// hundreds of chunks shouldn't run into the per-minute quota at once.
+const EMBED_PARALLEL_CALLS = 2;
+
+function checkDimensions(embedding: number[]): number[] {
+  // The column is vector(768): a model that answers with another size would only fail at
+  // the insert, far from the cause.
+  if (embedding.length !== EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `Embedding has ${embedding.length} dimensions, expected ${EMBEDDING_DIMENSIONS}`,
+    );
+  }
+  return embedding;
+}
+
+export function createAi(models: Models) {
+  return {
+    models,
+
+    // Chunks for the index. RETRIEVAL_DOCUMENT and RETRIEVAL_QUERY embed into one space,
+    // tuned for queries finding documents.
+    async embedDocuments(texts: string[], options: Signal = {}): Promise<number[][]> {
+      if (texts.length === 0) return [];
+      // M6: reserve the budget here.
+      const { embeddings } = await embedMany({
+        model: models.embedding,
+        values: texts,
+        maxParallelCalls: EMBED_PARALLEL_CALLS,
+        providerOptions: {
+          google: {
+            outputDimensionality: EMBEDDING_DIMENSIONS,
+            taskType: "RETRIEVAL_DOCUMENT",
+          },
+        },
+        abortSignal: options.abortSignal,
+      });
+      return embeddings.map(checkDimensions);
+    },
+
+    async embedQuery(text: string, options: Signal = {}): Promise<number[]> {
+      // M6: reserve the budget here.
+      const { embedding } = await embed({
+        model: models.embedding,
+        value: text,
+        providerOptions: {
+          google: {
+            outputDimensionality: EMBEDDING_DIMENSIONS,
+            taskType: "RETRIEVAL_QUERY",
+          },
+        },
+        abortSignal: options.abortSignal,
+      });
+      return checkDimensions(embedding);
+    },
+
+    async generateText(options: GenerateOptions): Promise<string> {
+      const { model, ...rest } = options;
+      // M6: reserve the budget here, settle it with the result's usage.
+      const result = await sdkGenerateText({ ...rest, model: models.language[model] });
+      return result.text;
+    },
+
+    // Output.object: the model answers in JSON for the schema, and the SDK validates it
+    // (NoObjectGeneratedError when it doesn't fit).
+    async generateObject<T>(
+      options: GenerateOptions & { schema: z.ZodType<T> },
+    ): Promise<T> {
+      const { model, schema, ...rest } = options;
+      // M6: reserve the budget here, settle it with the result's usage.
+      const result = await sdkGenerateText({
+        ...rest,
+        model: models.language[model],
+        output: Output.object({ schema }),
+      });
+      return result.output;
+    },
+  };
+}
+
+export type Ai = ReturnType<typeof createAi>;
+
+// Built on first use from the environment, so importing this module needs no key.
+let defaultAi: Ai | undefined;
+
+function ai(): Ai {
+  defaultAi ??= createAi(createModels(aiEnv()));
+  return defaultAi;
+}
+
+export function embedDocuments(texts: string[], options?: Signal): Promise<number[][]> {
+  return ai().embedDocuments(texts, options);
+}
+
+export function embedQuery(text: string, options?: Signal): Promise<number[]> {
+  return ai().embedQuery(text, options);
+}
+
+export function generateText(options: GenerateOptions): Promise<string> {
+  return ai().generateText(options);
+}
+
+export function generateObject<T>(
+  options: GenerateOptions & { schema: z.ZodType<T> },
+): Promise<T> {
+  return ai().generateObject(options);
+}

@@ -20,13 +20,20 @@ x-image: &image
   image: laptoplm:local
   pull_policy: never
 
+# On top of `.env` (which holds the secrets, GEMINI_API_KEY and DOCLER_API_TOKEN among
+# them, and any overrides of the models and limits; see .env.example).
+x-environment: &environment
+  # The deployed server: src/lib/env.ts refuses AI_MOCK here. Not NODE_ENV, which
+  # `next start` sets to production everywhere, also in E2E runs that need mock models.
+  APP_ENV: production
+  STORAGE_DIR: /data/files
+  # The deployed commit (deploy.sh), the error reports' release; empty when unset.
+  APP_COMMIT: ${APP_COMMIT:-}
+
 x-laptoplm: &laptoplm
   <<: *image
   env_file: .env
-  environment:
-    STORAGE_DIR: /data/files
-    # The deployed commit (deploy.sh), the error reports' release; empty when unset.
-    APP_COMMIT: ${APP_COMMIT:-}
+  environment: *environment
   volumes:
     - files:/data/files
   depends_on:
@@ -92,6 +99,10 @@ services:
   laptoplm-worker:
     <<: *laptoplm
     command: ["bun", "--preload", "./src/bun-preload.ts", "src/worker/index.ts"]
+    environment:
+      <<: *environment
+      # The converter on its network (docler_default), unless .env names another.
+      DOCLER_URL: ${DOCLER_URL:-http://docler:9090}
     healthcheck:
       # The worker touches the file on every pass of its loop (src/worker/index.ts).
       test:

@@ -3,16 +3,22 @@
 // one change: timestamps are `timestamptz` (instants, independent of the server's and the
 // session's time zone). Regenerate when plugins or Better Auth change, and keep that
 // change. Our own tables follow them, each added with the task that needs it.
-import { relations } from "drizzle-orm";
+import { relations, sql, type SQL } from "drizzle-orm";
 import {
   pgTable,
+  pgEnum,
   text,
   bigint,
   timestamp,
   boolean,
   integer,
   index,
+  uniqueIndex,
   uuid,
+  jsonb,
+  date,
+  vector,
+  customType,
 } from "drizzle-orm/pg-core";
 
 export const user = pgTable("user", {
@@ -117,6 +123,15 @@ export const accountRelations = relations(account, ({ one }) => ({
 // (src/lib/notebooks/link.ts) misses loses its rows, which a test sees, rather than the
 // OAuth callback failing on a foreign key.
 
+// The notebook summary's state, for the UI: none until a source is ready, pending while
+// its job is queued or running, then ready (or failed).
+export const summaryStatus = pgEnum("summary_status", [
+  "none",
+  "pending",
+  "ready",
+  "failed",
+]);
+
 export const notebook = pgTable(
   "notebook",
   {
@@ -126,6 +141,13 @@ export const notebook = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     title: text("title").notNull().default("Untitled notebook"),
     emoji: text("emoji").notNull().default("📓"),
+    // Generated from the ready sources' summaries (the notebook-summary job).
+    summary: text("summary"),
+    suggestedQuestions: jsonb("suggested_questions")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    summaryStatus: summaryStatus("summary_status").notNull().default("none"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -136,3 +158,153 @@ export const notebook = pgTable(
 );
 
 export type Notebook = typeof notebook.$inferSelect;
+
+export const sourceKind = pgEnum("source_kind", ["file", "url", "text", "note"]);
+export const sourceStatus = pgEnum("source_status", [
+  "queued",
+  "processing",
+  "ready",
+  "failed",
+]);
+
+// A source and what ingestion made of it. Its metadata lives in columns, not as
+// frontmatter in the Markdown, where it would end up in the first chunk. Everything a
+// source says about itself (title, author, site, date, language) is untrusted: validated
+// and length-capped before it is stored.
+export const source = pgTable(
+  "source",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    notebookId: uuid("notebook_id")
+      .notNull()
+      .references(() => notebook.id, { onDelete: "cascade" }),
+    kind: sourceKind("kind").notNull(),
+    status: sourceStatus("status").notNull().default("queued"),
+    // User-facing, set when the source fails ("This PDF has no readable text").
+    error: text("error"),
+    title: text("title").notNull().default("Untitled source"),
+    // What the user entered, and where redirects ended.
+    originalUrl: text("original_url"),
+    finalUrl: text("final_url"),
+    site: text("site"),
+    author: text("author"),
+    // A date, not an instant: pages give a day at best, often without a time zone.
+    publishedDate: date("published_date", { mode: "string" }),
+    language: text("language"),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }),
+    // The sniffed type (src/lib/sniff.ts), never the one the upload or server claimed.
+    contentType: text("content_type"),
+    size: integer("size"),
+    pageCount: integer("page_count"),
+    // SHA-256 of the extracted Markdown: duplicates within a notebook, a later refresh.
+    contentHash: text("content_hash"),
+    // How the Markdown was made: "readability", "docler:docling", "gemini", "text", ...
+    extractionPath: text("extraction_path"),
+    // The user's own remark ("advertorial"), shown in prompts next to the title.
+    note: text("note"),
+    markdown: text("markdown"),
+    summary: text("summary"),
+    topics: jsonb("topics").$type<string[]>().notNull().default([]),
+    suggestedQuestions: jsonb("suggested_questions")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    // A storage key (src/lib/storage), for uploads; removed with the source.
+    fileKey: text("file_key"),
+    // The checkbox: only selected sources are searched.
+    selected: boolean("selected").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [index("source_notebook_id_idx").on(table.notebookId)],
+);
+
+export type Source = typeof source.$inferSelect;
+
+// Drizzle has no tsvector column; only the type name is needed, the database fills it.
+const tsvector = customType<{ data: string }>({
+  dataType: () => "tsvector",
+});
+
+export const EMBEDDING_DIMENSIONS = 768;
+
+export const chunk = pgTable(
+  "chunk",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => source.id, { onDelete: "cascade" }),
+    // Denormalized from the source, so searches filter by notebook without a join.
+    notebookId: uuid("notebook_id")
+      .notNull()
+      .references(() => notebook.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    text: text("text").notNull(),
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }).notNull(),
+    // Config `simple`: sources can be English or German, and no stemming beats the wrong
+    // language's. Stored (Postgres 18 makes generated columns virtual by default, and a
+    // virtual one can't be indexed).
+    tsv: tsvector("tsv")
+      .notNull()
+      .generatedAlwaysAs((): SQL => sql`to_tsvector('simple', ${chunk.text})`),
+    // Character offsets into the source's stored (cleaned) Markdown.
+    startOffset: integer("start_offset").notNull(),
+    endOffset: integer("end_offset").notNull(),
+    // The physical PDF page of the chunk's start, null without page breaks (URLs, text,
+    // DOCX, images); the label is the number printed on that page, where the PDF has one.
+    page: integer("page"),
+    pageLabel: text("page_label"),
+  },
+  (table) => [
+    // A retry replaces a source's chunks; the constraint makes a duplicate impossible.
+    uniqueIndex("chunk_source_id_position_idx").on(table.sourceId, table.position),
+    // Retrieval: the notebook's chunks of the selected sources. Exact vector search over
+    // these rows, no HNSW (the spec's Retrieval section says why).
+    index("chunk_notebook_id_source_id_idx").on(table.notebookId, table.sourceId),
+    index("chunk_tsv_idx").using("gin", table.tsv),
+  ],
+);
+
+export type Chunk = typeof chunk.$inferSelect;
+
+export const jobStatus = pgEnum("job_status", ["queued", "running", "done", "failed"]);
+
+// The job queue (src/lib/jobs). Payloads name sources or notebooks, never users.
+export const job = pgTable(
+  "job",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: text("type").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    status: jobStatus("status").notNull().default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(3),
+    runAfter: timestamp("run_after", { withTimezone: true }).defaultNow().notNull(),
+    // The lease: a running job whose lease expired goes back to the queue.
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    // A fresh token per claim. Every change a worker makes to a running job matches it,
+    // so a worker that lost its lease can't touch the job someone else now runs.
+    lockedBy: uuid("locked_by"),
+    dedupeKey: text("dedupe_key"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    // Over queued jobs only: a request while one is running must still queue a new job,
+    // or the running one (which may have read the old state) would be the last.
+    uniqueIndex("job_dedupe_key_queued_idx")
+      .on(table.dedupeKey)
+      .where(sql`${table.status} = 'queued'`),
+    index("job_status_run_after_idx").on(table.status, table.runAfter),
+  ],
+);
+
+export type Job = typeof job.$inferSelect;

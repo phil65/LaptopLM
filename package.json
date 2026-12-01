@@ -14,8 +14,10 @@
     "lint": "oxlint --deny-warnings src test e2e scripts drizzle.config.ts next.config.ts playwright.config.ts"
   },
   "dependencies": {
+    "@ai-sdk/google": "4.0.129",
     "@sentry/bun": "11.21.0",
     "@sentry/nextjs": "11.21.0",
+    "ai": "7.0.187",
     "better-auth": "1.7.29",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",

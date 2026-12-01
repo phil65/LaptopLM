@@ -61,6 +61,39 @@ describe("moveGuestData", () => {
     expect(await ownerOf(theirs.id)).toBe(bystander.id);
   });
 
+  test("sources and chunks follow their notebook, also once the guest is deleted", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const account = await createTestUser();
+    const notebook = await createNotebook(guest.id);
+    const [source] = await getDb()
+      .insert(schema.source)
+      .values({ notebookId: notebook.id, kind: "text" })
+      .returning();
+    await getDb()
+      .insert(schema.chunk)
+      .values({
+        notebookId: notebook.id,
+        sourceId: source!.id,
+        position: 0,
+        text: "Kept",
+        embedding: Array.from({ length: schema.EMBEDDING_DIMENSIONS }, () => 0.01),
+        startOffset: 0,
+        endOffset: 4,
+      });
+
+    await moveGuestData(guest.id, account.id);
+    // What the anonymous plugin does next.
+    await getDb().delete(schema.user).where(eq(schema.user.id, guest.id));
+
+    const chunks = await getDb()
+      .select({ text: schema.chunk.text })
+      .from(schema.chunk)
+      .innerJoin(schema.source, eq(schema.source.id, schema.chunk.sourceId))
+      .where(eq(schema.source.notebookId, notebook.id));
+    expect(chunks).toEqual([{ text: "Kept" }]);
+    expect(await ownerOf(notebook.id)).toBe(account.id);
+  });
+
   test("keeps updatedAt, so the home grid keeps its order", async () => {
     const guest = await createTestUser({ isAnonymous: true });
     const account = await createTestUser();

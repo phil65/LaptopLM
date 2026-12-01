@@ -56,3 +56,78 @@ test("set values are validated as before", () => {
     parseEnv("observability", schemas.observability, { APP_COMMIT: "not-a-sha" }),
   ).toThrow(/APP_COMMIT/);
 });
+
+describe("ai", () => {
+  test("defaults: the model IDs, no mock", () => {
+    expect(parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key" })).toEqual({
+      GEMINI_API_KEY: "key",
+      MODEL_CHAT: "gemini-3.8-flash",
+      MODEL_GENERATE: "gemini-3.8-flash",
+      MODEL_FAST: "gemini-3.5-flash-lite",
+      MODEL_EMBEDDING: "gemini-embedding-2",
+      AI_MOCK: false,
+    });
+  });
+
+  test("the key is required without AI_MOCK", () => {
+    expect(() => parseEnv("ai", schemas.ai, {})).toThrow(/GEMINI_API_KEY/);
+    expect(() =>
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "", AI_MOCK: "0" }),
+    ).toThrow(/GEMINI_API_KEY/);
+    expect(parseEnv("ai", schemas.ai, { AI_MOCK: "1" }).AI_MOCK).toBe(true);
+  });
+
+  test("AI_MOCK is refused on the server (APP_ENV=production), not by NODE_ENV", () => {
+    expect(() =>
+      parseEnv("ai", schemas.ai, {
+        AI_MOCK: "1",
+        APP_ENV: "production",
+        GEMINI_API_KEY: "k",
+      }),
+    ).toThrow(/AI_MOCK is not allowed when APP_ENV=production/);
+    expect(
+      parseEnv("ai", schemas.ai, {
+        AI_MOCK: "",
+        APP_ENV: "production",
+        GEMINI_API_KEY: "k",
+      }).AI_MOCK,
+    ).toBe(false);
+    // `next start` in an E2E run: NODE_ENV is production, mocks stay allowed.
+    expect(
+      parseEnv("ai", schemas.ai, { AI_MOCK: "1", NODE_ENV: "production" }).AI_MOCK,
+    ).toBe(true);
+  });
+
+  test("AI_MOCK takes booleans only", () => {
+    expect(parseEnv("ai", schemas.ai, { AI_MOCK: "true" }).AI_MOCK).toBe(true);
+    expect(() => parseEnv("ai", schemas.ai, { AI_MOCK: "maybe" })).toThrow(/AI_MOCK/);
+  });
+});
+
+test("docler: a URL, the token optional", () => {
+  expect(
+    parseEnv("docler", schemas.docler, { DOCLER_URL: "http://docler:9090" }),
+  ).toEqual({
+    DOCLER_URL: "http://docler:9090",
+  });
+  expect(() => parseEnv("docler", schemas.docler, { DOCLER_URL: "" })).toThrow(
+    /DOCLER_URL/,
+  );
+  expect(() => parseEnv("docler", schemas.docler, { DOCLER_URL: "file:///etc" })).toThrow(
+    /DOCLER_URL/,
+  );
+});
+
+test("limits: defaults, positive integers", () => {
+  expect(parseEnv("limits", schemas.limits, {})).toEqual({
+    MAX_UPLOAD_MB: 20,
+    MAX_URLS_PER_ADD: 10,
+    MAX_SOURCES_PER_NOTEBOOK: 50,
+  });
+  expect(parseEnv("limits", schemas.limits, { MAX_UPLOAD_MB: "5" }).MAX_UPLOAD_MB).toBe(
+    5,
+  );
+  expect(() =>
+    parseEnv("limits", schemas.limits, { MAX_SOURCES_PER_NOTEBOOK: "0" }),
+  ).toThrow(/MAX_SOURCES_PER_NOTEBOOK/);
+});

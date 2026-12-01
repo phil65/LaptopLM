@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { CONTENT_TYPES } from "@/lib/sniff";
+
 import { createStorage } from "./index";
 
 // Each test gets its own root (a folder that doesn't exist yet), so no test depends on
@@ -74,6 +76,8 @@ test("the extension comes from the content type", async () => {
     ],
     ["image/png", "png", "image/png"],
     ["IMAGE/JPEG", "jpg", "image/jpeg"],
+    ["image/webp", "webp", "image/webp"],
+    ["image/gif", "gif", "image/gif"],
     ["audio/mpeg", "mp3", "audio/mpeg"],
     ["text/plain; charset=utf-8", "txt", "text/plain"],
     ["text/markdown", "md", "text/markdown"],
@@ -87,6 +91,16 @@ test("the extension comes from the content type", async () => {
     const { key } = await storage.put(bytes, { contentType: given });
     expect(key.endsWith(`.${extension}`)).toBe(true);
     expect((await storage.get(key))!.contentType).toBe(served);
+  }
+});
+
+test("every sniffed type is stored as itself (HTML as text)", async () => {
+  const { storage } = fresh();
+  for (const [type, contentType] of Object.entries(CONTENT_TYPES)) {
+    const { key } = await storage.put(bytes, { contentType });
+    expect((await storage.get(key))!.contentType).toBe(
+      type === "html" ? "text/plain" : contentType,
+    );
   }
 });
 

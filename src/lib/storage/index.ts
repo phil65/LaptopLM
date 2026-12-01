@@ -15,6 +15,8 @@ const TYPES = new Map([
   ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
   ["png", "image/png"],
   ["jpg", "image/jpeg"],
+  ["webp", "image/webp"],
+  ["gif", "image/gif"],
   ["mp3", "audio/mpeg"],
   ["wav", "audio/wav"],
   ["txt", "text/plain"],
