@@ -1,6 +1,6 @@
-import type { Page, Route } from "@playwright/test";
+import type { Page, Response, Route } from "@playwright/test";
 
-import { expect, guestNotebook, test, whenHydrated } from "./fixtures";
+import { expect, guestNotebook, test } from "./fixtures";
 
 // The sources panel's edge cases from the M1 UI review
 // (docs/reviews/2026-12-01-m1-milestone-ui.md): events through the dialog's portal,
@@ -149,17 +149,20 @@ test("a checkbox clicked while Select all saves keeps its state", async ({ page 
   await expect(alpha).toBeChecked();
 });
 
-// SWR reloads the list when the window gets the focus: once the panel has hydrated and
-// committed (a frame later), so its hooks listen.
-async function focusWindow(page: Page): Promise<void> {
-  await whenHydrated(panels(page).sources.getByRole("button", { name: "Add sources" }));
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => setTimeout(resolve, 0));
-      }),
-  );
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+const LIST = /\/api\/notebooks\/[0-9a-f-]{36}\/sources$/;
+const isList = (response: Response) =>
+  response.request().method() === "GET" && LIST.test(response.url());
+
+// Adds a text source through the dialog; the add reloads the list when it has answered
+// (an explicit reload, unlike the one SWR does on mount, which races the test, or on
+// focus, which SWR ignores for 5 s after mounting).
+async function addTextOnly(page: Page, text: string): Promise<void> {
+  const { sources } = panels(page);
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByRole("tab", { name: "Text" }).click();
+  await dialog.getByRole("textbox", { name: "Text", exact: true }).fill(text);
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
 }
 
 test("signed out while the panel is open: it says so and stops asking", async ({
@@ -167,15 +170,32 @@ test("signed out while the panel is open: it says so and stops asking", async ({
 }) => {
   await guestNotebook(page);
   const { sources } = panels(page);
+  // The source stays "processing" for the page, so the list keeps polling.
+  await page.route(LIST, async (route) => {
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const body = await response.json();
+    for (const source of body.sources) source.status = "processing";
+    await route.fulfill({ response, json: body });
+  });
+  await addTextOnly(page, "Notes on the polling panel");
+  await expect(
+    sources.getByRole("listitem").filter({ hasText: "Notes on the polling panel" }),
+  ).toBeVisible();
+  // A poll, not only the add's reload: the panel is polling.
+  await page.waitForResponse((response) => isList(response) && response.ok());
+
+  // The client has the source as processing and polls on. The rewriting goes first:
+  // cookies cleared while it's installed, the next poll stalled before it reached the
+  // network (every time, locally).
+  await page.unrouteAll({ behavior: "wait" });
   let polls = 0;
   page.on("request", (request) => {
-    if (/\/api\/notebooks\/[^/]+\/sources$/.test(new URL(request.url()).pathname)) {
-      polls++;
-    }
+    if (LIST.test(request.url())) polls++;
   });
-
   await page.context().clearCookies();
-  await focusWindow(page);
+  // The next poll: the proxy answers 401.
+  await page.waitForResponse((response) => isList(response) && response.status() === 401);
   const alert = sources.getByRole("alert");
   await expect(alert).toContainText("You're signed out");
   await expect(alert.getByRole("link", { name: "Sign in" })).toHaveAttribute(
@@ -183,26 +203,33 @@ test("signed out while the panel is open: it says so and stops asking", async ({
     "/sign-in",
   );
   const after = polls;
-  // SWR's first retry after an error comes within 7.5 s; a 401 isn't retried.
+  // Polling waits while the error stands, and a 401 isn't retried (SWR's first retry
+  // would come within 7.5 s).
   await page.waitForTimeout(8000);
   expect(polls).toBe(after);
 });
 
-test("a server error while polling shows, and Try again loads the list", async ({
+test("a server error while loading the list shows, and Try again loads it", async ({
   page,
 }) => {
   await guestNotebook(page);
   const { sources } = panels(page);
-  const list = /\/api\/notebooks\/[0-9a-f-]{36}\/sources$/;
-  await page.route(list, (route) =>
+  await page.route(LIST, (route) =>
     route.fulfill({ status: 500, json: { error: "internal", message: "Boom" } }),
   );
-  await focusWindow(page);
+  const failed = page.waitForResponse(
+    (response) => isList(response) && response.status() === 500,
+  );
+  await addTextOnly(page, "Notes on a failing server");
+  await failed;
   const alert = sources.getByRole("alert");
   await expect(alert).toContainText("Couldn't load the sources");
-  await page.unroute(list);
+  await page.unroute(LIST);
   await alert.getByRole("button", { name: "Try again" }).click();
   await expect(alert).toBeHidden();
+  await expect(
+    sources.getByRole("listitem").filter({ hasText: "Notes on a failing server" }),
+  ).toBeVisible();
 });
 
 test("the header follows a summary that became ready between two polls", async ({
