@@ -24,13 +24,17 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- CI E2E failure on `ad4fcc2` (two tests in `e2e/sources-edges.e2e.ts` time
-  out on the runner, also flaky locally): the UI-fix agent finds the cause in
-  `~/dev/.laptoplm-worktrees/e2e-fix` (branch `e2e-flake-fix`).
-- M2: task 2.0 done in `main` (`908be61`, not pushed; its Gemini review runs,
-  log `/tmp/user/1000/review-2.0.log`, report into `docs/reviews/`). Tasks
-  2.1 (search, worktree `search`) and 2.2 (highlight, worktree `highlight`)
-  run in parallel. Then 2.3 (chat route) → 2.4 → 2.5 → 2.6.
+- M2: 2.0 (schema, `streamChat`, mock contract) and 2.2 (passage highlight,
+  `openSourceAt` in `src/app/notebooks/[id]/sources/open-source.ts`,
+  `pageDisplay` in `passage.ts`) are in `main` and pushed. 2.1 (hybrid search)
+  is in its review-fix round in the worktree `search` (branch
+  `m2-task-2.1-search`, review `docs/reviews/review-20261202-001410.md`; save
+  it as `2026-12-02-m2-task-2.1.md` with the outcome table when merging).
+  Next: 2.3 (chat route) → 2.4 → 2.5 → 2.6.
+- The CI E2E flake is fixed (cause: SWR ignores focus for 5 s after mount, so
+  the tests' focus trigger never fired; the tests now cause the failing load
+  themselves). CI on the latest push is watched in the background
+  (`/tmp/user/1000/laptoplm-ci.txt`).
 
 ## How to work here (what proved itself)
 
