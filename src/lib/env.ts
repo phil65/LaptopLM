@@ -1,3 +1,5 @@
+import "server-only";
+
 import { z } from "zod";
 
 // Each area reads and validates its own variables on first use, never at import time:

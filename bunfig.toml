@@ -12,6 +12,7 @@ printWidth = 90
 ignorePatterns = ["docs/"]
 
 [test]
-# Creates, migrates and finally drops this run's own test database.
-preload = ["./test/preload.ts"]
+# src/bun-preload.ts first (it says why). Then test/preload.ts creates, migrates and
+# finally drops this run's own test database.
+preload = ["./src/bun-preload.ts", "./test/preload.ts"]
 pathIgnorePatterns = ["e2e/**"]

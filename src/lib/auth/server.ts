@@ -1,3 +1,5 @@
+import "server-only";
+
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
@@ -74,11 +76,11 @@ export function createAuth(env: AuthEnv, db: Db) {
 export type Auth = ReturnType<typeof createAuth>;
 
 // On globalThis like the db pool: `next dev` re-evaluates modules on every change.
-const cache = globalThis as typeof globalThis & { __laptoplmAuth?: Auth };
+const cache = globalThis as typeof globalThis & { laptoplmAuth?: Auth };
 
 // Created on first use, so importing this module reads no environment and opens no pool
 // (`next build`, unit tests).
 export function getAuth(): Auth {
-  cache.__laptoplmAuth ??= createAuth(authEnv(), getDb());
-  return cache.__laptoplmAuth;
+  cache.laptoplmAuth ??= createAuth(authEnv(), getDb());
+  return cache.laptoplmAuth;
 }

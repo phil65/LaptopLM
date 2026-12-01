@@ -1,6 +1,8 @@
 // Error reporting to Rustrak (Sentry protocol), server side only: the tracker is in the
 // owner's tailnet, browsers can't reach it. The app (src/instrumentation.ts) and the
 // worker (src/worker/index.ts) init their SDK with these options.
+import "server-only";
+
 import type { Breadcrumb, Event } from "@sentry/nextjs";
 
 import type { observabilityEnv } from "./env";

@@ -1,3 +1,5 @@
+import "server-only";
+
 import { createClient } from "./index";
 
 // Creating and dropping whole databases, for the test run's own database (test/preload.ts).

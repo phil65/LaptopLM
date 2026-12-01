@@ -58,7 +58,7 @@ services:
   # One-shot: applies the migrations, then exits; app and worker wait for its success.
   laptoplm-migrate:
     <<: *image
-    command: ["bun", "src/lib/db/migrate.ts"]
+    command: ["bun", "--preload", "./src/bun-preload.ts", "src/lib/db/migrate.ts"]
     env_file: .env
     depends_on:
       laptoplm-postgres:
@@ -88,7 +88,7 @@ services:
 
   laptoplm-worker:
     <<: *laptoplm
-    command: ["bun", "src/worker/index.ts"]
+    command: ["bun", "--preload", "./src/bun-preload.ts", "src/worker/index.ts"]
     stop_grace_period: 10s
     networks:
       - default

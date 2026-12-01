@@ -20,6 +20,28 @@ async function ownerOf(notebookId: string): Promise<string | undefined> {
   return row?.ownerId;
 }
 
+// Every request from its own address: Better Auth limits sign-ins and sign-ups per IP.
+function randomIp(): string {
+  const [a = 0, b = 0, c = 0] = crypto.getRandomValues(new Uint8Array(3));
+  return `10.${a}.${b}.${c}`;
+}
+
+async function userExists(id: string): Promise<boolean> {
+  const rows = await getDb()
+    .select({ id: schema.user.id })
+    .from(schema.user)
+    .where(eq(schema.user.id, id));
+  return rows.length > 0;
+}
+
+function credentials() {
+  return {
+    email: `${crypto.randomUUID()}@test.invalid`,
+    password: crypto.randomUUID(),
+    name: "Ada",
+  };
+}
+
 describe("moveGuestData", () => {
   test("moves the guest's notebooks and leaves others alone", async () => {
     const guest = await createTestUser({ isAnonymous: true });
@@ -101,12 +123,6 @@ describe("linking a guest to an account", () => {
     emailAndPassword: { enabled: true },
   });
 
-  // Every request from its own address: Better Auth limits sign-ins and sign-ups per IP.
-  function randomIp(): string {
-    const [a = 0, b = 0, c = 0] = crypto.getRandomValues(new Uint8Array(3));
-    return `10.${a}.${b}.${c}`;
-  }
-
   async function post(path: string, body: object, cookie?: string) {
     const response = await auth.handler(
       new Request(`${BASE_URL}/api/auth${path}`, {
@@ -127,22 +143,6 @@ describe("linking a guest to an account", () => {
       .map((header) => header.split(";")[0])
       .join("; ");
     return { userId: user.id, cookie: setCookie };
-  }
-
-  async function userExists(id: string): Promise<boolean> {
-    const rows = await getDb()
-      .select({ id: schema.user.id })
-      .from(schema.user)
-      .where(eq(schema.user.id, id));
-    return rows.length > 0;
-  }
-
-  function credentials() {
-    return {
-      email: `${crypto.randomUUID()}@test.invalid`,
-      password: crypto.randomUUID(),
-      name: "Ada",
-    };
   }
 
   test("a guest who signs up keeps their notebooks", async () => {

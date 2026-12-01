@@ -156,14 +156,14 @@ describe("deleteNotebook", () => {
   });
 });
 
-describe("another user's notebook", () => {
-  async function othersNotebook() {
-    const owner = await createTestUser();
-    const intruder = await createTestUser();
-    const created = await createNotebook(owner.id, { title: "Private", emoji: "🔒" });
-    return { owner, intruder, created };
-  }
+async function othersNotebook() {
+  const owner = await createTestUser();
+  const intruder = await createTestUser();
+  const created = await createNotebook(owner.id, { title: "Private", emoji: "🔒" });
+  return { owner, intruder, created };
+}
 
+describe("another user's notebook", () => {
   test("can't be renamed", async () => {
     const { owner, intruder, created } = await othersNotebook();
     await expect(

@@ -130,7 +130,8 @@ function RenameDialog({ notebook, open, onOpenChange }: DialogProps) {
               Give the notebook a new title.
             </DialogDescription>
           </DialogHeader>
-          {/* Keyed by open: each opening starts from the current title. */}
+          {/* Keyed by open: each opening starts from the current title. Focused by the
+              dialog on open (Radix: the first focusable element), no autoFocus needed. */}
           <Input
             key={String(open)}
             name="title"
@@ -138,7 +139,6 @@ function RenameDialog({ notebook, open, onOpenChange }: DialogProps) {
             aria-label="Title"
             maxLength={200}
             required
-            autoFocus
           />
           <DialogFooter>
             <DialogClose asChild>

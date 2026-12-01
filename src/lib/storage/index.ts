@@ -1,3 +1,5 @@
+import "server-only";
+
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 

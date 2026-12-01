@@ -36,20 +36,69 @@ with Gemini.
   built-in's name (`test`, `check`, `fmt`): Bun runs the script instead, and
   `"check": "bun check"` would call itself.
 
+## Guardrails
+
+A rule a check can enforce is a check, not only prose here: the checks stop a
+mistake when it's made, reviews catch the rest. The pre-commit hook
+(`.githooks/pre-commit`) runs `bun lint`, `bun fmt --staged` and `bun check`;
+CI runs those, `bun test`, the build and `bun e2e`.
+
+- `bun lint` (`.oxlintrc.json`, each rule's reason next to it): oxlint's
+  correctness, suspicious and perf categories as errors, with the TypeScript,
+  React (rules of hooks, exhaustive deps), Next.js, import, jsx-a11y and
+  unicorn plugins and a few picked rules (`eqeqeq`, no import cycles,
+  `import type`). And the architecture and security rules:
+  - `bun`, `bun:*` (also `import("bun")`) and `Bun` (also as
+    `globalThis.Bun`, `window.Bun`, `self.Bun`, `global.Bun`) only in
+    `src/lib/db` and `src/lib/storage` (tests may import `bun:test`);
+  - no `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`,
+    `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, timers
+    with a string literal, `javascript:` URLs;
+  - no `console.log` in `src/app`, `src/components`, `src/lib` (`console.error`
+    and `warn` are fine; the worker, scripts and `migrate.ts` log).
+- `bun check` (`tsconfig.json`): `strict`, `noUncheckedIndexedAccess`,
+  `noImplicitOverride`, `noImplicitReturns`, `noFallthroughCasesInSwitch`,
+  `verbatimModuleSyntax` (type-only imports are `import type`). Not
+  `exactOptionalPropertyTypes` (it fights library types, e.g. next-themes'
+  theme into sonner's props) nor `noPropertyAccessFromIndexSignature` (it
+  only turns `process.env.X` into `process.env["X"]`).
+- `server-only`: modules with secrets, the database, auth, storage or a
+  user's data (`env.ts`, `observability.ts`, `db`, `auth/server.ts`,
+  `auth/session.ts`, `notebooks/*`, `storage`) start with
+  `import "server-only"`, and so does every new one: a client component that
+  imports one, even through others, fails the build. Under plain Bun the
+  marker throws, so every Bun process that runs server modules outside
+  Next.js gets `--preload ./src/bun-preload.ts`, which makes it an empty
+  module: the `worker`, `db:migrate` and `e2e` scripts, compose.yml's worker
+  and migrate, and `bun test` (`bunfig.toml`). Never `next dev/build/start`,
+  where the marker is the guard. A new entry point needs the flag too.
+  `db/schema.ts` stays unmarked: drizzle-kit loads it, in Node, without the
+  preload.
+- A rule wrong for one line: `// oxlint-disable-next-line <rule> -- <why>`,
+  never for a whole file.
+- Known gaps, left to reviews: `setTimeout(code)` with a string variable
+  (`no-implied-eval` needs type-aware linting for that); `Bun` reached in
+  other ways (`globalThis[name]`, an alias of `globalThis`); HTML sinks
+  outside the listed ones (`DOMParser`, `Range.createContextualFragment`,
+  `iframe.srcdoc`).
+
 ## Rules
+
+Those marked (lint) are checked; the rest is on you and the reviews.
 
 - Read a library's docs in `node_modules` before using its API (Next.js 16:
   `node_modules/next/dist/docs/`). Don't code from memory.
 - Test first where there is logic.
 - Only `src/lib/db` and `src/lib/storage` import `bun` or use `Bun.*`, so the
-  app could run on Node if the Bun runtime ever blocks us.
+  app could run on Node if the Bun runtime ever blocks us (lint).
 - Environment variables: read and validated per area on first use
   (`src/lib/env.ts`), never at import time, so builds and unit tests run
   without secrets.
 - Every access to a notebook and what's in it goes through
   `requireNotebook(userId, id)`; another user's ID gives 404.
 - Sources, and what models make of them, are untrusted: the spec's Security
-  section holds the rules (guarded fetch, uploads, prompts, rendering).
+  section holds the rules (guarded fetch, uploads, prompts, rendering; no raw
+  HTML or `eval`: lint).
 - Validate input with Zod. UI text in English. Comments say why, not what.
 - Playwright files are `e2e/*.e2e.ts` (`*.test.ts` and `*.spec.ts` belong to
   `bun test`).

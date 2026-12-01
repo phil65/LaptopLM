@@ -21,11 +21,11 @@ Sentry?.init({
 // Without the SDK, the same crash. Needed: Bun (1.4.5) keeps a process alive after an
 // uncaught exception or unhandled rejection while its entry module is in a top-level
 // await, as this one always is.
+function crash(error: unknown): never {
+  console.error("worker: crashed", error);
+  process.exit(1);
+}
 if (!Sentry) {
-  const crash = (error: unknown): never => {
-    console.error("worker: crashed", error);
-    process.exit(1);
-  };
   process.on("uncaughtException", crash);
   process.on("unhandledRejection", crash);
 }
@@ -46,6 +46,7 @@ let exitCode = 0;
 try {
   while (!shutdown.signal.aborted) {
     // Rejects with an AbortError on shutdown, which only ends the loop.
+    // oxlint-disable-next-line no-await-in-loop -- the poll loop: one wait after another
     await sleep(IDLE_MS, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 } catch (error) {

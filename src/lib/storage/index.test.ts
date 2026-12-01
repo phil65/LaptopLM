@@ -157,7 +157,7 @@ for (const key of badKeys) {
 test("a failed write leaves nothing behind and keeps its error", async () => {
   const { root, storage } = fresh();
   await storage.put(bytes, { contentType: "application/pdf" });
-  const before = readdirSync(root).sort();
+  const before = readdirSync(root).toSorted();
   const failing = new ReadableStream<Uint8Array>({
     pull(controller) {
       controller.enqueue(bytes);
@@ -168,7 +168,7 @@ test("a failed write leaves nothing behind and keeps its error", async () => {
     "connection reset",
   );
   // Neither a file under a real key nor a leftover temp file.
-  expect(readdirSync(root).sort()).toEqual(before);
+  expect(readdirSync(root).toSorted()).toEqual(before);
 });
 
 // In a child process: storageEnv() caches STORAGE_DIR for the whole process, and setting it
@@ -180,7 +180,8 @@ test("the module's own functions use STORAGE_DIR", async () => {
     const { key } = await put(new Uint8Array([1, 2, 3]), { contentType: "image/png" });
     console.log(JSON.stringify({ key, size: (await get(key))?.size }));
   `;
-  const child = Bun.spawn(["bun", "-e", script], {
+  // With the preload, as every Bun process that runs our server modules (src/bun-preload.ts).
+  const child = Bun.spawn(["bun", "--preload", "./src/bun-preload.ts", "-e", script], {
     cwd: resolve(import.meta.dir, "../../.."),
     env: { ...process.env, STORAGE_DIR: root },
     stderr: "inherit",

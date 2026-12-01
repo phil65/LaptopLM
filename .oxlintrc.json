@@ -1,0 +1,205 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Rules from AGENTS.md and the spec's Security section live here as checks where a lint
+  // rule can express them; AGENTS.md ("Guardrails") lists what is enforced where.
+  "plugins": [
+    "eslint",
+    "typescript",
+    "oxc",
+    "react",
+    "nextjs",
+    "import",
+    "jsx-a11y",
+    "unicorn"
+  ],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error"
+  },
+  "env": { "browser": true, "node": true, "es2024": true },
+  "rules": {
+    // Architecture: only src/lib/db and src/lib/storage touch Bun (see the overrides), so the
+    // app could move to Node if the Bun runtime ever blocks us.
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "bun",
+            "message": "Bun is only used behind src/lib/db and src/lib/storage."
+          }
+        ],
+        "patterns": [
+          {
+            "group": ["bun:*"],
+            "message": "Bun is only used behind src/lib/db and src/lib/storage (tests: bun:test)."
+          }
+        ]
+      }
+    ],
+    "no-restricted-globals": [
+      "error",
+      {
+        "name": "Bun",
+        "message": "Bun is only used behind src/lib/db and src/lib/storage."
+      }
+    ],
+    // The same through a global object, and (rule shared, so listed here) the DOM's HTML
+    // sinks: they parse a string as HTML, the way into script for untrusted text (the
+    // spec's Security section, Rendering). The db/storage override repeats the HTML part.
+    "no-restricted-properties": [
+      "error",
+      {
+        "object": "globalThis",
+        "property": "Bun",
+        "message": "Bun only behind db/storage."
+      },
+      { "object": "global", "property": "Bun", "message": "Bun only behind db/storage." },
+      { "object": "self", "property": "Bun", "message": "Bun only behind db/storage." },
+      { "object": "window", "property": "Bun", "message": "Bun only behind db/storage." },
+      { "property": "innerHTML", "message": "Parses HTML: use textContent or React." },
+      { "property": "outerHTML", "message": "Parses HTML: use textContent or React." },
+      { "property": "insertAdjacentHTML", "message": "Parses HTML: use React." },
+      { "object": "document", "property": "write", "message": "Parses HTML: use React." },
+      {
+        "object": "document",
+        "property": "writeln",
+        "message": "Parses HTML: use React."
+      }
+    ],
+
+    // Security: sources and model output are untrusted; raw HTML and code from strings
+    // would turn them into script (the spec's Security section, Rendering).
+    "react/no-danger": "error",
+    "no-eval": "error",
+    "no-new-func": "error",
+    // eslint's, which needs no types; typescript/no-implied-eval only runs with --type-aware.
+    "eslint/no-implied-eval": "error",
+    "react/jsx-no-script-url": "error",
+    "no-script-url": "error",
+
+    // React: hooks break silently when called conditionally or with stale dependencies.
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+
+    // The JSX transform is "react-jsx" (tsconfig.json): no React import needed.
+    "react/react-in-jsx-scope": "off",
+    // Imports for their side effects only: stylesheets and the server-only marker.
+    "import/no-unassigned-import": ["error", { "allow": ["**/*.css", "server-only"] }],
+    // With verbatimModuleSyntax, `import { type A }` keeps a runtime import of the module;
+    // `import type { A }` doesn't (matters for server-only modules in client components).
+    "typescript/no-import-type-side-effects": "error",
+
+    // A few picks beyond the categories.
+    "eqeqeq": ["error", "smart"],
+    "no-var": "error",
+    "prefer-const": "error",
+    "import/no-cycle": "error",
+    "import/no-duplicates": "error",
+    "typescript/consistent-type-imports": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/throw-new-error": "error",
+    "unicorn/error-message": "error",
+    "unicorn/prefer-string-replace-all": "error",
+    "unicorn/prefer-number-properties": "error"
+  },
+  "overrides": [
+    {
+      // Logs in the app go through console.error/warn (and Sentry); stray console.log is
+      // debugging left behind. The worker, scripts and the migration CLI may log.
+      "files": ["src/app/**", "src/components/**", "src/lib/**"],
+      "excludeFiles": [
+        "src/lib/db/migrate.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx"
+      ],
+      "rules": {
+        "no-console": ["error", { "allow": ["error", "warn"] }]
+      }
+    },
+    {
+      // Tests run on Bun's test runner.
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "test/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "bun",
+                "message": "Bun is only used behind src/lib/db and src/lib/storage."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["bun:*", "!bun:test"],
+                "message": "Tests may import bun:test; other Bun modules only behind src/lib/db and src/lib/storage."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Tests take their steps one after another on purpose (rate-limit counts, a page's
+      // states in order); parallel awaits would change what they test.
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "test/**",
+        "e2e/**"
+      ],
+      "rules": {
+        "no-await-in-loop": "off"
+      }
+    },
+    {
+      // The Bun preload that makes `server-only` importable outside Next.js (it says why).
+      "files": ["src/bun-preload.ts"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      // The two modules that wrap Bun (Bun.sql, Bun.file/write), and their tests.
+      "files": ["src/lib/db/**", "src/lib/storage/**"],
+      "rules": {
+        "no-restricted-imports": "off",
+        "no-restricted-globals": "off",
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "innerHTML",
+            "message": "Parses HTML: use textContent or React."
+          },
+          {
+            "property": "outerHTML",
+            "message": "Parses HTML: use textContent or React."
+          },
+          { "property": "insertAdjacentHTML", "message": "Parses HTML: use React." },
+          {
+            "object": "document",
+            "property": "write",
+            "message": "Parses HTML: use React."
+          },
+          {
+            "object": "document",
+            "property": "writeln",
+            "message": "Parses HTML: use React."
+          }
+        ]
+      }
+    }
+  ]
+}

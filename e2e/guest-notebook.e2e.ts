@@ -43,7 +43,10 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await page.getByRole("button", { name: "Actions for Plate tectonics" }).click();
   await page.getByRole("menuitem", { name: "Rename" }).click();
   const renameDialog = page.getByRole("dialog", { name: "Rename notebook" });
-  await renameDialog.getByRole("textbox", { name: "Title" }).fill("Volcanoes");
+  const newTitle = renameDialog.getByRole("textbox", { name: "Title" });
+  // The dialog focuses its first field on open: the title can be typed right away.
+  await expect(newTitle).toBeFocused();
+  await newTitle.fill("Volcanoes");
   await renameDialog.getByRole("button", { name: "Save" }).click();
   await expect(renameDialog).toBeHidden();
   await expect(page.getByRole("link", { name: /Volcanoes/ })).toBeVisible();
