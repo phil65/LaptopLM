@@ -36,6 +36,18 @@ export async function closeDb(): Promise<void> {
   await current?.$client.close();
 }
 
+// A unique index rejected the write (SQLSTATE 23505), optionally a given one. Here because
+// where the code sits is the driver's business: Bun.sql's PostgresError carries it in
+// `errno` (`code` is Bun's own), and drizzle wraps that error as its `cause`.
+export function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if (current instanceof SQL.PostgresError && current.errno === "23505") {
+      return constraint === undefined || current.constraint === constraint;
+    }
+  }
+  return false;
+}
+
 export type Subscription = { unlisten(): Promise<void> };
 
 // Postgres LISTEN, so the job queue waits for NOTIFY without touching Bun.sql itself.

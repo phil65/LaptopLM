@@ -1,0 +1,322 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { eq, sql } from "drizzle-orm";
+
+import { getDb, listen, schema } from "@/lib/db";
+
+import {
+  backoffMs,
+  claim,
+  complete,
+  enqueue,
+  fail,
+  heartbeat,
+  JOBS_CHANNEL,
+  LEASE_EXPIRED,
+  reapExpired,
+  release,
+  SUPERSEDED,
+  type ClaimedJob,
+} from "./queue";
+
+// claim() takes any due job, so each test starts from an empty queue. Test files run one
+// after another in this run's own database (test/preload.ts).
+beforeEach(async () => {
+  await getDb().delete(schema.job);
+});
+
+async function row(id: string): Promise<schema.Job> {
+  const [found] = await getDb().select().from(schema.job).where(eq(schema.job.id, id));
+  return found!;
+}
+
+async function claimed(): Promise<ClaimedJob> {
+  const job = await claim();
+  expect(job).not.toBeNull();
+  return job!;
+}
+
+// The lease runs out without waiting for it.
+async function expireLease(id: string): Promise<void> {
+  await getDb()
+    .update(schema.job)
+    .set({ lockedUntil: sql`now() - interval '1 second'` })
+    .where(eq(schema.job.id, id));
+}
+
+// Due now without waiting out the backoff.
+async function makeDue(id: string): Promise<void> {
+  await getDb()
+    .update(schema.job)
+    .set({ runAfter: sql`now()` })
+    .where(eq(schema.job.id, id));
+}
+
+describe("enqueue", () => {
+  test("queues a job and notifies the workers", async () => {
+    const notification = Promise.withResolvers<void>();
+    const subscription = await listen(JOBS_CHANNEL, () => notification.resolve());
+    try {
+      const id = await enqueue("noop", { ms: 1 });
+      expect(id).not.toBeNull();
+      await notification.promise;
+      const job = await row(id!);
+      expect(job).toMatchObject({
+        type: "noop",
+        payload: { ms: 1 },
+        status: "queued",
+        attempts: 0,
+        maxAttempts: 3,
+      });
+    } finally {
+      await subscription.unlisten();
+    }
+  });
+
+  test("in a transaction, the job exists only if it commits", async () => {
+    await getDb()
+      .transaction(async (tx) => {
+        await enqueue("noop", {}, { tx });
+        throw new Error("rollback");
+      })
+      .catch(() => {});
+    expect(await getDb().select().from(schema.job)).toEqual([]);
+  });
+
+  test("ignores a duplicate while one is queued, but not while one runs", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    const first = await enqueue("noop", {}, { dedupeKey });
+    expect(await enqueue("noop", {}, { dedupeKey })).toBeNull();
+
+    const running = await claimed();
+    expect(running.id).toBe(first!);
+    // The running job may have read the old state: a new request must still queue one.
+    const second = await enqueue("noop", {}, { dedupeKey });
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    expect(await enqueue("noop", {}, { dedupeKey })).toBeNull();
+  });
+
+  test("other keys and no key never collide", async () => {
+    expect(await enqueue("noop", {}, { dedupeKey: "a" })).not.toBeNull();
+    expect(await enqueue("noop", {}, { dedupeKey: "b" })).not.toBeNull();
+    expect(await enqueue("noop", {})).not.toBeNull();
+    expect(await enqueue("noop", {})).not.toBeNull();
+  });
+});
+
+describe("claim", () => {
+  test("leases the job to a fresh token and counts the attempt", async () => {
+    const id = await enqueue("noop", {});
+    const job = await claimed();
+    expect(job.id).toBe(id!);
+    expect(job.status).toBe("running");
+    expect(job.attempts).toBe(1);
+    expect(job.lockedBy).toMatch(/^[0-9a-f-]{36}$/);
+    expect(job.lockedUntil!.getTime()).toBeGreaterThan(Date.now());
+    expect(await claim()).toBeNull();
+  });
+
+  test("waits for a delayed job's time", async () => {
+    await enqueue("noop", {}, { runAfter: new Date(Date.now() + 60_000) });
+    expect(await claim()).toBeNull();
+  });
+
+  test("two concurrent claimers never get the same job", async () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 30; i++) ids.add((await enqueue("noop", { i }))!);
+
+    const got: string[] = [];
+    async function claimer(): Promise<void> {
+      for (;;) {
+        const job = await claim();
+        if (!job) return;
+        got.push(job.id);
+      }
+    }
+    await Promise.all(Array.from({ length: 6 }, claimer));
+
+    expect(got).toHaveLength(30);
+    expect(new Set(got)).toEqual(ids);
+  });
+});
+
+describe("fencing", () => {
+  test("a stale worker can't touch a job after it was reclaimed", async () => {
+    await enqueue("noop", {});
+    const stale = await claimed();
+    await expireLease(stale.id);
+    expect(await reapExpired()).toEqual({ requeued: 1, failed: 0, superseded: 0 });
+    const fresh = await claimed();
+    expect(fresh.id).toBe(stale.id);
+    expect(fresh.lockedBy).not.toBe(stale.lockedBy);
+
+    expect(await heartbeat(stale)).toBe(false);
+    expect(await complete(stale)).toBe(false);
+    expect(await fail(stale, "boom", { retryable: true })).toBe("lost");
+    expect(await fail(stale, "boom", { retryable: false })).toBe("lost");
+    expect(await release(stale)).toBe("lost");
+    expect(await row(fresh.id)).toMatchObject({
+      status: "running",
+      lockedBy: fresh.lockedBy,
+      attempts: 2,
+    });
+
+    expect(await complete(fresh)).toBe(true);
+    expect(await row(fresh.id)).toMatchObject({
+      status: "done",
+      lockedBy: null,
+      lockedUntil: null,
+    });
+    // Done is final: the token is gone with the lease.
+    expect(await complete(fresh)).toBe(false);
+  });
+
+  test("a heartbeat renews the lease", async () => {
+    await enqueue("noop", {});
+    const job = await claim({ leaseMs: 1000 });
+    expect(await heartbeat(job!, { leaseMs: 120_000 })).toBe(true);
+    const renewed = await row(job!.id);
+    expect(renewed.lockedUntil!.getTime()).toBeGreaterThan(Date.now() + 60_000);
+  });
+});
+
+describe("reapExpired", () => {
+  test("puts an expired lease back in the queue, its attempt counted", async () => {
+    await enqueue("noop", {});
+    const job = await claimed();
+    await expireLease(job.id);
+    expect(await reapExpired()).toEqual({ requeued: 1, failed: 0, superseded: 0 });
+    expect(await row(job.id)).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      lockedBy: null,
+      error: LEASE_EXPIRED,
+    });
+    const again = await claimed();
+    expect(again.id).toBe(job.id);
+    expect(again.attempts).toBe(2);
+  });
+
+  test("leaves live leases alone", async () => {
+    await enqueue("noop", {});
+    const job = await claimed();
+    expect(await reapExpired()).toEqual({ requeued: 0, failed: 0, superseded: 0 });
+    expect((await row(job.id)).status).toBe("running");
+  });
+
+  test("fails a job whose last attempt's lease expired", async () => {
+    await enqueue("noop", {}, { maxAttempts: 1 });
+    const job = await claimed();
+    await expireLease(job.id);
+    expect(await reapExpired()).toEqual({ requeued: 0, failed: 1, superseded: 0 });
+    expect(await row(job.id)).toMatchObject({ status: "failed", error: LEASE_EXPIRED });
+  });
+
+  test("row by row: a collision supersedes one, the others still go back", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    await enqueue("noop", {}, { dedupeKey });
+    await enqueue("noop", {});
+    const first = await claimed();
+    const second = await claimed();
+    const newer = await enqueue("noop", {}, { dedupeKey });
+    const colliding = first.dedupeKey === dedupeKey ? first : second;
+    const other = colliding === first ? second : first;
+    await expireLease(first.id);
+    await expireLease(second.id);
+
+    expect(await reapExpired()).toEqual({ requeued: 1, failed: 0, superseded: 1 });
+    expect(await row(colliding.id)).toMatchObject({ status: "done", error: SUPERSEDED });
+    expect((await row(other.id)).status).toBe("queued");
+    expect((await row(newer!)).status).toBe("queued");
+  });
+});
+
+describe("fail", () => {
+  test("retries with a backoff, then fails for good", async () => {
+    const id = await enqueue("noop", {}, { maxAttempts: 2 });
+    const first = await claimed();
+    expect(await fail(first, "transient", { retryable: true })).toBe("retrying");
+    const retrying = await row(id!);
+    expect(retrying).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      error: "transient",
+      lockedBy: null,
+    });
+    // The database's clock decides; a few seconds of slack for the round trips.
+    expect(retrying.runAfter.getTime()).toBeGreaterThan(Date.now() + 5000);
+    expect(await claim()).toBeNull();
+
+    await makeDue(id!);
+    const second = await claimed();
+    expect(second.attempts).toBe(2);
+    expect(await fail(second, "transient again", { retryable: true })).toBe("failed");
+    expect(await row(id!)).toMatchObject({
+      status: "failed",
+      attempts: 2,
+      error: "transient again",
+      lockedBy: null,
+      lockedUntil: null,
+    });
+  });
+
+  test("a permanent failure fails at once", async () => {
+    const id = await enqueue("noop", {});
+    const job = await claimed();
+    expect(await fail(job, "no such source", { retryable: false })).toBe("failed");
+    expect(await row(id!)).toMatchObject({ status: "failed", attempts: 1 });
+  });
+
+  test("a retry superseded by a newer queued job with the same key", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    const old = await enqueue("noop", {}, { dedupeKey });
+    const job = await claimed();
+    const newer = await enqueue("noop", {}, { dedupeKey });
+
+    expect(await fail(job, "transient", { retryable: true })).toBe("superseded");
+    expect(await row(old!)).toMatchObject({
+      status: "done",
+      error: SUPERSEDED,
+      lockedBy: null,
+    });
+    expect((await row(newer!)).status).toBe("queued");
+  });
+
+  test("keeps long errors short", async () => {
+    const id = await enqueue("noop", {});
+    await fail(await claimed(), "x".repeat(10_000), { retryable: false });
+    expect((await row(id!)).error).toHaveLength(2000);
+  });
+});
+
+describe("release", () => {
+  test("puts the job back without counting an attempt", async () => {
+    const id = await enqueue("noop", {});
+    const job = await claimed();
+    expect(job.attempts).toBe(1);
+    expect(await release(job)).toBe("queued");
+    expect(await row(id!)).toMatchObject({
+      status: "queued",
+      attempts: 0,
+      lockedBy: null,
+      lockedUntil: null,
+    });
+    // Due at once, for the next worker.
+    expect((await claimed()).id).toBe(id!);
+  });
+
+  test("superseded when a newer job with the same key is queued", async () => {
+    const dedupeKey = `key-${crypto.randomUUID()}`;
+    const old = await enqueue("noop", {}, { dedupeKey });
+    const job = await claimed();
+    await enqueue("noop", {}, { dedupeKey });
+    expect(await release(job)).toBe("superseded");
+    expect(await row(old!)).toMatchObject({ status: "done", error: SUPERSEDED });
+  });
+});
+
+test("backoff doubles from 10 s up to 10 minutes", () => {
+  expect([1, 2, 3, 4].map(backoffMs)).toEqual([10_000, 20_000, 40_000, 80_000]);
+  expect(backoffMs(30)).toBe(600_000);
+});

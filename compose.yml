@@ -104,7 +104,8 @@ services:
       # The converter on its network (docler_default), unless .env names another.
       DOCLER_URL: ${DOCLER_URL:-http://docler:9090}
     healthcheck:
-      # The worker touches the file on every pass of its loop (src/worker/index.ts).
+      # The worker touches the file every 10 s while its loop is alive, also during a long
+      # job (src/worker/index.ts).
       test:
         - CMD
         - bun
@@ -114,7 +115,9 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
-    stop_grace_period: 10s
+    # On SIGTERM the worker aborts the running job and releases it (at most 20 s for a
+    # handler to stop), then flushes its error reports; Docker kills it after this.
+    stop_grace_period: 30s
     networks:
       - default
       - docler_default

@@ -1,0 +1,320 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { getDb, schema } from "@/lib/db";
+
+import { claim, enqueue, type ClaimedJob } from "./queue";
+import {
+  createRegistry,
+  defineJob,
+  JobError,
+  noopJob,
+  type JobContext,
+} from "./registry";
+import { runJob, runWorker, type WorkerOptions } from "./worker";
+
+// As in queue.test.ts: the worker takes any due job, so each test starts empty.
+beforeEach(async () => {
+  await getDb().delete(schema.job);
+});
+
+async function row(id: string): Promise<schema.Job> {
+  const [found] = await getDb().select().from(schema.job).where(eq(schema.job.id, id));
+  return found!;
+}
+
+async function claimed(): Promise<ClaimedJob> {
+  const job = await claim();
+  expect(job).not.toBeNull();
+  return job!;
+}
+
+// A handler the test controls: it reports each start and waits for the test (or its
+// signal).
+function controlled() {
+  const starts: JobContext[] = [];
+  let started = Promise.withResolvers<JobContext>();
+  let finished = Promise.withResolvers<void>();
+  const definition = defineJob({
+    type: "controlled",
+    payload: z.object({ n: z.number() }),
+    run(_payload, context) {
+      starts.push(context);
+      started.resolve(context);
+      finished = Promise.withResolvers<void>();
+      context.signal.addEventListener("abort", () =>
+        finished.reject(context.signal.reason),
+      );
+      return finished.promise;
+    },
+  });
+  return {
+    definition,
+    starts,
+    nextStart: () => {
+      started = Promise.withResolvers<JobContext>();
+      return started.promise;
+    },
+    finish: () => finished.resolve(),
+  };
+}
+
+function options(overrides: Partial<WorkerOptions> = {}): WorkerOptions {
+  return {
+    registry: createRegistry([noopJob]),
+    signal: new AbortController().signal,
+    ...overrides,
+  };
+}
+
+describe("runJob", () => {
+  test("completes a job whose handler succeeds", async () => {
+    const id = await enqueue("noop", { ms: 1 });
+    expect(await runJob(await claimed(), options())).toBe("done");
+    expect((await row(id!)).status).toBe("done");
+  });
+
+  test("fails an unknown type for good", async () => {
+    const id = await enqueue("no-such-type", {});
+    expect(await runJob(await claimed(), options())).toBe("failed");
+    expect(await row(id!)).toMatchObject({
+      status: "failed",
+      error: "Unknown job type: no-such-type",
+    });
+  });
+
+  test("fails an invalid payload for good", async () => {
+    const id = await enqueue("noop", { ms: "soon" });
+    expect(await runJob(await claimed(), options())).toBe("failed");
+    expect((await row(id!)).error).toStartWith("Invalid payload:");
+  });
+
+  test("a JobError decides about the retry; other errors are retried and reported", async () => {
+    const errors: unknown[] = [];
+    const thrown: unknown[] = [
+      new JobError("This PDF has no readable text", { retryable: false }),
+      new JobError("The converter is busy, try again", { retryable: true }),
+      new Error("socket hang up"),
+    ];
+    const registry = createRegistry([
+      defineJob({
+        type: "throws",
+        payload: z.object({ i: z.number() }),
+        run: ({ i }) => Promise.reject(thrown[i]),
+      }),
+    ]);
+    const outcomes = [];
+    for (const i of [0, 1, 2]) {
+      await enqueue("throws", { i });
+      outcomes.push(
+        await runJob(
+          await claimed(),
+          options({ registry, onError: (e) => errors.push(e) }),
+        ),
+      );
+    }
+    expect(outcomes).toEqual(["failed", "retrying", "retrying"]);
+    const rows = await getDb().select().from(schema.job);
+    expect(rows.map((r) => r.error).toSorted()).toEqual([
+      "The converter is busy, try again",
+      "This PDF has no readable text",
+      "socket hang up",
+    ]);
+    // Only the one the handler didn't foresee.
+    expect(errors).toEqual([thrown[2]]);
+  });
+
+  test("a timeout aborts the handler and counts as a retryable failure", async () => {
+    const registry = createRegistry([
+      defineJob({ ...noopJob, type: "slow", timeoutMs: 50 }),
+    ]);
+    const id = await enqueue("slow", { ms: 10_000 });
+    expect(await runJob(await claimed(), options({ registry }))).toBe("retrying");
+    expect((await row(id!)).error).toStartWith("Timed out after");
+  });
+
+  test("renews the lease while the handler runs", async () => {
+    const handler = controlled();
+    const registry = createRegistry([handler.definition]);
+    const id = await enqueue("controlled", { n: 1 });
+    const job = await claim({ leaseMs: 300 });
+    let ticks = 0;
+    const running = runJob(job!, {
+      ...options({ registry, leaseMs: 300 }),
+      onTick: () => ticks++,
+    });
+    await sleep(700);
+    // Several renewals of a 300 ms lease: it never ran out.
+    expect(ticks).toBeGreaterThanOrEqual(3);
+    expect((await row(id!)).lockedUntil!.getTime()).toBeGreaterThan(Date.now());
+    handler.finish();
+    expect(await running).toBe("done");
+  });
+
+  test("a lost lease aborts the handler and leaves the row to its new owner", async () => {
+    const handler = controlled();
+    const registry = createRegistry([handler.definition]);
+    const id = await enqueue("controlled", { n: 1 });
+    const job = await claim({ leaseMs: 300 });
+    const started = handler.nextStart();
+    const running = runJob(job!, options({ registry, leaseMs: 300 }));
+    const context = await started;
+    // Another worker took it over (a new token), as after a reap.
+    const token = crypto.randomUUID();
+    await getDb()
+      .update(schema.job)
+      .set({ lockedBy: token })
+      .where(eq(schema.job.id, id!));
+
+    expect(await running).toBe("lost");
+    expect(context.signal.aborted).toBe(true);
+    expect(await row(id!)).toMatchObject({ status: "running", lockedBy: token });
+  });
+
+  test("a shutdown aborts the handler and releases the job, its attempt not counted", async () => {
+    const handler = controlled();
+    const registry = createRegistry([handler.definition]);
+    const shutdown = new AbortController();
+    const id = await enqueue("controlled", { n: 1 });
+    const started = handler.nextStart();
+    const running = runJob(
+      await claimed(),
+      options({ registry, signal: shutdown.signal }),
+    );
+    const context = await started;
+    shutdown.abort();
+    expect(await running).toBe("released");
+    expect(context.signal.aborted).toBe(true);
+    expect(await row(id!)).toMatchObject({
+      status: "queued",
+      attempts: 0,
+      lockedBy: null,
+    });
+  });
+
+  test("a handler that ignores the shutdown is abandoned after the grace period", async () => {
+    const registry = createRegistry([
+      defineJob({
+        type: "stubborn",
+        payload: z.object({}),
+        run: () => sleep(5000),
+      }),
+    ]);
+    const shutdown = new AbortController();
+    const id = await enqueue("stubborn", {});
+    const running = runJob(
+      await claimed(),
+      options({ registry, signal: shutdown.signal, shutdownGraceMs: 50 }),
+    );
+    await sleep(20);
+    const stopped = Date.now();
+    shutdown.abort();
+    expect(await running).toBe("released");
+    expect(Date.now() - stopped).toBeLessThan(1000);
+    expect((await row(id!)).status).toBe("queued");
+  });
+});
+
+describe("runWorker", () => {
+  test("a notification wakes it at once", async () => {
+    const handler = controlled();
+    const shutdown = new AbortController();
+    const worker = runWorker(
+      options({
+        registry: createRegistry([handler.definition]),
+        signal: shutdown.signal,
+        idleMs: 60_000,
+      }),
+    );
+    try {
+      // Let it reach its idle wait first.
+      await sleep(100);
+      const started = handler.nextStart();
+      const begun = Date.now();
+      await enqueue("controlled", { n: 1 });
+      await started;
+      expect(Date.now() - begun).toBeLessThan(1000);
+      handler.finish();
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("a delayed job runs without a notification", async () => {
+    const handler = controlled();
+    const shutdown = new AbortController();
+    // Due in a moment, inserted without NOTIFY: only the idle timer can find it.
+    const [delayed] = await getDb()
+      .insert(schema.job)
+      .values({
+        type: "controlled",
+        payload: { n: 1 },
+        runAfter: sql`now() + interval '300 milliseconds'`,
+      })
+      .returning();
+    const started = handler.nextStart();
+    const worker = runWorker(
+      options({
+        registry: createRegistry([handler.definition]),
+        signal: shutdown.signal,
+        idleMs: 100,
+      }),
+    );
+    try {
+      const context = await started;
+      expect(context.job.id).toBe(delayed!.id);
+      handler.finish();
+      // The loop records the outcome before it looks for the next job.
+      for (let i = 0; i < 50 && (await row(delayed!.id)).status !== "done"; i++) {
+        await sleep(20);
+      }
+      expect((await row(delayed!.id)).status).toBe("done");
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("reaps leases a stopped worker left behind", async () => {
+    const id = await enqueue("noop", {});
+    const stale = await claimed();
+    await getDb()
+      .update(schema.job)
+      .set({ lockedUntil: sql`now() - interval '1 second'` })
+      .where(eq(schema.job.id, stale.id));
+    const shutdown = new AbortController();
+    const worker = runWorker(options({ signal: shutdown.signal, idleMs: 50 }));
+    try {
+      for (let i = 0; i < 50 && (await row(id!)).status !== "done"; i++) {
+        await sleep(20);
+      }
+      expect(await row(id!)).toMatchObject({ status: "done", attempts: 2 });
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("on shutdown it releases the running job and returns", async () => {
+    const handler = controlled();
+    const shutdown = new AbortController();
+    const id = await enqueue("controlled", { n: 1 });
+    const started = handler.nextStart();
+    const worker = runWorker(
+      options({
+        registry: createRegistry([handler.definition]),
+        signal: shutdown.signal,
+      }),
+    );
+    await started;
+    shutdown.abort();
+    await worker;
+    expect(await row(id!)).toMatchObject({ status: "queued", attempts: 0 });
+    expect(handler.starts).toHaveLength(1);
+  });
+});

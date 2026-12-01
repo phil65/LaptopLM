@@ -4,7 +4,7 @@ import { sql as q } from "drizzle-orm";
 
 import { dbEnv } from "@/lib/env";
 
-import { closeDb, createClient, getDb, listen } from "./index";
+import { closeDb, createClient, getDb, isUniqueViolation, listen } from "./index";
 
 const PG_VARS = ["PGHOST", "PGPORT", "PGUSER", "PGUSERNAME", "PGPASSWORD", "PGDATABASE"];
 const saved = Object.fromEntries(PG_VARS.map((key) => [key, process.env[key]]));
@@ -88,4 +88,29 @@ describe("listen", () => {
     await Bun.sleep(100);
     expect(received).toEqual(["first"]);
   });
+});
+
+test("isUniqueViolation sees 23505 through drizzle's wrapper, by index", async () => {
+  const dedupeKey = `test-${crypto.randomUUID()}`;
+  const insert = () =>
+    getDb().execute(q`INSERT INTO job (type, dedupe_key) VALUES ('test', ${dedupeKey})`);
+  await insert();
+  const error = await insert().then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(isUniqueViolation(error)).toBe(true);
+  expect(isUniqueViolation(error, "job_dedupe_key_queued_idx")).toBe(true);
+  expect(isUniqueViolation(error, "another_idx")).toBe(false);
+
+  const other = await getDb()
+    .execute(q`SELECT 1 / 0`)
+    .then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+  expect(other).toBeInstanceOf(Error);
+  expect(isUniqueViolation(other)).toBe(false);
+  expect(isUniqueViolation(new Error("plain"))).toBe(false);
+  await getDb().execute(q`DELETE FROM job WHERE dedupe_key = ${dedupeKey}`);
 });
