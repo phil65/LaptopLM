@@ -228,6 +228,37 @@ test("the header follows a summary that became ready between two polls", async (
   await refreshed;
 });
 
+test("leaving the notebook cancels its uploads", async ({ page }) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  const held: Route[] = [];
+  let sent = 0;
+  await page.route(/\/sources\/upload$/, (route) => {
+    sent++;
+    held.push(route);
+  });
+
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByLabel("Choose files to upload").setInputFiles(
+    Array.from({ length: 5 }, (_, index) => ({
+      name: `File ${index}.pdf`,
+      mimeType: "application/pdf",
+      buffer: Buffer.from(`${PDF}%${index}\n`),
+    })),
+  );
+  // Three at once, two waiting.
+  await expect.poll(() => sent).toBe(3);
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Back to notebooks" }).click();
+  await expect(page).toHaveURL("/");
+
+  // The three held ones end now: none may start the waiting two.
+  for (const route of held) await route.abort().catch(() => {});
+  await page.waitForTimeout(1500);
+  expect(sent).toBe(3);
+});
+
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({
   page,
 }) => {

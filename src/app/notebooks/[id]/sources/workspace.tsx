@@ -106,6 +106,17 @@ export function NotebookWorkspace({
   const [uploads, setUploads] = useState<Upload[]>([]);
   const queue = useRef<{ key: string; file: File }[]>([]);
   const running = useRef(0);
+  // Aborted when the notebook is left: nothing would show how its uploads end, and the
+  // waiting ones must not start then.
+  const leaving = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => {
+      controller.abort();
+      queue.current = [];
+    };
+  }, []);
 
   // The summary job may pick the notebook's emoji: the header (server data) follows once
   // it's written. From any status: a summary written between two polls goes from "none"
@@ -126,12 +137,20 @@ export function NotebookWorkspace({
   // Named, so a finished upload can start the next one.
   const pump = useCallback(
     function pump() {
-      while (running.current < PARALLEL_UPLOADS && queue.current.length > 0) {
+      const { signal } = leaving.current;
+      while (
+        !signal.aborted &&
+        running.current < PARALLEL_UPLOADS &&
+        queue.current.length > 0
+      ) {
         const next = queue.current.shift()!;
         running.current++;
         update(next.key, { state: "uploading" });
-        void uploadFile(notebookId, next.file, (progress) =>
-          update(next.key, { progress }),
+        void uploadFile(
+          notebookId,
+          next.file,
+          (progress) => update(next.key, { progress }),
+          signal,
         )
           .then((result) => {
             update(
