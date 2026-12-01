@@ -10,7 +10,10 @@ const CHARS_PER_TOKEN = 4;
 
 export type ChunkOptions = { targetTokens?: number; overlapTokens?: number };
 
-/** `text` is `cleaned.slice(start, end)`; `page` is the page of `start`, null without. */
+/**
+ * `text` is `cleaned.slice(start, end)`; `page` is the page where the chunk's own text
+ * starts (after the overlap it repeats from the chunk before), null without pages.
+ */
 export type Chunk = { text: string; start: number; end: number; page: number | null };
 
 // A span of the text the packer places whole. A heading starts a new chunk; code and tables
@@ -220,6 +223,10 @@ export function chunk(
 
   const chunks: Chunk[] = [];
   let start = 0;
+  // Where the chunk's own text starts: its overlap is the chunk before's, and so is that
+  // text's page. A citation points at what the chunk adds (in continuous prose, the
+  // overlap would put every chunk on the page before).
+  let own = 0;
   let current: Piece[] = [];
 
   const emit = (end: number) => {
@@ -227,7 +234,7 @@ export function chunk(
       text: cleaned.slice(start, end),
       start,
       end,
-      page: pageAt(pages, start),
+      page: pageAt(pages, own),
     });
   };
 
@@ -253,10 +260,12 @@ export function chunk(
         const from =
           next.kind === "heading" ? null : overlapStart(cleaned, start, current, overlap);
         start = from ?? next.start;
+        own = next.start;
         current = carried;
       }
     } else {
       start = piece.start;
+      own = piece.start;
     }
     current.push(piece);
   }

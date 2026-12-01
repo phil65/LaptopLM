@@ -273,8 +273,9 @@ export const chunk = pgTable(
     // Character offsets into the source's stored (cleaned) Markdown.
     startOffset: integer("start_offset").notNull(),
     endOffset: integer("end_offset").notNull(),
-    // The physical PDF page of the chunk's start, null without page breaks (URLs, text,
-    // DOCX, images); the label is the number printed on that page, where the PDF has one.
+    // The physical PDF page where the chunk's own text starts (after the overlap it
+    // repeats from the chunk before), null without page breaks (URLs, text, DOCX, images);
+    // the label is the number printed on that page, where the PDF has one.
     page: integer("page"),
     pageLabel: text("page_label"),
   },

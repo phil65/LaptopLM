@@ -28,6 +28,13 @@ function pageText(number: number): string {
   return Array.from({ length: 3 }, (_, index) => sentence(number * 10 + index)).join(" ");
 }
 
+// Thirty sentences, numbered 100-129 on page 1, 200-229 on page 2, ...
+function longPage(number: number): string {
+  return Array.from({ length: 30 }, (_, index) => sentence(number * 100 + index)).join(
+    " ",
+  );
+}
+
 // A seeded generator (an LCG): the same documents on every run.
 function random(seed: number) {
   let state = seed >>> 0;
@@ -260,7 +267,7 @@ describe("chunk edge cases from review", () => {
 });
 
 describe("chunk with pages", () => {
-  test("each chunk gets the page of its start, across breaks", () => {
+  test("each chunk gets the page where its own text starts, across breaks", () => {
     // Pages of three sentences, about 110 characters each; chunks of about 100.
     const markdown = [1, 2, 3, 4]
       .map((number) => marker(number) + pageText(number))
@@ -268,16 +275,37 @@ describe("chunk with pages", () => {
     const { text, pages } = pageMap(markdown);
     const chunks = chunk(text, pages, SMALL);
     expect(chunks.length).toBeGreaterThan(4);
-    for (const part of chunks) {
-      expect(part.page).toBe(pageAt(pages, part.start));
-      // Sentences 10-12 are on page 1, 20-22 on page 2, ...; a chunk starting in the
-      // overlap has the page of the overlap's start.
-      const first = /^Sentence number (\d+)/.exec(part.text)?.[1];
+    expect(chunks.some((part, index) => part.start < (chunks[index - 1]?.end ?? 0))).toBe(
+      true,
+    );
+    for (const [index, part] of chunks.entries()) {
+      // After the overlap, the text the chunk adds: what a citation of it points at.
+      const before = chunks[index - 1];
+      const own =
+        before === undefined || part.start >= before.end
+          ? part.text
+          : text.slice(before.end, part.end).trimStart();
+      expect(part.page).toBe(pageAt(pages, part.end - own.length));
+      // Sentences 10-12 are on page 1, 20-22 on page 2, ...
+      const first = /^Sentence number (\d+)/.exec(own)?.[1];
       if (first !== undefined)
         expect(Math.floor(Number(first) / 10)).toBe(part.page as number);
     }
     expect(new Set(chunks.map((part) => part.page))).toEqual(new Set([1, 2, 3, 4]));
     expectExactOffsets(text, chunks);
+  });
+
+  test("an overlap from the page before doesn't move a chunk there (M1 review)", () => {
+    // Continuous prose, no headings: each chunk opens with the last sentences of the one
+    // before, which are on the previous page.
+    const { text, pages } = pageMap(
+      [1, 2, 3].map((n) => marker(n) + longPage(n)).join(""),
+    );
+    const chunks = chunk(text, pages, { targetTokens: 300, overlapTokens: 50 });
+    const second = chunks.find((part) => part.end > (pages[1]?.start ?? 0) + 200);
+    expect(second).toBeDefined();
+    expect(pageAt(pages, second!.start)).toBe(1);
+    expect(second!.page).toBe(2);
   });
 
   test("null pages without markers", () => {
