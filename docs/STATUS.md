@@ -24,14 +24,18 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- M2: 2.0, 2.1, 2.2 merged and pushed. 2.3 (chat route) is in `main` as
-  `1e60009` (not pushed): real answers with citations work, concurrent
-  requests get 409; its Gemini review runs (log `/tmp/user/1000/review-2.3.log`,
-  report into `docs/reviews/`). Seam for 2.4: `resolveCitations` in
-  `src/lib/chat/citations.ts`; the clear action must bump `chat_generation`
-  and delete in one transaction. Then 2.4 → 2.5 → 2.6 (check whether
-  `maxOutputTokens: 2048` includes Gemini's thinking tokens; Gemini is slow
-  when overloaded, the 90 s timeout fires then).
+Goal (owner, 2026-12-02): finish the MVP (M2 to M7) without pausing.
+Implementers now run their own Gemini review (gemini-worker script), triage,
+fix and write `docs/reviews/<date>-<task>.md`; the coordinator checks and
+merges.
+
+- 2.3 (chat route) in `main` (`1e60009`, not pushed); its Gemini review runs
+  (log `/tmp/user/1000/review-2.3.log`): hand the report to a fixer, then 2.4
+  (`resolveCitations` seam, loading, clearing that bumps `chat_generation`
+  and deletes in one transaction) → 2.5 → 2.6.
+- In parallel worktrees (branches `m3-task-3.1-notes`, `m3-task-3.3-context`,
+  `m4-task-4.2-audio-join`): notes backend, studio context builder, TTS
+  splitting + ffmpeg join. Each agent reviews its own commit.
 
 ## How to work here (what proved itself)
 
