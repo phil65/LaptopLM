@@ -52,12 +52,13 @@ export type SearchDeps = {
 };
 
 /**
- * The query as it is searched: NUL bytes out (Postgres text can't hold them), trimmed,
+ * The query as it is searched: well-formed (a lone surrogate, legal in a JS string but
+ * not in UTF-8, becomes U+FFFD), NUL bytes out (Postgres text can't hold them), trimmed,
  * at most MAX_SEARCH_QUERY_LENGTH code points (a cut by UTF-16 units could leave half a
- * surrogate pair, which isn't valid UTF-8).
+ * surrogate pair).
  */
 export function normalizeQuery(query: string): string {
-  const cleaned = query.replaceAll("\0", " ").trim();
+  const cleaned = query.toWellFormed().replaceAll("\0", " ").trim();
   return Array.from(cleaned).slice(0, MAX_SEARCH_QUERY_LENGTH).join("").trim();
 }
 
@@ -96,64 +97,104 @@ export function fuseRankings(
     .map(([id, entry]) => ({ id, score: entry.score }));
 }
 
+// The most hits one search returns; more would only lengthen the model's input. The
+// fused list holds at most 2 * RANK_DEPTH chunks anyway.
+export const MAX_LIMIT = 50;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The chunks of a notebook's ticked, ready sources that best match the query, best first.
+ *
+ * What the chat route (task 2.3) relies on, and what stays its job:
+ * - It authorizes the notebook (`requireNotebook`) and passes the ticked source IDs it
+ *   read from the database, never IDs from the client. Defense in depth here: only the
+ *   notebook's sources that are ready and selected are searched (re-checked when the hits
+ *   are read), and IDs that aren't UUIDs are ignored.
+ * - A failing embedding call (timeout, 429, outage) rejects the whole search: there is
+ *   no full-text-only fallback. The route catches it and gives the model (or the user) a
+ *   failed search, not a crashed answer.
+ * - An aborted `abortSignal` rejects with its reason, at the latest before the next
+ *   database query.
+ * - No relevance cutoff: with ready chunks, a search returns up to `limit` hits even for
+ *   an unrelated query; the prompt has the model say when the passages don't cover it.
+ * - Full text ANDs every word (`simple`: no stop words, no stemming), so it contributes
+ *   for keyword queries ("Q3 revenue Lisbon"), rarely for whole questions: the tool's
+ *   description should ask for keywords. `or`, `"…"` and `-word` work as on the web.
+ * - The query is cleaned and cut to MAX_SEARCH_QUERY_LENGTH here (`normalizeQuery`);
+ *   `limit` must be an integer from 0 to MAX_LIMIT (a RangeError otherwise).
+ */
 export async function searchChunks(
   options: SearchOptions,
   deps: SearchDeps = {},
 ): Promise<SearchHit[]> {
   const { notebookId, abortSignal } = options;
-  const limit = Math.max(0, Math.floor(options.limit ?? 8));
+  abortSignal?.throwIfAborted();
+  const limit = options.limit ?? 8;
+  if (!Number.isInteger(limit) || limit < 0 || limit > MAX_LIMIT) {
+    throw new RangeError(`limit must be an integer from 0 to ${MAX_LIMIT}, got ${limit}`);
+  }
   const query = normalizeQuery(options.query);
-  const requested = [...new Set(options.sourceIds)];
-  if (query === "" || requested.length === 0 || limit === 0) return [];
+  // Postgres refuses a malformed UUID with an error; such an ID names no source anyway.
+  const requested = [...new Set(options.sourceIds)].filter((id) => UUID.test(id));
+  if (query === "" || requested.length === 0 || limit === 0 || !UUID.test(notebookId)) {
+    return [];
+  }
 
   const db = deps.db ?? getDb();
   const { chunk, source } = schema;
+  const searchable = and(
+    eq(source.notebookId, notebookId),
+    eq(source.status, "ready"),
+    eq(source.selected, true),
+  );
 
-  // The ready ones first: without any, there is nothing to search and the query isn't
-  // embedded (a model call, later on the user's budget).
+  // The searchable ones first: without any, there is nothing to search and the query
+  // isn't embedded (a model call, later on the user's budget).
   const ready = await db
     .select({ id: source.id })
     .from(source)
-    .where(
-      and(
-        eq(source.notebookId, notebookId),
-        inArray(source.id, requested),
-        eq(source.status, "ready"),
-      ),
-    );
+    .where(and(searchable, inArray(source.id, requested)));
   if (ready.length === 0) return [];
+  abortSignal?.throwIfAborted();
   const sourceIds = ready.map((row) => row.id);
   // Both rankings filter through the btree on (notebook_id, source_id): other notebooks'
   // chunks are never read. No vector index, so the vector ranking is an exact scan of
   // these rows.
   const scope = and(eq(chunk.notebookId, notebookId), inArray(chunk.sourceId, sourceIds));
 
+  // Rank 0 means no matching word: a query of negations alone (`-foo`) matches every
+  // chunk without it, which says nothing about relevance.
   const tsquery = sql`websearch_to_tsquery('simple', ${query})`;
+  const rank = sql`ts_rank_cd(${chunk.tsv}, ${tsquery})`;
   const fullTextRanking = db
     .select({ id: chunk.id })
     .from(chunk)
-    .where(and(scope, sql`${chunk.tsv} @@ ${tsquery}`))
-    .orderBy(desc(sql`ts_rank_cd(${chunk.tsv}, ${tsquery})`), asc(chunk.id))
+    .where(and(scope, sql`${chunk.tsv} @@ ${tsquery}`, sql`${rank} > 0`))
+    .orderBy(desc(rank), asc(chunk.id))
     .limit(RANK_DEPTH);
 
   const embed = deps.embedQuery ?? defaultEmbedQuery;
-  const vectorRanking = embed(query, { abortSignal }).then((embedding) =>
-    db
+  const vectorRanking = embed(query, { abortSignal }).then((embedding) => {
+    abortSignal?.throwIfAborted();
+    return db
       .select({ id: chunk.id })
       .from(chunk)
       .where(scope)
       .orderBy(cosineDistance(chunk.embedding, embedding), asc(chunk.id))
-      .limit(RANK_DEPTH),
-  );
+      .limit(RANK_DEPTH);
+  });
 
   const [vectorRows, fullTextRows] = await Promise.all([vectorRanking, fullTextRanking]);
   const fused = fuseRankings(
     vectorRows.map((row) => row.id),
     fullTextRows.map((row) => row.id),
-  ).slice(0, limit);
+  );
   if (fused.length === 0) return [];
+  abortSignal?.throwIfAborted();
 
-  // The source's state is checked again: one retried meanwhile has left the ready set.
+  // All candidates, then the first `limit` still searchable: a source retried or
+  // unticked since the first query drops out, and the next candidates fill its places.
   const rows = await db
     .select({
       chunkId: chunk.id,
@@ -175,12 +216,14 @@ export async function searchChunks(
           chunk.id,
           fused.map((hit) => hit.id),
         ),
-        eq(source.status, "ready"),
+        searchable,
       ),
     );
   const byId = new Map(rows.map((row) => [row.chunkId, row]));
-  return fused.flatMap(({ id, score }) => {
-    const row = byId.get(id);
-    return row ? [{ ...row, score }] : [];
-  });
+  return fused
+    .flatMap(({ id, score }) => {
+      const row = byId.get(id);
+      return row ? [{ ...row, score }] : [];
+    })
+    .slice(0, limit);
 }

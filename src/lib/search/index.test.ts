@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
+import { eq } from "drizzle-orm";
+
 import { MAX_SEARCH_QUERY_LENGTH } from "@/lib/chat/contract";
 import { getDb, schema } from "@/lib/db";
 import { createNotebook } from "@/lib/notebooks/queries";
@@ -58,6 +60,8 @@ async function addSource(
   notebook: string,
   values: Partial<typeof schema.source.$inferInsert>,
   chunks: Key[],
+  // Where the chunks' IDs go: the shared corpus's, or a test's own.
+  record: Partial<Record<Key, string>> = ids,
 ) {
   const [row] = await getDb()
     .insert(schema.source)
@@ -80,7 +84,7 @@ async function addSource(
       })),
     )
     .returning({ id: schema.chunk.id });
-  chunks.forEach((key, index) => (ids[key] = inserted[index]!.id));
+  chunks.forEach((key, index) => (record[key] = inserted[index]!.id));
   return row!.id;
 }
 
@@ -208,6 +212,141 @@ describe("searchChunks", () => {
     expect(await search("office", ranked("revenue")).hits).toHaveLength(7);
   });
 
+  test("a limit that isn't an integer from 0 to 50 is refused", async () => {
+    for (const limit of [Number.NaN, -1, 2.5, 51, Infinity]) {
+      const { hits, calls } = search("Lisbon", ranked("revenue"), { limit });
+      await expect(hits).rejects.toThrow(RangeError);
+      expect(calls).toEqual([]);
+    }
+    expect(await search("Lisbon", ranked("revenue"), { limit: 50 }).hits).toHaveLength(7);
+  });
+
+  test("an unticked source passed in by mistake is still left out", async () => {
+    const hits = await search("Okonkwo", unit({ unticked: 1, cars: 0.1 }), {
+      sourceIds: [...ticked, untickedId],
+    }).hits;
+    expect(hits.map((hit) => hit.chunkId)).toContain(ids.cfo);
+    expect(hits.map((hit) => hit.chunkId)).not.toContain(ids.unticked);
+  });
+
+  test("IDs that aren't UUIDs find nothing instead of failing", async () => {
+    const hits = await search("Okonkwo", ranked("cfo"), {
+      sourceIds: ["not-a-uuid", "'; --", reportId],
+    }).hits;
+    expect(hits.map((hit) => hit.chunkId)).toContain(ids.cfo);
+    const { hits: none, calls } = search("Okonkwo", ranked("cfo"), {
+      notebookId: "not-a-uuid",
+    });
+    expect(await none).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("a negated word alone adds no full-text hits", async () => {
+    // `-Okonkwo` is `!'okonkwo'`: every chunk without the word matches, with rank 0.
+    const vector = ranked("parking", "rents", "cars", "revenue", "lisbonOnce");
+    const hits = await search("-Okonkwo", vector).hits;
+    // Vector ranks only: 1, 2, 3, ... (the rest ties at similarity 0).
+    expect(hits.map((hit) => hit.score)).toEqual(hits.map((_, index) => rrf(index + 1)));
+    expect(hits.slice(0, 3).map((hit) => hit.chunkId)).toEqual([
+      ids.parking,
+      ids.rents,
+      ids.cars,
+    ]);
+  });
+
+  test("a word and a negated one: only chunks with the word, without the other", async () => {
+    // Vector: revenue first, lisbonTwice second, lisbonOnce last.
+    const vector = ranked("revenue", "lisbonTwice", "rents", "cfo", "cars", "parking");
+    const hits = await search('"Lisbon" -team', vector).hits;
+    const score = (key: Key) => hits.find((hit) => hit.chunkId === ids[key])?.score;
+    // lisbonTwice has "team": vector only. lisbonOnce: full text 1, vector 7.
+    expect(score("lisbonTwice")).toBeCloseTo(rrf(2), 12);
+    expect(score("lisbonOnce")).toBeCloseTo(rrf(7, 1), 12);
+    expect(hits[0]!.chunkId).toBe(ids.lisbonOnce);
+  });
+
+  test("a source that stops being ready mid-search is backfilled from the rest", async () => {
+    const user = await createTestUser();
+    const notebook = (await createNotebook(user.id)).id;
+    const own: Partial<Record<Key, string>> = {};
+    const leaving = await addSource(
+      notebook,
+      { title: "Leaving" },
+      ["revenue", "cfo", "cars"],
+      own,
+    );
+    const staying = await addSource(
+      notebook,
+      { title: "Staying" },
+      ["rents", "parking"],
+      own,
+    );
+    const vector = ranked("revenue", "cfo", "cars", "rents", "parking");
+    // The retry starts while the query is being embedded: after the ready check, before
+    // the rankings are fetched.
+    const hits = await searchChunks(
+      { notebookId: notebook, sourceIds: [leaving, staying], query: "zzz", limit: 2 },
+      {
+        embedQuery: async () => {
+          await getDb()
+            .update(schema.source)
+            .set({ status: "processing" })
+            .where(eq(schema.source.id, leaving));
+          return vector;
+        },
+      },
+    );
+    expect(hits.map((hit) => hit.chunkId)).toEqual([own.rents!, own.parking!]);
+  });
+
+  test("an aborted search rejects with the signal's reason", async () => {
+    const reason = new Error("stopped");
+    // Aborted before it starts: nothing runs.
+    const before = embedding(ranked("cfo"));
+    await expect(
+      searchChunks(
+        {
+          notebookId,
+          sourceIds: ticked,
+          query: "Okonkwo",
+          abortSignal: AbortSignal.abort(reason),
+        },
+        { embedQuery: before.embedQuery },
+      ),
+    ).rejects.toBe(reason);
+    expect(before.calls).toEqual([]);
+    // Even with nothing to search.
+    await expect(
+      searchChunks({
+        notebookId,
+        sourceIds: [],
+        query: "",
+        abortSignal: AbortSignal.abort(reason),
+      }),
+    ).rejects.toBe(reason);
+    // Aborted while the query is embedded, by an embedder that ignores the signal.
+    const controller = new AbortController();
+    let received: AbortSignal | undefined;
+    await expect(
+      searchChunks(
+        {
+          notebookId,
+          sourceIds: ticked,
+          query: "Okonkwo",
+          abortSignal: controller.signal,
+        },
+        {
+          embedQuery: (_text, options) => {
+            received = options?.abortSignal;
+            controller.abort(reason);
+            return Promise.resolve(ranked("cfo"));
+          },
+        },
+      ),
+    ).rejects.toBe(reason);
+    expect(received).toBe(controller.signal);
+  });
+
   test("never another notebook's, an unticked or a not-ready source's chunks", async () => {
     const vector = unit({
       otherNotebook: 1,
@@ -260,7 +399,7 @@ describe("searchChunks", () => {
   test("a ready source without chunks finds nothing", async () => {
     const user = await createTestUser();
     const empty = (await createNotebook(user.id)).id;
-    const sourceId = await addSource(empty, { title: "Empty" }, []);
+    const sourceId = await addSource(empty, { title: "Empty" }, [], {});
     const { hits, calls } = search("Okonkwo", ranked("cfo"), {
       notebookId: empty,
       sourceIds: [sourceId],
@@ -312,6 +451,9 @@ describe("normalizeQuery", () => {
     const ducks = normalizeQuery("🦆".repeat(500));
     expect(Array.from(ducks)).toHaveLength(MAX_SEARCH_QUERY_LENGTH);
     expect(ducks.isWellFormed()).toBe(true);
+    // A lone surrogate (legal in JS strings, not in UTF-8) becomes U+FFFD.
+    expect(normalizeQuery("foo\uD800bar")).toBe("foo\uFFFDbar");
+    expect(normalizeQuery("\uDC00")).toBe("\uFFFD");
     // A cut that ends in spaces is trimmed again.
     expect(normalizeQuery(`${"a".repeat(299)}    b`)).toBe("a".repeat(299));
   });
