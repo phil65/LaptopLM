@@ -86,6 +86,12 @@ describe("sniffHead", () => {
     ],
     ["text", bytes("# Notes\n\nPlain text, Markdown, umlauts: äöü.\n")],
     ["text", bytes("<abbr> is not one of the HTML patterns\n")],
+    // A template's line breaks after the tag name (M1 review): the standard wants a space
+    // or `>`, but read as text, the page's markup would be stored and chunked as is.
+    ["html", bytes('<html\n  lang="en">\n<head>')],
+    ["html", bytes("<!DOCTYPE\nhtml>\n<html>")],
+    ["html", bytes("<!doctype\thtml>")],
+    ["html", bytes("<body\r\n>")],
   ] as const)("%s", (type, head) => {
     expect(sniffHead(head)).toBe(type);
   });

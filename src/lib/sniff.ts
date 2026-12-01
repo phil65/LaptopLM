@@ -50,7 +50,7 @@ function ascii(text: string): number[] {
   return [...text].map((char) => char.charCodeAt(0));
 }
 
-// The WHATWG standard's HTML patterns: a tag name followed by a space or `>`.
+// The WHATWG standard's HTML patterns: a tag name followed by whitespace or `>`.
 const HTML_TAGS = [
   "!doctype html",
   "html",
@@ -81,8 +81,14 @@ function looksLikeHtml(head: Uint8Array): boolean {
   let start = startsWith(head, [0xef, 0xbb, 0xbf]) ? 3 : 0;
   while (isWhitespace(head[start])) start++;
   if (head[start] !== 0x3c) return false;
-  // Lowercase ASCII is enough: the patterns are ASCII.
-  const text = new TextDecoder("latin1").decode(head.subarray(start)).toLowerCase();
+  // Lowercase ASCII is enough: the patterns are ASCII. Whitespace as one space: the
+  // standard takes only a space or `>` after the tag name, but pages written by templates
+  // break the line there (`<html\n  lang="en">`, `<!DOCTYPE\nhtml>`), and read as text
+  // their markup would be stored and chunked as it is.
+  const text = new TextDecoder("latin1")
+    .decode(head.subarray(start))
+    .toLowerCase()
+    .replaceAll(/[\t\n\f\r ]+/g, " ");
   // XHTML: an XML declaration, then the document.
   if (text.startsWith("<?xml")) return /<(!doctype html|html)[\s>]/.test(text);
   return HTML_TAGS.some((tag) => {
