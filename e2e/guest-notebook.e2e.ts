@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
 
 // Resolves once the next Server Action call has answered: the title saves in the
 // background, without anything on the page that says when it's done.

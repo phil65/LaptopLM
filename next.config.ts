@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
-const nextConfig: NextConfig = {
+import { securityHeaders } from "./src/lib/security-headers";
+
+const nextConfig = (phase: string): NextConfig => ({
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
@@ -10,6 +13,11 @@ const nextConfig: NextConfig = {
   // tags put the DSN's key in every page, all for a browser SDK we don't have
   // (src/instrumentation.ts reports server errors only).
   serverExternalPackages: ["@sentry/nextjs"],
+  // Every response: pages, route handlers, the proxy's redirects, static files.
+  async headers() {
+    const headers = securityHeaders({ dev: phase === PHASE_DEVELOPMENT_SERVER });
+    return [{ source: "/:path*", headers }];
+  },
   turbopack: {
     rules: {
       "*.css": {
@@ -18,6 +26,6 @@ const nextConfig: NextConfig = {
       },
     },
   },
-};
+});
 
 export default nextConfig;
