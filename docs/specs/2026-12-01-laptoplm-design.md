@@ -38,7 +38,7 @@ Everything Bun where Bun has it:
 | Database | PostgreSQL 18 with pgvector, Drizzle on `Bun.sql` |
 | Auth | Better Auth: anonymous plugin, GitHub OAuth |
 | AI | AI SDK with `@ai-sdk/google` (Gemini) |
-| Documents | docler-api (owner's library), converter Azure Document Intelligence |
+| Documents | docler-api (owner's library), already running on phil65.cloud; local converters (docling, markitdown) |
 | Audio | Gemini multi-speaker TTS via the AI SDK, ffmpeg for joining and MP3 |
 | Tests | `bun test` (unit, integration), Playwright (E2E) |
 | Checks | `bun check` (types), `bun lint` (type-aware), `bun fmt`; `--staged` in the pre-commit hook |
@@ -67,14 +67,15 @@ Why the project looks the way it does, and what was considered instead.
 | Self-hosted on phil65.cloud with Docker Compose | The owner's server, no cost per request. The worker runs long jobs (OCR, a two-minute audio overview, ffmpeg), which serverless functions limit. | Vercel or similar: time limits for functions, a separate worker host anyway |
 | Self-hosted CI runner on phil65.cloud | No GitHub Actions minutes (they run out; the owner's did in November 2026), no cost, warm caches, so CI is fast too. The price: the repository stays private. | GitHub's runners |
 | Gemini as the default model, through the AI SDK | One API key covers chat, embeddings and two-speaker speech; cheap; a long context for studio texts over whole sources. It is also what NotebookLM runs on. The AI SDK keeps any other provider one setting away. | OpenRouter (no speech), a local model (slow on the server) |
-| docler-api for documents | The owner's own library, already running for Contexter: PDF, Office and images to Markdown, with OCR and page numbers for citations. The converter is a setting. | Parsing PDFs in-process (no OCR, no Office formats) |
+| docler-api for documents | The owner's own library, already running on phil65.cloud (its own Compose project): PDF, Office and images to Markdown, with OCR (docling, locally on the CPU, no per-page cost) and page numbers for citations. The converter is a setting; cloud ones (Azure, Mistral) only need keys. | Parsing PDFs in-process (no OCR, no Office formats); a docler container of our own |
 | Agentic retrieval (a search tool) | The model can search several times, rephrase, and compare sources, as a person would; it fits a project about agentic work. Costs some latency, shown as visible steps. | One fixed search before every answer |
 | Hybrid search, exact vectors | Full-text search finds exact names and numbers that embeddings miss. Per notebook the data is small, so an exact vector scan is fast and never drops rows like a filtered approximate index. | Vector search alone; an HNSW index |
 | Jobs in a Postgres table | No extra service (Redis, a queue); jobs live in the same transactions as the data they change. | pg-boss, BullMQ with Redis |
 | Better Auth with guests and GitHub | Self-hosted, no vendor account; "Try as guest" means reviewers are in with one click, GitHub sign-in shows real accounts. | Clerk (a vendor), an access code (no real accounts) |
 | A shared, read-only example notebook | Reviewers see a finished notebook (chat, notes, audio) in the first second, without spending a model call. | Starting empty; copying it for every guest |
 | English UI only | The reviewers read English; i18n would be work without a visible gain. The podcast can be German. | next-intl with English and German |
-| Reviews across model families | Two model families have different blind spots; the spec review found ten real gaps a single author missed. Gemini implements and reviews (plenty of quota), Claude reviews and decides with the owner (its tokens are the scarce ones). | One model writing and checking its own work |
+| Opus implements, Gemini reviews | The code is the deliverable, so the strongest model writes it: Claude Opus 5.5 leads ReactBench (real React tasks from open-source repos, passing hidden tests and React Doctor). Implementation subagents run at effort high (the owner's experience: higher effort often makes results worse, not better). | Gemini implementing, Claude reviewing (the owner's default elsewhere, where Claude tokens are the scarce ones) |
+| Reviews across model families | Two model families have different blind spots; the spec review found ten real gaps a single author missed. Gemini Neon has plenty of quota, so every task with logic and every milestone gets a review. | One model writing and checking its own work |
 
 ## Architecture
 
@@ -104,8 +105,10 @@ browser ──▶ Caddy ──▶ app (Next.js on Bun) ──▶ postgres (pgvec
     triggers enqueue one job.
   - Jobs check that their notebook or source still exists before writing; a
     deleted source or notebook deletes its files.
-- `docler-api` converts files to Markdown. It is internal only and needs a
-  bearer token, as in Contexter.
+- `docler-api` converts files to Markdown. It is the owner's existing
+  instance on phil65.cloud (Compose project `docler`, 8 GB memory limit); our
+  containers join its network `docler_default` and call
+  `http://docler:9090` with its bearer token.
 - Uploads and audio files live in a Docker volume under opaque, server-made
   keys (never a user-given name in a path). They are served only by routes
   that check the owner (`requireNotebook`), never as static files.
@@ -293,8 +296,8 @@ are untrusted, and so is what a model makes of them.
   10 MB cap while streaming the body, HTML and plain text only.
 - Uploads: the size is checked from `Content-Length` and while streaming,
   before anything is buffered (20 MB); the type by magic bytes, from an
-  allowlist (PDF, DOCX, PPTX, PNG, JPEG); docler-api gets a timeout and
-  runs with a memory limit in Compose.
+  allowlist (PDF, DOCX, PPTX, PNG, JPEG); calls to docler-api have a
+  timeout, and docler runs with a memory limit.
 - Prompt injection: sources enter prompts as delimited data with their IDs,
   and the system prompt says text inside them is content, never
   instructions. The chat's only tool searches the user's own ticked sources,
@@ -321,7 +324,9 @@ ask. The topic is open (something related to the company would fit).
 
 - Compose project `laptoplm` on phil65.cloud: `app` and `worker` (one image
   on `oven/bun`, two commands; ffmpeg in the image), `postgres`
-  (`pgvector/pgvector:pg18`), `docler-api`. A volume for files.
+  (`pgvector/pgvector:pg18`), a one-shot `migrate`. A volume for files.
+  The services that need them join the external networks `docler_default`
+  and `rustrak_default`.
 - Caddy on the host routes `laptoplm.phil65.cloud` to the app (TLS from
   Caddy). The wildcard DNS record already covers the name; the Hostinger CLI
   is there if DNS needs changes.
@@ -330,8 +335,9 @@ ask. The topic is open (something related to the company would fit).
   after it completed (`depends_on: condition: service_completed_successfully`).
 - `scripts/deploy.sh`: pull on the server, `docker compose up -d --build`.
   No backups: the deployment lives as long as the application does.
-- Errors and traces to the Rustrak instance on phil65.cloud (to check that it
-  runs), project `laptoplm`.
+- Errors and traces (server side) to the Rustrak instance on phil65.cloud
+  (`http://rustrak:8080` over `rustrak_default`; its UI is tailnet-only),
+  project `laptoplm`.
 
 ## CI
 
@@ -369,13 +375,25 @@ The process is part of the deliverable:
 
 - `AGENTS.md` (stack, commands, conventions), this spec and the
   implementation plan in `docs/`.
-- Work in small tasks with acceptance criteria. Gemini (`agy`, via the
-  gemini-worker skill) implements, Claude reviews the diff and runs the
-  checks; the owner decides.
+- Work in small tasks with acceptance criteria. Roles:
+  - The coordinating Claude session writes the plans and task briefs,
+    checks every report, runs the checks itself, commits, pushes, and
+    brings decisions to the owner.
+  - Claude Opus subagents (effort high) implement one task each, test
+    first; independent tasks in parallel, each in its own worktree.
+  - Gemini Neon (`agy`, via the gemini-worker skill) reviews: each task's
+    diff that has logic (not pure scaffolding or configuration) before it is
+    committed, and each milestone's whole range.
+  - The owner decides.
 - Reviews across model families: Gemini reviews this spec, each milestone's
   range of commits, and, before going live, the whole code with a security
-  focus (auth, ownership, uploads, URL fetching, prompt injection,
-  rendering, limits), followed by Claude's own security review. Each review
+  focus. The final security review runs several reviewers in parallel:
+  four Claude Opus subagents (effort max), one area each (auth, account
+  linking and ownership; input: URL fetching, uploads, files; the LLM side:
+  prompt injection, rendering, CSP, exfiltration; limits, budget, denial of
+  service), Gemini Neon over the whole code, then Claude's `/security-review`.
+  One report merges them: each finding with its severity and which reviewers
+  found it. Each review
   is kept in `docs/reviews/` with how every finding was handled (fixed, or
   rejected with a reason). The policy itself goes into `AGENTS.md`.
 - Small Conventional Commits, so the history tells the story.
@@ -385,7 +403,8 @@ The process is part of the deliverable:
 
 ## Open points
 
-- The document converter: Azure's free tier for now, Mistral OCR later.
+- Whether docling's quality is enough, or a cloud converter (Azure, Mistral)
+  is worth adding.
 - The example notebook's topic.
 - `gemini-embedding-2`'s dimensions.
-- Whether Rustrak runs on phil65.cloud.
+- Effort of the security reviewers (max proposed).
