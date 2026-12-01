@@ -68,8 +68,8 @@ export function newBoundary(): string {
   return randomBytes(8).toString("hex");
 }
 
-// The boundary can't appear inside the data (it would be one way to close a block).
-function without(text: string, boundary: string): string {
+/** Data without the boundary: inside it, the boundary would be one way to close a block. */
+export function withoutBoundary(text: string, boundary: string): string {
   return text.replaceAll(new RegExp(boundary, "gi"), "");
 }
 
@@ -91,10 +91,10 @@ export function summaryPrompt(input: SummaryInput, boundary = newBoundary()): st
   const text = truncated ? boundedPrefix(input.text, MAX_SOURCE_CHARS) : input.text;
   return [
     `<metadata-${boundary}>`,
-    without(meta.join("\n"), boundary),
+    withoutBoundary(meta.join("\n"), boundary),
     `</metadata-${boundary}>`,
     `<source-${boundary}>`,
-    without(text, boundary),
+    withoutBoundary(text, boundary),
     `</source-${boundary}>`,
     truncated ? "(The source continues; this is its beginning.)" : "",
   ]
@@ -102,7 +102,8 @@ export function summaryPrompt(input: SummaryInput, boundary = newBoundary()): st
     .join("\n");
 }
 
-function unique(values: string[], max: number, cap: number): string[] {
+/** One-line strings, each capped at `max` code points, no repeats, at most `cap`. */
+export function cleanList(values: string[], max: number, cap: number): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const value of values) {
@@ -119,8 +120,8 @@ function unique(values: string[], max: number, cap: number): string[] {
 export function cleanSummary(raw: RawSummary): SourceSummary {
   return {
     summary: cleanText(raw.summary, MAX_SUMMARY) ?? "",
-    topics: unique(raw.topics, MAX_TOPIC, MAX_TOPICS),
-    questions: unique(raw.questions, MAX_QUESTION, MAX_QUESTIONS),
+    topics: cleanList(raw.topics, MAX_TOPIC, MAX_TOPICS),
+    questions: cleanList(raw.questions, MAX_QUESTION, MAX_QUESTIONS),
   };
 }
 

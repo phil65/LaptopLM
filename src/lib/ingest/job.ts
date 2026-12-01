@@ -2,7 +2,6 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-import { APICallError, RetryError } from "ai";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 
@@ -24,6 +23,7 @@ import {
 } from "./extract";
 import { cleanText, MAX_TITLE } from "./extract/meta";
 import { hostOf } from "./extract/url";
+import { modelFailure, UNAVAILABLE } from "./model-failure";
 import { INGEST, summarizeWhenSettled } from "./queue";
 import { labelFor } from "./page-labels";
 import { pageMap } from "./pages";
@@ -48,7 +48,7 @@ export const MESSAGES = {
   embedBusy: "Indexing this source failed, try again.",
   summaryBusy: "Summarizing this source failed, try again.",
   rejected: "This source couldn't be processed.",
-  unavailable: "The AI service is unavailable right now, try again later.",
+  unavailable: UNAVAILABLE,
   timeout: "Processing this source took too long, try again.",
   interrupted: "Processing this source was interrupted, try again.",
   unexpected: "Something went wrong while processing this source, try again.",
@@ -166,34 +166,6 @@ async function duplicateOf(
   return found?.title ?? null;
 }
 
-// Rejections of the request itself, the input's fault: the same source fails again.
-const INPUT_REJECTED = new Set([400, 413, 422]);
-// Gemini answers an invalid API key with 400, not 401.
-const KEY_PROBLEM = /api[ _-]?key/i;
-
-// A model call that failed: the provider's words stay in the log (they name models,
-// quotas, request IDs). A request refused for its input (400, 413, 422) fails the same way
-// again. The provider's other refusals (a key, billing, a model ID: 401, 402, 403, 404)
-// are no fault of the source: retried, and reported, since someone has to fix them. Rate
-// limits, server errors and invalid answers may pass on the next attempt. An abort is
-// the job's own (shutdown, timeout, lost lease) and goes up as it is.
-function modelFailure(error: unknown, busy: string, signal: AbortSignal): unknown {
-  if (signal.aborted || error instanceof JobError) return error;
-  const cause = RetryError.isInstance(error) ? error.lastError : error;
-  console.warn(`Ingestion: a model call failed (${busy})`, cause);
-  if (APICallError.isInstance(cause) && cause.statusCode !== undefined) {
-    const status = cause.statusCode;
-    const aboutKey = KEY_PROBLEM.test(`${cause.message} ${cause.responseBody ?? ""}`);
-    if (INPUT_REJECTED.has(status) && !aboutKey) {
-      return new JobError(MESSAGES.rejected, { retryable: false, cause });
-    }
-    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-      return new JobError(MESSAGES.unavailable, { retryable: true, report: true, cause });
-    }
-  }
-  return new JobError(busy, { retryable: true, cause });
-}
-
 /** What the user sees when a source's job failed for good. */
 export function failureMessage(failure: JobFailure): string {
   switch (failure.kind) {
@@ -275,7 +247,7 @@ export function createIngestJob(deps: IngestDeps = {}) {
           // Stopped because the other one failed: that one's error is the job's.
           if (sibling.signal.aborted) throw error;
           sibling.abort();
-          throw modelFailure(error, busy, signal);
+          throw modelFailure(error, { busy, rejected: MESSAGES.rejected }, signal);
         });
       const [embeddings, summary] = await Promise.all([
         settle(
