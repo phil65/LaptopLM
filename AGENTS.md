@@ -119,8 +119,11 @@ Those marked (lint) are checked; the rest is on you and the reviews.
 
 ## Roles and reviews
 
-- The coordinating Claude session plans, writes task briefs, checks every
-  report, runs the checks, commits and pushes, and asks the owner.
+- The owner talks only to the coordinating Claude session (Opus, effort
+  high). It plans, writes task briefs, checks every report (reports are
+  claims: rerun the checks, read the diff), triages review findings, commits,
+  pushes, deploys, and asks the owner. The full working model, with a
+  diagram, is in the spec's "How it's built".
 - Claude Opus subagents (effort high) implement one task each. Parallel
   tasks never touch the same files.
 - Gemini Neon (`agy`, via the gemini-worker skill) reviews each task's diff
