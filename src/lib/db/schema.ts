@@ -2,7 +2,7 @@
 // options in src/lib/auth/server.ts: anonymous plugin, rate limits in the database), with
 // one change: timestamps are `timestamptz` (instants, independent of the server's and the
 // session's time zone). Regenerate when plugins or Better Auth change, and keep that
-// change. Our own tables come with the tasks that need them (`notebook` in 0.5).
+// change. Our own tables follow them, each added with the task that needs it.
 import { relations } from "drizzle-orm";
 import {
   pgTable,
@@ -12,6 +12,7 @@ import {
   boolean,
   integer,
   index,
+  uuid,
 } from "drizzle-orm/pg-core";
 
 export const user = pgTable("user", {
@@ -110,3 +111,28 @@ export const accountRelations = relations(account, ({ one }) => ({
     references: [user.id],
   }),
 }));
+
+// Our tables. Each references its owner with ON DELETE CASCADE: when a guest links an
+// account, the anonymous plugin deletes the guest, so a table that moveGuestData()
+// (src/lib/notebooks/link.ts) misses loses its rows, which a test sees, rather than the
+// OAuth callback failing on a foreign key.
+
+export const notebook = pgTable(
+  "notebook",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default("Untitled notebook"),
+    emoji: text("emoji").notNull().default("📓"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [index("notebook_owner_id_idx").on(table.ownerId)],
+);
+
+export type Notebook = typeof notebook.$inferSelect;

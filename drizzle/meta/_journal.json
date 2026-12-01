@@ -15,6 +15,13 @@
       "when": 1796142897376,
       "tag": "0001_steep_snowbird",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796144112474,
+      "tag": "0002_silent_sentinels",
+      "breakpoints": true
     }
   ]
 }

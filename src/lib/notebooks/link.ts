@@ -1,0 +1,34 @@
+import { eq, sql } from "drizzle-orm";
+
+import { getDb, schema, type Db } from "@/lib/db";
+
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+// A guest who signs in keeps what they made: called from the anonymous plugin's
+// onLinkAccount (src/lib/auth/server.ts), before the plugin deletes the guest, whose rows
+// would otherwise go with it (ON DELETE CASCADE). Into a new account or an existing one.
+//
+// What moves, as later milestones add it:
+// - notebooks (here); sources, chunks, notes, chat messages, audio overviews and studio
+//   outputs hang off a notebook and follow it;
+// - queued jobs that name a user (M1, the job queue): moved here, or they'd run for a
+//   user that no longer exists;
+// - usage rows (M6, usage and budget): moved here, so a guest can't reset their quotas
+//   by signing in.
+//
+// One transaction: a guest ends up with all of it moved or none. Pass `tx` to make it part
+// of a larger one.
+export async function moveGuestData(
+  fromUserId: string,
+  toUserId: string,
+  tx?: Tx,
+): Promise<void> {
+  if (!tx) return getDb().transaction((own) => moveGuestData(fromUserId, toUserId, own));
+
+  await tx
+    .update(schema.notebook)
+    // updatedAt as it was (the column would otherwise take $onUpdate's now()): moving
+    // isn't a change, and the home grid keeps its order.
+    .set({ ownerId: toUserId, updatedAt: sql`${schema.notebook.updatedAt}` })
+    .where(eq(schema.notebook.ownerId, fromUserId));
+}

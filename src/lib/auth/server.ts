@@ -5,6 +5,7 @@ import { anonymous } from "better-auth/plugins";
 
 import { getDb, schema, type Db } from "@/lib/db";
 import { authEnv, type AuthEnv } from "@/lib/env";
+import { moveGuestData } from "@/lib/notebooks/link";
 
 const HOUR = 60 * 60;
 
@@ -44,9 +45,21 @@ export function authOptions(env: AuthEnv, db: Db) {
       },
     },
     plugins: [
-      // Task 0.5 adds `onLinkAccount`: it moves the guest's notebooks to the account they
-      // sign in with, before the plugin deletes the anonymous user.
-      anonymous(),
+      anonymous({
+        // A guest signing in (GitHub, a new or an existing account) keeps their
+        // notebooks. Runs after the new user is committed and before the plugin deletes
+        // the guest (the default, kept); if it throws, the sign-in fails and the guest
+        // stays as they were.
+        onLinkAccount: async ({ anonymousUser, newUser }) => {
+          // The plugin calls this for these too, then keeps the guest: nothing to move.
+          if (newUser.user.id === anonymousUser.user.id || newUser.user.isAnonymous)
+            return;
+          // On this instance's pool (tests pass their own), in a transaction of its own.
+          await db.transaction((tx) =>
+            moveGuestData(anonymousUser.user.id, newUser.user.id, tx),
+          );
+        },
+      }),
       // Last, as Better Auth asks: it copies the Set-Cookie headers of calls made in
       // server actions into Next's cookie store.
       nextCookies(),

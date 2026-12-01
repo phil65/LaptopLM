@@ -1,0 +1,199 @@
+"use client";
+
+import { Ellipsis, Pencil, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { useState, useTransition, type FormEvent } from "react";
+import { toast } from "sonner";
+
+import { deleteNotebookAction, renameNotebookAction } from "@/app/actions/notebooks";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { callAction } from "@/lib/call-action";
+
+export type NotebookCardData = {
+  id: string;
+  title: string;
+  emoji: string;
+  // Formatted on the server: the same text on both sides of hydration.
+  date: string;
+};
+
+export function NotebookCard({ notebook }: { notebook: NotebookCardData }) {
+  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
+
+  return (
+    <div className="group relative">
+      <Link
+        href={`/notebooks/${notebook.id}`}
+        className="flex h-44 flex-col rounded-2xl border bg-card p-4 transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <span className="text-4xl leading-none" aria-hidden="true">
+          {notebook.emoji}
+        </span>
+        <span className="mt-auto line-clamp-2 text-lg leading-snug font-medium break-words">
+          {notebook.title}
+        </span>
+        {/* M1 adds sources; the count comes from listNotebooks then. */}
+        <span className="mt-1 text-xs text-muted-foreground">
+          {notebook.date} · 0 sources
+        </span>
+      </Link>
+
+      {/* Outside the link: a button inside an <a> is invalid and would navigate. Not
+          modal, so the dialog it opens gets the focus and pointer events cleanly. */}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="absolute top-2 right-2 rounded-full"
+            aria-label={`Actions for ${notebook.title}`}
+          >
+            <Ellipsis />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => setDialog("rename")}>
+            <Pencil />
+            Rename
+          </DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}>
+            <Trash2 />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <RenameDialog
+        notebook={notebook}
+        open={dialog === "rename"}
+        onOpenChange={(open) => setDialog(open ? "rename" : null)}
+      />
+      <DeleteDialog
+        notebook={notebook}
+        open={dialog === "delete"}
+        onOpenChange={(open) => setDialog(open ? "delete" : null)}
+      />
+    </div>
+  );
+}
+
+type DialogProps = {
+  notebook: NotebookCardData;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+function RenameDialog({ notebook, open, onOpenChange }: DialogProps) {
+  const [isPending, startTransition] = useTransition();
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = String(new FormData(event.currentTarget).get("title") ?? "");
+    startTransition(async () => {
+      const result = await callAction(() =>
+        renameNotebookAction({ id: notebook.id, title }),
+      );
+      if (!result.ok) {
+        toast.error(result.error);
+        // Deleted meanwhile (another tab): the action refreshed home, so the card goes;
+        // otherwise the dialog stays for another try.
+        if ("notFound" in result && result.notFound) onOpenChange(false);
+        return;
+      }
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form onSubmit={submit} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Rename notebook</DialogTitle>
+            <DialogDescription className="sr-only">
+              Give the notebook a new title.
+            </DialogDescription>
+          </DialogHeader>
+          {/* Keyed by open: each opening starts from the current title. */}
+          <Input
+            key={String(open)}
+            name="title"
+            defaultValue={notebook.title}
+            aria-label="Title"
+            maxLength={200}
+            required
+            autoFocus
+          />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={isPending}>
+              {isPending ? "Saving…" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DeleteDialog({ notebook, open, onOpenChange }: DialogProps) {
+  const [isPending, startTransition] = useTransition();
+
+  function confirm() {
+    startTransition(async () => {
+      const result = await callAction(
+        () => deleteNotebookAction({ id: notebook.id }),
+        "Couldn't delete, try again",
+      );
+      if (!result.ok) {
+        toast.error(result.error);
+        // Already gone (another tab): the action refreshed home, so the card goes too.
+        if ("notFound" in result && result.notFound) onOpenChange(false);
+        return;
+      }
+      onOpenChange(false);
+      toast.success(`Deleted "${notebook.title}"`);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete notebook?</DialogTitle>
+          <DialogDescription>
+            “{notebook.title}” and everything in it will be deleted. This can't be undone.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
+          <Button variant="destructive" disabled={isPending} onClick={confirm}>
+            {isPending ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
