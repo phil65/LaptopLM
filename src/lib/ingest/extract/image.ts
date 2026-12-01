@@ -1,12 +1,11 @@
 import "server-only";
 
-import { APICallError, RetryError } from "ai";
-
 import type { GenerateOptions } from "@/lib/ai";
 import { generateText } from "@/lib/ai";
 import type { SniffedType } from "@/lib/sniff";
 import { CONTENT_TYPES } from "@/lib/sniff";
 
+import { modelFailure } from "../model-failure";
 import { ExtractionError } from "./meta";
 
 // Images (uploaded, or what a URL turned out to be) become Markdown through Gemini: docler's
@@ -58,27 +57,6 @@ export function unfence(text: string): string {
   return inner.trim();
 }
 
-// The provider's own words stay in the log: they name models, quotas and request IDs.
-function failure(error: unknown): ExtractionError {
-  const cause = RetryError.isInstance(error) ? error.lastError : error;
-  console.warn("Could not transcribe an image", cause);
-  if (APICallError.isInstance(cause)) {
-    const status = cause.statusCode;
-    // The request itself was refused (a broken or unsupported image, too large): the
-    // same image fails again. Rate limits and server errors may pass later.
-    if (
-      status !== undefined &&
-      status >= 400 &&
-      status < 500 &&
-      status !== 408 &&
-      status !== 429
-    ) {
-      return new ExtractionError(IMAGE_MESSAGES.unreadable, { cause });
-    }
-  }
-  return new ExtractionError(IMAGE_MESSAGES.busy, { retryable: true, cause });
-}
-
 export async function transcribeImage(
   bytes: Uint8Array,
   type: SniffedType,
@@ -118,7 +96,14 @@ export async function transcribeImage(
         cause: error,
       });
     }
-    throw failure(error);
+    // As every model call on untrusted input fails a job: the image's fault (400, 413,
+    // 422) for good, the service's (a key, billing, a model ID) retried and reported, the
+    // rest retried. The provider's words stay in the log.
+    throw modelFailure(
+      error,
+      { busy: IMAGE_MESSAGES.busy, rejected: IMAGE_MESSAGES.unreadable },
+      signal,
+    );
   }
   // Gemini's Markdown is untrusted like the image: index.ts sanitizes it with the rest.
   const markdown = unfence(text);

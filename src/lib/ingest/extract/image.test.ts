@@ -13,6 +13,9 @@ import {
   transcribeImage,
   unfence,
 } from "./image";
+import { JobError } from "@/lib/jobs/registry";
+
+import { UNAVAILABLE } from "../model-failure";
 import { ExtractionError } from "./meta";
 
 type CallOptions = Parameters<MockLanguageModelV4["doGenerate"]>[0];
@@ -99,9 +102,12 @@ describe("transcribeImage", () => {
   });
 });
 
-const apiError = (statusCode: number) =>
+const apiError = (
+  statusCode: number,
+  message = "Provider says: quota project 1234 exceeded",
+) =>
   new APICallError({
-    message: "Provider says: quota project 1234 exceeded",
+    message,
     url: "https://generativelanguage.example/v1",
     requestBodyValues: {},
     statusCode,
@@ -129,10 +135,31 @@ describe("transcribeImage: failures (review 5)", () => {
       const error = await transcribeImage(PNG, "png", {
         generate: () => Promise.reject(apiError(status)),
       }).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(ExtractionError);
+      expect(error).toBeInstanceOf(JobError);
       expect((error as ExtractionError).message).toBe(message);
       expect((error as ExtractionError).retryable).toBe(retryable);
       expect((error as ExtractionError).message).not.toContain("quota");
+    },
+  );
+
+  test.each([
+    [401, "quota"],
+    [403, "quota"],
+    [404, "quota"],
+    [400, "API key not valid. Please pass a valid API key."],
+  ])(
+    "HTTP %d (%s): the service's fault, not the image's: retried and reported (M1 review)",
+    async (status, providerMessage) => {
+      using _ = spyOn(console, "warn").mockImplementation(() => {});
+      const error = await transcribeImage(PNG, "png", {
+        generate: () => Promise.reject(apiError(status, providerMessage)),
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(JobError);
+      expect(error).toMatchObject({
+        message: UNAVAILABLE,
+        retryable: true,
+        report: true,
+      });
     },
   );
 
