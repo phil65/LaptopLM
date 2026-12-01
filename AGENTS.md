@@ -124,5 +124,9 @@ Those marked (lint) are checked; the rest is on you and the reviews.
 
 ## Commits
 
-Conventional Commits, small, one task or fix each; the coordinator commits.
+Conventional Commits, small, one task or fix each; the coordinator commits,
+straight to `main` (trunk-based, no feature branches or pull requests: the
+review before each commit, the hook and CI are the safety; the spec's
+Decisions table says why). Parallel agents work in worktrees that are
+merged back right after their task.
 The pre-commit hook runs lint, format and the type check.
