@@ -24,9 +24,13 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- Deploying M1's milestone fixes and rerunning the production smoke test.
-- Next: M2 task 2.0 (schema, `streamChat` in `src/lib/ai`, the mock's tool
-  contract), then 2.1 ∥ 2.2 in worktrees.
+- M1's fixes are deployed (`ad4fcc2`, production smoke test green), but CI's
+  E2E failed on it: two new tests in `e2e/sources-edges.e2e.ts` (the
+  signed-out and load-error alerts) time out on the runner. The UI-fix agent
+  is finding the cause in the worktree `~/dev/.laptoplm-worktrees/e2e-fix`
+  (branch `e2e-flake-fix`); merge after review, then confirm CI green.
+- M2 task 2.0 (schema, `streamChat`, the mock's tool contract) is being
+  implemented directly in `main`. Next: 2.1 ∥ 2.2 in worktrees.
 
 ## How to work here (what proved itself)
 
