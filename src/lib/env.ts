@@ -31,3 +31,20 @@ export const storageEnv = lazyEnv(
     STORAGE_DIR: z.string().min(1).default("./.data/files"),
   }),
 );
+
+export const authEnv = lazyEnv(
+  "auth",
+  z.object({
+    // Signs session cookies and encrypts OAuth tokens: `openssl rand -hex 32`.
+    BETTER_AUTH_SECRET: z.string().min(32),
+    // The public origin (OAuth callbacks, trusted origins): https://laptoplm.phil65.cloud.
+    BETTER_AUTH_URL: z.url({ protocol: /^https?$/ }),
+    GITHUB_CLIENT_ID: z.string().min(1),
+    GITHUB_CLIENT_SECRET: z.string().min(1),
+    // New guests per client IP and hour: guests can't be minted to get around the
+    // per-user quotas. E2E runs set a high value.
+    GUEST_SIGNINS_PER_HOUR: z.coerce.number().int().positive().default(5),
+  }),
+);
+
+export type AuthEnv = ReturnType<typeof authEnv>;
