@@ -1,6 +1,6 @@
 "use client";
 
-import { FileUp, Plus } from "lucide-react";
+import { CircleAlert, FileUp, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState, type DragEvent } from "react";
 
@@ -26,13 +26,14 @@ function filesOverPanel(event: DragEvent): boolean {
 // The left column: the list, or one source in its place; the whole panel takes dropped
 // files (NotebookLM's too), which upload as the dialog's Upload tab shows.
 export function SourcesPanel() {
-  const { data, loadError, openAdd, upload } = useWorkspace();
+  const { data, loadError, mutate, openAdd, upload } = useWorkspace();
   const [openId, setOpenId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses: counted, the zone
   // shows until the pointer has left the panel itself.
   const depth = useRef(0);
-  const gone = loadError instanceof FetchError && loadError.status === 404;
+  const status = loadError instanceof FetchError ? loadError.status : null;
+  const gone = status === 404;
   const count = data.sources.length;
 
   return (
@@ -68,6 +69,37 @@ export function SourcesPanel() {
         <h2 className="text-sm font-medium">Sources</h2>
         {count > 0 && <span className="text-xs text-muted-foreground">{count}</span>}
       </div>
+      {/* The list below is the last one loaded; polling waits until a load works. */}
+      {loadError && !gone && (
+        <p
+          role="alert"
+          className="flex items-center gap-2 border-b bg-destructive/5 px-5 py-2 text-xs"
+        >
+          <CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
+          {status === 401 ? (
+            <>
+              <span className="flex-1">You're signed out.</span>
+              <Link
+                href="/sign-in"
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Sign in
+              </Link>
+            </>
+          ) : (
+            <>
+              <span className="flex-1">Couldn't load the sources.</span>
+              <button
+                type="button"
+                onClick={() => void mutate()}
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Try again
+              </button>
+            </>
+          )}
+        </p>
+      )}
       {gone ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <p className="text-sm text-muted-foreground">This notebook no longer exists.</p>

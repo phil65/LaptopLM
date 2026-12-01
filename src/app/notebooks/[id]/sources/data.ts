@@ -36,6 +36,11 @@ export async function fetchJson<T>(url: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** Whether SWR tries a failed load again: not signed out (401) or gone (404). */
+export function retryLoad(error: unknown): boolean {
+  return !(error instanceof FetchError && (error.status === 401 || error.status === 404));
+}
+
 export function isPending(status: SourceStatus): boolean {
   return status === "queued" || status === "processing";
 }

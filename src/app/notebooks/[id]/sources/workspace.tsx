@@ -17,7 +17,14 @@ import useSWR, { type KeyedMutator } from "swr";
 import type { SourceActionResult } from "@/app/actions/sources";
 import { callAction } from "@/lib/call-action";
 
-import { fetchJson, panelInterval, panelKey, precheckFile, type PanelData } from "./data";
+import {
+  fetchJson,
+  panelInterval,
+  panelKey,
+  precheckFile,
+  retryLoad,
+  type PanelData,
+} from "./data";
 import { uploadFile } from "./upload";
 
 // The notebook's client state, shared by the sources panel and the chat column: the
@@ -89,6 +96,8 @@ export function NotebookWorkspace({
   const { data, error, mutate } = useSWR(panelKey(notebookId), fetchJson<PanelData>, {
     fallbackData: initial,
     refreshInterval: interval,
+    // A failed load is shown (SourcesPanel); signed out or gone, asking again won't help.
+    shouldRetryOnError: retryLoad,
     isPaused: () => saving.current > 0,
   });
   const nextInterval = panelInterval(data);

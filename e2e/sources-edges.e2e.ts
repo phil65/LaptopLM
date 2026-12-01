@@ -1,6 +1,6 @@
 import type { Page, Route } from "@playwright/test";
 
-import { expect, guestNotebook, test } from "./fixtures";
+import { expect, guestNotebook, test, whenHydrated } from "./fixtures";
 
 // The sources panel's edge cases from the M1 UI review
 // (docs/reviews/2026-12-01-m1-milestone-ui.md): events through the dialog's portal,
@@ -135,6 +135,62 @@ test("a checkbox clicked while Select all saves keeps its state", async ({ page 
   await page.unroute(/\/notebooks\/[0-9a-f-]{36}$/);
   await page.reload();
   await expect(alpha).toBeChecked();
+});
+
+// SWR reloads the list when the window gets the focus: once the panel has hydrated and
+// committed (a frame later), so its hooks listen.
+async function focusWindow(page: Page): Promise<void> {
+  await whenHydrated(panels(page).sources.getByRole("button", { name: "Add sources" }));
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+      }),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+test("signed out while the panel is open: it says so and stops asking", async ({
+  page,
+}) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  let polls = 0;
+  page.on("request", (request) => {
+    if (/\/api\/notebooks\/[^/]+\/sources$/.test(new URL(request.url()).pathname)) {
+      polls++;
+    }
+  });
+
+  await page.context().clearCookies();
+  await focusWindow(page);
+  const alert = sources.getByRole("alert");
+  await expect(alert).toContainText("You're signed out");
+  await expect(alert.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+    "href",
+    "/sign-in",
+  );
+  const after = polls;
+  // SWR's first retry after an error comes within 7.5 s; a 401 isn't retried.
+  await page.waitForTimeout(8000);
+  expect(polls).toBe(after);
+});
+
+test("a server error while polling shows, and Try again loads the list", async ({
+  page,
+}) => {
+  await guestNotebook(page);
+  const { sources } = panels(page);
+  const list = /\/api\/notebooks\/[0-9a-f-]{36}\/sources$/;
+  await page.route(list, (route) =>
+    route.fulfill({ status: 500, json: { error: "internal", message: "Boom" } }),
+  );
+  await focusWindow(page);
+  const alert = sources.getByRole("alert");
+  await expect(alert).toContainText("Couldn't load the sources");
+  await page.unroute(list);
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await expect(alert).toBeHidden();
 });
 
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({

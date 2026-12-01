@@ -42,8 +42,14 @@ export { expect };
 // tests the click often comes first. React marks every element it hydrated with its
 // fiber key: the button's own is the signal.
 export async function clickWhenHydrated(button: Locator): Promise<void> {
-  await expect(button).toBeVisible();
-  await button.evaluate(
+  await whenHydrated(button);
+  await button.click();
+}
+
+/** Resolves once React has hydrated the element. */
+export async function whenHydrated(locator: Locator): Promise<void> {
+  await expect(locator).toBeVisible();
+  await locator.evaluate(
     (element) =>
       new Promise<void>((resolve) => {
         const check = () => {
@@ -54,7 +60,6 @@ export async function clickWhenHydrated(button: Locator): Promise<void> {
         check();
       }),
   );
-  await button.click();
 }
 
 /** Signs in a new guest and creates a notebook; returns its ID. */
