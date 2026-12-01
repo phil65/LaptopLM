@@ -195,7 +195,18 @@ test("uploads above 10 MB reach the route whole", async ({ page, baseURL }) => {
     }),
     duplex: "half",
   };
-  const chunked = await fetch(new URL(uploadUrl, baseURL), init);
-  expect(chunked.status).toBe(413);
-  expect(await chunked.json()).toMatchObject({ error: "too-large" });
+  // The server answers 413 and stops reading at the cap; with megabytes still unsent,
+  // the socket may be reset before the client sees that answer. Either way the upload
+  // was refused, which is what this checks.
+  const chunked = await fetch(new URL(uploadUrl, baseURL), init).catch(
+    (error: unknown) => {
+      const code = (error as { cause?: { code?: string } }).cause?.code;
+      expect(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"]).toContain(code);
+      return null;
+    },
+  );
+  if (chunked) {
+    expect(chunked.status).toBe(413);
+    expect(await chunked.json()).toMatchObject({ error: "too-large" });
+  }
 });
