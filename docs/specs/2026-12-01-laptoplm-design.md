@@ -439,35 +439,61 @@ workflows move to GitHub's runners first.
 
 ## How it's built
 
-The process is part of the deliverable:
+The process is part of the deliverable. Who works with whom:
 
-- `AGENTS.md` (stack, commands, conventions), this spec and the
-  implementation plan in `docs/`.
-- Work in small tasks with acceptance criteria. Roles:
-  - The coordinating Claude session writes the plans and task briefs,
-    checks every report, runs the checks itself, commits, pushes, and
-    brings decisions to the owner.
-  - Claude Opus subagents (effort high) implement one task each, test
-    first; independent tasks in parallel, each in its own worktree.
-  - Gemini Neon (`agy`, via the gemini-worker skill) reviews: each task's
-    diff that has logic (not pure scaffolding or configuration) before it is
-    committed, and each milestone's whole range.
-  - The owner decides.
-- Reviews across model families: Gemini reviews this spec, each milestone's
-  range of commits, and, before going live, the whole code with a security
-  focus. The final security review runs several reviewers in parallel:
-  four Claude Opus subagents (effort xhigh), one area each (auth, account
-  linking and ownership; input: URL fetching, uploads, files; the LLM side:
-  prompt injection, rendering, CSP, exfiltration; limits, budget, denial of
-  service), Gemini Neon over the whole code, then Claude's `/security-review`.
-  One report merges them: each finding with its severity and which reviewers
-  found it. Each review
-  is kept in `docs/reviews/` with how every finding was handled (fixed, or
-  rejected with a reason). The policy itself goes into `AGENTS.md`.
-- Small Conventional Commits, so the history tells the story.
-- A README section "How this was built": tools, workflow (spec, plan, tasks,
-  review), what the agents did, what the owner decided, what went wrong and
-  how it was caught. It is also the outline of the Loom video.
+```mermaid
+flowchart LR
+  owner([Owner]) <-->|decisions, approvals| coord[Coordinator<br/>Claude Opus 5.5, high]
+  coord -->|task brief| impl[Implementers<br/>Claude Opus, high<br/>in parallel, own worktrees]
+  impl -->|report + diff| coord
+  coord -->|diff| gem[Reviewer<br/>Gemini 4 Neon, high]
+  gem -->|findings| coord
+  coord -->|triaged findings| impl
+  coord -->|research brief| res[Researchers<br/>Claude Opus, medium]
+  res -->|notes, source lists| coord
+  coord -->|commit, push, deploy| repo[(main, CI, phil65.cloud)]
+```
+
+- **The owner talks only to the coordinator.** The coordinator (the main
+  Claude Code session, Opus 5.5, effort high) writes the spec, the plans and
+  every task brief, dispatches the agents, checks each report (a report is a
+  claim: the coordinator reruns the checks and reads the diff), triages
+  review findings, commits, pushes, deploys, and brings every decision that
+  is the owner's to the owner.
+- **Implementers:** Claude Opus subagents at effort high (the owner's
+  experience: higher effort makes results worse, not better), one task each,
+  test first. Independent tasks run in parallel, each in its own git
+  worktree, and are merged back into `main` right after their review.
+- **Reviews, triggered by the coordinator:** Gemini 4 Neon (another model
+  family) reviews the spec and each plan before work starts, every task's
+  diff that has logic before it is merged, and every milestone's whole range
+  (split by area when it is too large). The coordinator triages each finding:
+  fixed by the same implementer in a second commit, or rejected with a reason
+  (often after checking the claim, which is sometimes wrong). Each review is
+  kept in `docs/reviews/` with its outcome table.
+- **Final security review** before the hand-off: four Claude Opus subagents
+  (effort xhigh), one area each (auth, account linking and ownership; input:
+  URL fetching, uploads, files; the LLM side: prompt injection, rendering,
+  CSP, exfiltration; limits, budget, denial of service), Gemini Neon over the
+  whole code, then Claude's `/security-review`; one merged report, each
+  finding with its severity and which reviewers found it.
+- **Browser testing by agents:** Playwright E2E tests run in CI on every
+  push; implementers check their UI in a real browser (`playwright-cli`)
+  before reporting; before the hand-off, an agent explores the deployed
+  product in a browser like a first-time user and reports what breaks or
+  confuses (task 7.5).
+- **Research agents** (Claude Opus, effort medium): the description of the
+  original product (`docs/research/2026-12-01-notebooklm.md`, read-only in
+  the owner's account) and the example notebooks' source lists.
+- **Outside this repository:** a bug found here in the owner's own
+  open-source library (docler's page numbers) was fixed there by Gemini
+  (implementer, as the owner's default for those repositories), reviewed by
+  the coordinator, released as docler 2.5.3 and deployed on the server.
+- Guardrails as code (the hook, lint and type rules, CI) and trunk-based
+  commits: see the Decisions table.
+- A README section "How this was built" tells the story with numbers (tasks,
+  reviews, findings fixed and rejected) and the notable catches; it is also
+  the outline of the Loom video.
 
 ## Open points
 
