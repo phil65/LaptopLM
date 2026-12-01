@@ -56,6 +56,27 @@ behind two modules: `db` (Drizzle on `Bun.sql`, else `postgres.js`) and
 `storage` (`Bun.file`/`Bun.write`, else `node:fs`). Nothing else imports
 `bun`.
 
+## Decisions
+
+Why the project looks the way it does, and what was considered instead.
+
+| Decision | Why | Instead of |
+| --- | --- | --- |
+| Bun for runtime, packages, tests, type checks and formatting | Agents work in loops of edit, check, test: the faster each check, the more loops per hour and the sooner a mistake shows. Bun installs, tests, type-checks (all cores) and formats in seconds, with one tool instead of five configs. It is also Anthropic's (acquired 2025), so it fits a project built with Claude. | Node with npm, Vitest, tsc, Prettier: slower and more configuration |
+| oxlint | Bun has no linter; oxlint is the fast one and needs almost no configuration. | ESLint |
+| Next.js full stack, TypeScript only | One language and one codebase for UI and API; the owner's daily stack (Contexter), so it can be explained in depth in the video. | A Python backend with a React frontend: two codebases, an API contract, two deploys |
+| Self-hosted on phil65.cloud with Docker Compose | The owner's server, no cost per request. The worker runs long jobs (OCR, a two-minute audio overview, ffmpeg), which serverless functions limit. | Vercel or similar: time limits for functions, a separate worker host anyway |
+| Self-hosted CI runner on phil65.cloud | No GitHub Actions minutes (they run out; the owner's did in November 2026), no cost, warm caches, so CI is fast too. The price: the repository stays private. | GitHub's runners |
+| Gemini as the default model, through the AI SDK | One API key covers chat, embeddings and two-speaker speech; cheap; a long context for studio texts over whole sources. It is also what NotebookLM runs on. The AI SDK keeps any other provider one setting away. | OpenRouter (no speech), a local model (slow on the server) |
+| docler-api for documents | The owner's own library, already running for Contexter: PDF, Office and images to Markdown, with OCR and page numbers for citations. The converter is a setting. | Parsing PDFs in-process (no OCR, no Office formats) |
+| Agentic retrieval (a search tool) | The model can search several times, rephrase, and compare sources, as a person would; it fits a project about agentic work. Costs some latency, shown as visible steps. | One fixed search before every answer |
+| Hybrid search, exact vectors | Full-text search finds exact names and numbers that embeddings miss. Per notebook the data is small, so an exact vector scan is fast and never drops rows like a filtered approximate index. | Vector search alone; an HNSW index |
+| Jobs in a Postgres table | No extra service (Redis, a queue); jobs live in the same transactions as the data they change. | pg-boss, BullMQ with Redis |
+| Better Auth with guests and GitHub | Self-hosted, no vendor account; "Try as guest" means reviewers are in with one click, GitHub sign-in shows real accounts. | Clerk (a vendor), an access code (no real accounts) |
+| A shared, read-only example notebook | Reviewers see a finished notebook (chat, notes, audio) in the first second, without spending a model call. | Starting empty; copying it for every guest |
+| English UI only | The reviewers read English; i18n would be work without a visible gain. The podcast can be German. | next-intl with English and German |
+| Reviews across model families | Two model families have different blind spots; the spec review found ten real gaps a single author missed. Gemini implements and reviews (plenty of quota), Claude reviews and decides with the owner (its tokens are the scarce ones). | One model writing and checking its own work |
+
 ## Architecture
 
 ```
