@@ -156,6 +156,10 @@ describe("adding sources", () => {
     );
     expect(untitled.title).toBe("First line with a tab");
     expect(firstLineTitle("a".repeat(100))).toBe(`${"a".repeat(79)}…`);
+    // A line of control characters only is no title; the next line is.
+    expect(firstLineTitle("\u0001\u0002\nReal heading\nBody")).toBe("Real heading");
+    expect(firstLineTitle("\u0001 \u007f")).toBe("Pasted text");
+    expect(firstLineTitle("  ## A\u0007title  ")).toBe("A title");
     expect(firstLineTitle("   ")).toBe("Pasted text");
     for (const input of [
       { text: "  \n " },
@@ -167,6 +171,27 @@ describe("adding sources", () => {
         ZodError,
       );
     }
+  });
+
+  test("NUL bytes: stripped from pasted text, a URL with a control character refused", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(
+      user.id,
+      notebook.id,
+      { text: "hello\u0000world\tand a tab" },
+      LIMITS,
+    );
+    expect(added.markdown).toBe("helloworld\tand a tab");
+    await expect(
+      addTextSource(user.id, notebook.id, { text: "\u0000 \u0000" }, LIMITS),
+    ).rejects.toThrow(ZodError);
+    for (const url of ["https://example.com/\u0000", "https://example.com/a\nb"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      await expect(addUrlSources(user.id, notebook.id, [url], LIMITS)).rejects.toThrow(
+        ZodError,
+      );
+    }
+    expect(await sourcesOf(notebook.id)).toHaveLength(1);
   });
 
   test("another user's notebook: not found", async () => {

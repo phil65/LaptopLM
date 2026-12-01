@@ -39,14 +39,21 @@ export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
 // What a handler throws to say how it failed: `message` is shown to the user (the job's
 // and usually the source's error), `retryable` false fails the job at once. Any other
-// error counts as transient and is retried.
+// error counts as transient and is retried. `report`: a failure that isn't the input's
+// fault but ours or a service's (a model provider refusing our key): the worker reports
+// it like an unforeseen error, so that someone looks.
 export class JobError extends Error {
   readonly retryable: boolean;
+  readonly report: boolean;
 
-  constructor(message: string, options: { retryable: boolean; cause?: unknown }) {
+  constructor(
+    message: string,
+    options: { retryable: boolean; report?: boolean; cause?: unknown },
+  ) {
     super(message, { cause: options.cause });
     this.name = "JobError";
     this.retryable = options.retryable;
+    this.report = options.report ?? false;
   }
 }
 

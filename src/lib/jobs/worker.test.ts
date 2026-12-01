@@ -170,6 +170,53 @@ describe("runJob", () => {
     expect(errors).toEqual([new Error("the hook itself failed")]);
   });
 
+  test("a JobError marked for reporting is reported, its outcome as its flags say", async () => {
+    const errors: unknown[] = [];
+    const thrown = new JobError("The AI service is unavailable", {
+      retryable: true,
+      report: true,
+    });
+    const registry = createRegistry([
+      defineJob({
+        type: "reported",
+        payload: z.object({}),
+        run: () => Promise.reject(thrown),
+      }),
+    ]);
+    await enqueue("reported", {});
+    expect(
+      await runJob(
+        await claimed(),
+        options({ registry, onError: (e) => errors.push(e) }),
+      ),
+    ).toBe("retrying");
+    expect(errors).toEqual([thrown]);
+  });
+
+  test("a job whose lease was lost isn't failed for good by the old worker: no onFailed", async () => {
+    const failures: unknown[] = [];
+    const registry = createRegistry([
+      defineJob({
+        type: "stolen",
+        payload: z.object({}),
+        run: async (_payload, { job }) => {
+          // Another worker took the job over meanwhile.
+          await getDb()
+            .update(schema.job)
+            .set({ lockedBy: crypto.randomUUID() })
+            .where(eq(schema.job.id, job.id));
+          throw new JobError("Gone", { retryable: false });
+        },
+        onFailed: async (_payload, failure) => {
+          failures.push(failure);
+        },
+      }),
+    ]);
+    await enqueue("stolen", {});
+    expect(await runJob(await claimed(), options({ registry }))).toBe("lost");
+    expect(failures).toEqual([]);
+  });
+
   test("a timeout aborts the handler and counts as a retryable failure", async () => {
     const registry = createRegistry([
       defineJob({ ...noopJob, type: "slow", timeoutMs: 50 }),
@@ -446,6 +493,34 @@ describe("runWorker", () => {
       }
       expect((await row(id!)).status).toBe("failed");
       expect(failures).toEqual([[{ n: 7 }, { kind: "lease-expired" }]]);
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
+  test("runs the sweep at startup and on its interval; a failing one is reported", async () => {
+    const sweeps: number[] = [];
+    const errors: unknown[] = [];
+    const shutdown = new AbortController();
+    const worker = runWorker(
+      options({
+        signal: shutdown.signal,
+        idleMs: 20,
+        sweepEveryMs: 30,
+        sweep: async () => {
+          sweeps.push(Date.now());
+          if (sweeps.length === 2) throw new Error("sweep failed");
+        },
+        onError: (error) => errors.push(error),
+      }),
+    );
+    try {
+      for (let i = 0; i < 50 && sweeps.length < 3; i++) {
+        await sleep(20);
+      }
+      expect(sweeps.length).toBeGreaterThanOrEqual(3);
+      expect(errors).toEqual([new Error("sweep failed")]);
     } finally {
       shutdown.abort();
       await worker;

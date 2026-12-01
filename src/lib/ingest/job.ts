@@ -48,6 +48,7 @@ export const MESSAGES = {
   embedBusy: "Indexing this source failed, try again.",
   summaryBusy: "Summarizing this source failed, try again.",
   rejected: "This source couldn't be processed.",
+  unavailable: "The AI service is unavailable right now, try again later.",
   timeout: "Processing this source took too long, try again.",
   interrupted: "Processing this source was interrupted, try again.",
   unexpected: "Something went wrong while processing this source, try again.",
@@ -77,6 +78,9 @@ export type IngestDeps = {
 };
 
 const { source, chunk: chunkTable } = schema;
+
+// A source a job still has to settle.
+const PENDING: schema.Source["status"][] = ["queued", "processing"];
 type Source = schema.Source;
 
 export function contentHash(text: string): string {
@@ -162,24 +166,29 @@ async function duplicateOf(
   return found?.title ?? null;
 }
 
+// Rejections of the request itself, the input's fault: the same source fails again.
+const INPUT_REJECTED = new Set([400, 413, 422]);
+// Gemini answers an invalid API key with 400, not 401.
+const KEY_PROBLEM = /api[ _-]?key/i;
+
 // A model call that failed: the provider's words stay in the log (they name models,
-// quotas, request IDs). A refused request (4xx) fails the same way again; rate limits,
-// server errors and invalid answers may pass on the next attempt. An abort is the job's
-// own (shutdown, timeout, lost lease) and goes up as it is.
+// quotas, request IDs). A request refused for its input (400, 413, 422) fails the same way
+// again. The provider's other refusals (a key, billing, a model ID: 401, 402, 403, 404)
+// are no fault of the source: retried, and reported, since someone has to fix them. Rate
+// limits, server errors and invalid answers may pass on the next attempt. An abort is
+// the job's own (shutdown, timeout, lost lease) and goes up as it is.
 function modelFailure(error: unknown, busy: string, signal: AbortSignal): unknown {
   if (signal.aborted || error instanceof JobError) return error;
   const cause = RetryError.isInstance(error) ? error.lastError : error;
   console.warn(`Ingestion: a model call failed (${busy})`, cause);
-  if (APICallError.isInstance(cause)) {
+  if (APICallError.isInstance(cause) && cause.statusCode !== undefined) {
     const status = cause.statusCode;
-    if (
-      status !== undefined &&
-      status >= 400 &&
-      status < 500 &&
-      status !== 408 &&
-      status !== 429
-    ) {
+    const aboutKey = KEY_PROBLEM.test(`${cause.message} ${cause.responseBody ?? ""}`);
+    if (INPUT_REJECTED.has(status) && !aboutKey) {
       return new JobError(MESSAGES.rejected, { retryable: false, cause });
+    }
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      return new JobError(MESSAGES.unavailable, { retryable: true, report: true, cause });
     }
   }
   return new JobError(busy, { retryable: true, cause });
@@ -210,9 +219,7 @@ export async function markFailed(sourceId: string, message: string): Promise<voi
     const updated = await tx
       .update(source)
       .set({ status: "failed", error: message })
-      .where(
-        and(eq(source.id, sourceId), inArray(source.status, ["queued", "processing"])),
-      )
+      .where(and(eq(source.id, sourceId), inArray(source.status, PENDING)))
       .returning({ id: source.id });
     if (updated.length > 0) await summarizeWhenSettled(tx, row.notebookId);
   });
@@ -233,17 +240,21 @@ export function createIngestJob(deps: IngestDeps = {}) {
 
     async run({ sourceId }, { signal }) {
       const db = getDb();
+      // Only a pending source: one that is ready or failed was settled by another run of
+      // this job (it crashed after its commit, or a stale worker comes back late), and a
+      // retry by the user queues it first.
       const [row] = await db
         .update(source)
         .set({ status: "processing", error: null })
-        .where(eq(source.id, sourceId))
+        .where(and(eq(source.id, sourceId), inArray(source.status, PENDING)))
         .returning();
-      // Removed before the job ran: nothing to do.
+      // Removed or settled before the job ran: nothing to do.
       if (!row) return;
 
       const startedAt = new Date();
       const extraction = await extract(await inputOf(row, storage), { signal });
-      const { text, pages } = pageMap(extraction.markdown);
+      // Postgres refuses NUL in text; a document or page can hold one.
+      const { text, pages } = pageMap(extraction.markdown.replaceAll("\0", ""));
       const hash = contentHash(text);
       // Early, so a duplicate isn't embedded first; the check that counts is the one in
       // the transaction below.
@@ -293,11 +304,12 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const written = await db.transaction(async (tx): Promise<Written> => {
         if (!(await lockNotebook(tx, row.notebookId))) return "gone";
         const [locked] = await tx
-          .select({ id: source.id })
+          .select({ status: source.status })
           .from(source)
           .where(eq(source.id, sourceId))
           .for("update");
-        if (!locked) return "gone";
+        // Removed, or settled meanwhile by another run: that one's outcome stands.
+        if (!locked || !PENDING.includes(locked.status)) return "gone";
         // Under the notebook's lock: two identical sources finishing at once see each
         // other.
         const duplicate = await duplicateOf(tx, row, hash);

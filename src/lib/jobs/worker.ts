@@ -32,6 +32,7 @@ import {
 // finds them.
 export const IDLE_MS = 5000;
 export const REAP_EVERY_MS = 30_000;
+export const SWEEP_EVERY_MS = 60_000;
 // After a shutdown, how long a handler may take to stop before its job is released
 // anyway; within compose's stop_grace_period (30 s), with room for the error flush.
 export const SHUTDOWN_GRACE_MS = 20_000;
@@ -52,6 +53,10 @@ export type WorkerOptions = {
   leaseMs?: number;
   idleMs?: number;
   reapEveryMs?: number;
+  // Housekeeping beyond the queue (the ingestion's reconciliation), at startup and every
+  // `sweepEveryMs`; one at a time, its errors reported.
+  sweep?: () => Promise<unknown>;
+  sweepEveryMs?: number;
   shutdownGraceMs?: number;
   retryBaseMs?: number;
   // Signs of life: every pass of the loop and every renewed lease (the heartbeat file).
@@ -114,9 +119,28 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   }
   const reaper = setInterval(() => void reap(), options.reapEveryMs ?? REAP_EVERY_MS);
 
+  let sweeping: Promise<void> | undefined;
+  function sweep(): Promise<void> {
+    const run = options.sweep;
+    if (!run) return Promise.resolve();
+    sweeping ??= (async () => {
+      try {
+        await run();
+      } catch (error) {
+        options.onError?.(error);
+      } finally {
+        sweeping = undefined;
+      }
+    })();
+    return sweeping;
+  }
+  const sweeper = setInterval(() => void sweep(), options.sweepEveryMs ?? SWEEP_EVERY_MS);
+
   try {
     // Jobs a stopped worker left behind.
     await reap();
+    // After the reap: jobs it failed for good have had their onFailed.
+    await sweep();
     let failures = 0;
     while (!signal.aborted) {
       options.onTick?.();
@@ -148,7 +172,9 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     }
   } finally {
     clearInterval(reaper);
+    clearInterval(sweeper);
     await within(reaping, CLEANUP_MS);
+    await within(sweeping, CLEANUP_MS);
     await within(
       subscription.unlisten().catch((error: unknown) => options.onError?.(error)),
       CLEANUP_MS,
@@ -273,6 +299,7 @@ export async function runJob(
     const error = "error" in result ? result.error : undefined;
     let outcome: JobOutcome;
     if (error instanceof JobError) {
+      if (error.report) options.onError?.(error);
       outcome = await fail(job, error.message, { retryable: error.retryable });
       log(`worker: job ${job.id} ${outcome}: ${error.message}`);
     } else {

@@ -16,7 +16,12 @@ import { reapExpired, type ClaimedJob } from "@/lib/jobs/queue";
 import { createRegistry, JobError } from "@/lib/jobs/registry";
 import { runJob } from "@/lib/jobs/worker";
 import { createNotebook } from "@/lib/notebooks/queries";
-import { addTextSource, addUrlSources, removeSource } from "@/lib/sources/queries";
+import {
+  addTextSource,
+  addUrlSources,
+  removeSource,
+  retrySource,
+} from "@/lib/sources/queries";
 import { createStorage } from "@/lib/storage";
 
 import { chunk } from "./chunk";
@@ -27,6 +32,7 @@ import {
   duplicateMessage,
   failureMessage,
   isGenericFileTitle,
+  markFailed,
   MESSAGES,
   urlTitle,
   type IngestDeps,
@@ -119,11 +125,33 @@ async function claimIngest(sourceId: string): Promise<ClaimedJob> {
   return claimed as ClaimedJob;
 }
 
-async function ingest(sourceId: string, deps: Partial<IngestDeps> = {}) {
+// Errors the worker reports (onError) go to `errors` when given.
+async function ingest(
+  sourceId: string,
+  deps: Partial<IngestDeps> = {},
+  errors?: unknown[],
+) {
   const job = await claimIngest(sourceId);
   return runJob(job, {
     registry: registry(deps),
     signal: new AbortController().signal,
+    onError: errors ? (error) => errors.push(error) : undefined,
+  });
+}
+
+// A queued ingest job for a source, as a stale or repeated run would see it.
+async function requeue(sourceId: string) {
+  await getDb()
+    .insert(schema.job)
+    .values({ type: INGEST, payload: { sourceId }, dedupeKey: `ingest:${sourceId}` });
+}
+
+function providerError(statusCode: number, message = "Provider says no") {
+  return new APICallError({
+    message,
+    url: "https://example.invalid",
+    requestBodyValues: {},
+    statusCode,
   });
 }
 
@@ -356,43 +384,89 @@ describe("failures", () => {
     expect((await sourceRow(added.id))!.error).toBe(MESSAGES.unexpected);
   });
 
-  test("a model refusing the request isn't retried; a busy one is", async () => {
+  test("a model refusing the input isn't retried; a busy one is", async () => {
     // The provider's error goes to the log.
     using warn = spyOn(console, "warn").mockImplementation(() => {});
     const { user, notebook } = await setup();
-    const refused = new APICallError({
-      message: "Bad request",
-      url: "https://example.invalid",
-      requestBodyValues: {},
-      statusCode: 400,
-    });
-    const busy = new APICallError({
-      message: "Quota",
-      url: "https://example.invalid",
-      requestBodyValues: {},
-      statusCode: 429,
-    });
-    const first = await addTextSource(user.id, notebook.id, { text: article(300) });
-    expect(
-      await ingest(first.id, {
+    for (const status of [400, 413, 422]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      const added = await addTextSource(user.id, notebook.id, { text: article(300) });
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      const outcome = await ingest(added.id, {
         embed: async () => {
-          throw refused;
+          throw providerError(status);
         },
-      }),
-    ).toBe("failed");
-    expect((await sourceRow(first.id))!.error).toBe(MESSAGES.rejected);
+      });
+      expect(outcome).toBe("failed");
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      expect((await sourceRow(added.id))!.error).toBe(MESSAGES.rejected);
+    }
 
     const second = await addTextSource(user.id, notebook.id, { text: article(300) });
     expect(
       await ingest(second.id, {
         summarize: async () => {
-          throw busy;
+          throw providerError(429);
         },
       }),
     ).toBe("retrying");
     // Nothing written by the failed attempt.
     expect(await chunksOf(second.id)).toEqual([]);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(4);
+  });
+
+  test("the provider's own trouble (key, billing, model) is retried and reported", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const { user, notebook } = await setup();
+    const cases = [
+      providerError(401),
+      providerError(402),
+      providerError(403),
+      providerError(404),
+      // Gemini answers an invalid key with 400.
+      providerError(400, "API key not valid. Please pass a valid API key."),
+    ];
+    for (const thrown of cases) {
+      const errors: unknown[] = [];
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      const added = await addTextSource(user.id, notebook.id, { text: article(300) });
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      await getDb()
+        .update(schema.job)
+        .set({ maxAttempts: 1 })
+        .where(sql`${schema.job.payload} ->> 'sourceId' = ${added.id}`);
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      const outcome = await ingest(
+        added.id,
+        {
+          embed: async () => {
+            throw thrown;
+          },
+        },
+        errors,
+      );
+      // Retryable: with one attempt allowed, it fails only because none is left.
+      expect(outcome).toBe("failed");
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      expect((await sourceRow(added.id))!.error).toBe(MESSAGES.unavailable);
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as JobError).retryable).toBe(true);
+      expect((errors[0] as JobError).cause).toBe(thrown);
+    }
+  });
+
+  test("NUL bytes in the extracted text are dropped before anything is written", async () => {
+    const { notebook } = await setup();
+    const source = await fileSource(notebook.id, "Report.pdf");
+    const body = article(300);
+    expect(
+      await ingest(source.id, { extract: extracted(`Start\u0000 ${body}\u0000`) }),
+    ).toBe("done");
+    const row = (await sourceRow(source.id))!;
+    expect(row.markdown).toBe(`Start ${body}`);
+    for (const stored of await chunksOf(source.id)) {
+      expect(stored.text).not.toContain("\u0000");
+    }
   });
 
   test("a worker that died on the last attempt: the reaper fails the source", async () => {
@@ -432,36 +506,84 @@ describe("failures", () => {
 });
 
 describe("retries and duplicates", () => {
-  test("running again replaces the chunks: none doubled, no duplicate of itself", async () => {
+  test("a job for a ready source leaves it alone (a crash after the commit, a stale worker)", async () => {
     const { user, notebook } = await setup();
     const added = await addTextSource(user.id, notebook.id, { text: article() });
     expect(await ingest(added.id)).toBe("done");
     const first = await chunksOf(added.id);
 
-    // A retry after a failure late in the first run (its lease lost after the commit).
-    await getDb()
-      .insert(schema.job)
-      .values({
-        type: INGEST,
-        payload: { sourceId: added.id },
-        dedupeKey: `ingest:${added.id}`,
-      });
-    expect(await ingest(added.id)).toBe("done");
-    const second = await chunksOf(added.id);
-    expect(second.map((row) => row.text)).toEqual(first.map((row) => row.text));
-    expect(second.map((row) => row.id)).not.toEqual(first.map((row) => row.id));
-    expect((await sourceRow(added.id))!.status).toBe("ready");
+    // The job runs again (its first run crashed before it was marked done), and this time
+    // it would fail for good: the ready source keeps its state and chunks.
+    await requeue(added.id);
+    let called = false;
+    const outcome = await ingest(added.id, {
+      extract: async () => {
+        called = true;
+        throw new ExtractionError("This page couldn't be read.");
+      },
+    });
+    expect(outcome).toBe("done");
+    expect(called).toBe(false);
+    expect(await sourceRow(added.id)).toMatchObject({ status: "ready", error: null });
+    expect((await chunksOf(added.id)).map((row) => row.id)).toEqual(
+      first.map((row) => row.id),
+    );
+  });
 
-    // A shorter text the next time leaves no chunks of the longer one behind.
+  test("a job for a failed source leaves it alone; marking a settled source failed doesn't", async () => {
+    const { user, notebook } = await setup();
+    const failed = await addTextSource(user.id, notebook.id, { text: article(300) });
     await getDb()
-      .insert(schema.job)
-      .values({
-        type: INGEST,
-        payload: { sourceId: added.id },
-        dedupeKey: `ingest:${added.id}`,
-      });
+      .update(schema.source)
+      .set({ status: "failed", error: "Broken" })
+      .where(eq(schema.source.id, failed.id));
+    expect(await ingest(failed.id)).toBe("done");
+    expect(await sourceRow(failed.id)).toMatchObject({
+      status: "failed",
+      error: "Broken",
+    });
+
+    const ready = await addTextSource(user.id, notebook.id, { text: article(300) });
+    await ingest(ready.id);
+    await markFailed(ready.id, "Too late");
+    expect(await sourceRow(ready.id)).toMatchObject({ status: "ready", error: null });
+  });
+
+  test("a stale run that finishes after the source failed writes nothing", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: article(300) });
+    const outcome = await ingest(added.id, {
+      extract: async (input, options) => {
+        // Meanwhile another run of the job failed for good.
+        await getDb()
+          .update(schema.source)
+          .set({ status: "failed", error: "Broken" })
+          .where(eq(schema.source.id, added.id));
+        return realExtract(input, options);
+      },
+    });
+    expect(outcome).toBe("done");
+    expect(await sourceRow(added.id)).toMatchObject({
+      status: "failed",
+      error: "Broken",
+    });
+    expect(await chunksOf(added.id)).toEqual([]);
+  });
+
+  test("a retry replaces the chunks: none of the old run's left", async () => {
+    const { user, notebook } = await setup();
+    const added = await addTextSource(user.id, notebook.id, { text: article() });
+    expect(await ingest(added.id)).toBe("done");
+    expect((await chunksOf(added.id)).length).toBeGreaterThan(1);
+    // Failed later (say a refresh went wrong), then retried by the user.
+    await getDb()
+      .update(schema.source)
+      .set({ status: "failed" })
+      .where(eq(schema.source.id, added.id));
+    await retrySource(user.id, added.id);
     await ingest(added.id, { extract: extracted("Short.", { extraction: "text" }) });
     expect((await chunksOf(added.id)).map((row) => row.text)).toEqual(["Short."]);
+    expect((await sourceRow(added.id))!.status).toBe("ready");
   });
 
   test("a failed attempt late in the job, then a retry: written once", async () => {

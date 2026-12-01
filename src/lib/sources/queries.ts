@@ -116,6 +116,9 @@ const httpUrl = z
   .string()
   .trim()
   .max(MAX_URL_LENGTH, `A URL can have at most ${MAX_URL_LENGTH} characters`)
+  // URL parsing would percent-encode them, but the URL as entered is what's stored (and
+  // Postgres refuses NUL in text).
+  .regex(/^\P{Cc}*$/u, "A URL can't contain control characters")
   .pipe(z.url({ protocol: /^https?$/, message: "Enter a URL starting with http(s)://" }));
 
 const MAX_TITLE = 200;
@@ -132,6 +135,9 @@ const textInput = z.object({
   text: z
     .string()
     .max(MAX_TEXT_LENGTH, `The text can have at most ${MAX_TEXT_LENGTH} characters`)
+    // Postgres refuses NUL in text; text copied from a PDF or a terminal can hold one.
+    // Nothing else is changed: the text is the user's own.
+    .transform((text) => text.replaceAll("\0", ""))
     .refine((text) => text.trim() !== "", "The text can't be empty"),
 });
 
@@ -142,17 +148,23 @@ function pendingUrlTitle(url: string): string {
   return [...title].slice(0, MAX_TITLE).join("");
 }
 
-// Pasted text without a title: its first line.
+// Pasted text without a title: its first line with something printable on it.
 export function firstLineTitle(text: string): string {
   const line =
     text
       .split("\n", 50)
-      .map((part) => part.replace(/^#+\s*/, "").trim())
+      // Control characters (tabs, and those trim() leaves) out, then trimmed; by code
+      // points below, so a cut never splits a pair.
+      .map((part) =>
+        part
+          .replaceAll(/\p{Cc}+/gu, " ")
+          .replaceAll(/\s+/g, " ")
+          .trim()
+          .replace(/^#+\s*/, ""),
+      )
       .find((part) => part !== "") ?? "";
-  // Control characters (tabs) out; by code points, so a cut never splits a pair.
-  const cleaned = line.replaceAll(/\p{Cc}+/gu, " ").replaceAll(/\s+/g, " ");
-  const points = [...cleaned];
-  if (points.length <= 80) return cleaned || "Pasted text";
+  const points = [...line];
+  if (points.length <= 80) return line || "Pasted text";
   return `${points.slice(0, 79).join("").trimEnd()}…`;
 }
 
