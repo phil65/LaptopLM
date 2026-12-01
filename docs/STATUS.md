@@ -24,13 +24,13 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-- M1's fixes are deployed (`ad4fcc2`, production smoke test green), but CI's
-  E2E failed on it: two new tests in `e2e/sources-edges.e2e.ts` (the
-  signed-out and load-error alerts) time out on the runner. The UI-fix agent
-  is finding the cause in the worktree `~/dev/.laptoplm-worktrees/e2e-fix`
-  (branch `e2e-flake-fix`); merge after review, then confirm CI green.
-- M2 task 2.0 (schema, `streamChat`, the mock's tool contract) is being
-  implemented directly in `main`. Next: 2.1 ∥ 2.2 in worktrees.
+- CI E2E failure on `ad4fcc2` (two tests in `e2e/sources-edges.e2e.ts` time
+  out on the runner, also flaky locally): the UI-fix agent finds the cause in
+  `~/dev/.laptoplm-worktrees/e2e-fix` (branch `e2e-flake-fix`).
+- M2: task 2.0 done in `main` (`908be61`, not pushed; its Gemini review runs,
+  log `/tmp/user/1000/review-2.0.log`, report into `docs/reviews/`). Tasks
+  2.1 (search, worktree `search`) and 2.2 (highlight, worktree `highlight`)
+  run in parallel. Then 2.3 (chat route) → 2.4 → 2.5 → 2.6.
 
 ## How to work here (what proved itself)
 
