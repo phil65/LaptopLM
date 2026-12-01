@@ -49,6 +49,8 @@ export const ANSWER_TIMEOUT_MS = 90_000;
 export const NO_SOURCES_ANSWER =
   "There is nothing to search yet: no selected source is ready. Add a source or tick one in the sources panel, then ask again.";
 
+const SEARCH_FAILED = "The search failed.";
+
 const MESSAGES = {
   busy: "The AI service is busy right now. Try again in a moment.",
   rejected: "The AI service couldn't answer this question. Try asking it differently.",
@@ -88,7 +90,13 @@ export function chatInstructions(boundary: string): string {
 }
 
 const message = z.object({
-  id: z.string().min(1).max(64),
+  // useChat's IDs (letters, digits, `-`) and our UUIDs; nothing Postgres or UTF-8 refuses
+  // (NUL, a lone surrogate: review 2.3 #4).
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[\w-]+$/),
   // NUL can't be stored (Postgres text), a lone surrogate can't be encoded (UTF-8).
   text: z
     .string()
@@ -214,6 +222,7 @@ export async function chatResponse(
           await writeAnswer({
             writer,
             notebookId: notebook.id,
+            lockToken: token,
             turn,
             sourceIds,
             stop,
@@ -268,6 +277,7 @@ function onCancel<T>(stream: ReadableStream<T>, callback: () => void): ReadableS
 type AnswerContext = {
   writer: Writer;
   notebookId: string;
+  lockToken: string;
   turn: Turn;
   sourceIds: string[];
   stop: AbortSignal;
@@ -305,6 +315,9 @@ class AnswerParts {
         const query = this.queries.get(chunk.toolCallId);
         if (query === undefined || chunk.preliminary) break;
         const output = chunk.output as SearchDisplay;
+        // A failed search, or one past the limit that never ran, found nothing: stored, it
+        // would read as a search without hits (review 2.3 #5).
+        if (output.status !== "ok") break;
         this.parts.push({ type: "search", query, count: output.passages.length });
         break;
       }
@@ -313,17 +326,14 @@ class AnswerParts {
     }
   }
 
-  get hasText(): boolean {
-    return this.parts.some((part) => part.type === "text" && part.text.trim() !== "");
-  }
-
   /** The parts with their citations resolved (task 2.4's seam), and the answer's text. */
   resolve(passages: ReadonlyMap<number, ChatCitation>) {
     const cited = new Map<number, ChatCitation>();
     const parts = this.parts.flatMap((part): ChatMessagePart[] => {
       if (part.type !== "text") return [part];
-      if (part.text.trim() === "") return [];
       const { text, citations } = resolveCitations(part.text, passages);
+      // Empty also when it held only invalid markers (review 2.3 #6).
+      if (text.trim() === "") return [];
       for (const citation of citations) cited.set(citation.n, citation);
       return [{ type: "text", text }];
     });
@@ -336,12 +346,16 @@ class AnswerParts {
 }
 
 async function writeAnswer(context: AnswerContext): Promise<void> {
-  const { writer, notebookId, turn, sourceIds, stop, deps } = context;
+  const { writer, notebookId, lockToken, turn, sourceIds, stop, deps } = context;
   const answerId = crypto.randomUUID();
   writer.write({ type: "start", messageId: answerId });
 
   const store = (answer: Omit<StoredAnswer, "clientId">) =>
-    storeAnswer(notebookId, turn.generation, { clientId: answerId, ...answer });
+    storeAnswer(
+      notebookId,
+      { generation: turn.generation, lockToken },
+      { clientId: answerId, ...answer },
+    );
 
   if (sourceIds.length === 0) {
     // Nothing to search: no model call, a short answer that stays in the conversation.
@@ -409,7 +423,7 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
       if (value.type === "error") break;
       if (value.type === "abort") continue;
       answer.add(value);
-      writer.write(withoutProviderMetadata(value));
+      writer.write(forBrowser(value));
     }
   } catch (error) {
     failure ??= { error };
@@ -430,7 +444,7 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
     if (parts.length > 0) await store({ text, parts, citations, status: "stopped" });
     return;
   }
-  if (!answer.hasText) {
+  if (text === "") {
     writer.write({ type: "error", errorText: MESSAGES.empty });
     return;
   }
@@ -439,13 +453,21 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
   writer.write({ type: "finish" });
 }
 
-// The provider's metadata (Gemini's thought signatures: kilobytes of opaque base64 per
-// tool call) is for the model's next step on the server; the browser never sends a
-// history back.
-function withoutProviderMetadata(chunk: Chunk): Chunk {
-  if (!("providerMetadata" in chunk)) return chunk;
-  const { providerMetadata: _dropped, ...rest } = chunk;
-  return rest as Chunk;
+// What the browser gets of a chunk. Not the provider's metadata (Gemini's thought
+// signatures: kilobytes of opaque base64 per tool call, for the model's next step on the
+// server; the browser never sends a history back). Not a failed tool call's own error
+// text either: a schema error, an abort's reason or a bug's message (review 2.3 #3). The
+// model still gets it, to call the tool correctly.
+function forBrowser(chunk: Chunk): Chunk {
+  let result = chunk;
+  if ("providerMetadata" in result) {
+    const { providerMetadata: _dropped, ...rest } = result;
+    result = rest as Chunk;
+  }
+  if (result.type === "tool-input-error" || result.type === "tool-output-error") {
+    result = { ...result, errorText: SEARCH_FAILED };
+  }
+  return result;
 }
 
 function failureText(

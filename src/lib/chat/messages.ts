@@ -38,21 +38,32 @@ export function withoutCitationMarkers(text: string): string {
 
 /**
  * The model's messages from stored ones: plain text, no tool calls or passages of earlier
- * answers (they would fill the prompt with old passages under old numbers). Answers
- * without text (stopped before writing) are left out, and so is an answer at the start:
- * the provider expects the conversation to open with the user.
+ * answers (they would fill the prompt with old passages under old numbers). Only
+ * question-and-answer pairs, plus the last question (the one being answered): a question
+ * left without an answer with text (refused, failed, stopped before any text) would put
+ * two user turns in a row, and a refused one would be refused again with every later
+ * question (review 2.3 #1). An answer without its question (at the start of the window)
+ * goes too: the provider expects the conversation to open with the user.
  */
+function answerText(message: schema.ChatMessage | undefined): string {
+  return message?.role === "assistant" ? withoutCitationMarkers(message.text).trim() : "";
+}
+
 export function historyMessages(messages: readonly schema.ChatMessage[]): ModelMessage[] {
   const result: ModelMessage[] = [];
-  for (const message of messages) {
+  messages.forEach((message, index) => {
     if (message.role === "user") {
-      result.push({ role: "user", content: message.text });
-      continue;
+      const last = index === messages.length - 1;
+      if (last || answerText(messages[index + 1]) !== "") {
+        result.push({ role: "user", content: message.text });
+      }
+      return;
     }
-    const text = withoutCitationMarkers(message.text).trim();
-    if (text === "" || result.length === 0) continue;
-    result.push({ role: "assistant", content: text });
-  }
+    const text = answerText(message);
+    if (text !== "" && messages[index - 1]?.role === "user") {
+      result.push({ role: "assistant", content: text });
+    }
+  });
   return result;
 }
 
@@ -141,24 +152,36 @@ export type StoredAnswer = Pick<
   "clientId" | "text" | "parts" | "citations" | "status"
 >;
 
-/**
- * Stores an answer unless the chat was cleared since its question was stored (the
- * generation changed). False: not stored.
- */
+// What makes an answer still the one to store: the chat wasn't cleared since its question
+// was stored (the generation), and its request still holds the notebook's lock (a request
+// that stalled past the lock's expiry may have been overtaken by the next question).
+export type AnswerFence = { generation: number; lockToken: string };
+
+/** Stores an answer if its fence still holds. False: not stored. */
 export async function storeAnswer(
   notebookId: string,
-  generation: number,
+  fence: AnswerFence,
   answer: StoredAnswer,
   db: Db = getDb(),
 ): Promise<boolean> {
-  const { chatMessage, notebook } = schema;
+  const { chatLock, chatMessage, notebook } = schema;
   return db.transaction(async (tx) => {
     const [row] = await tx
       .select({ generation: notebook.chatGeneration })
       .from(notebook)
       .where(eq(notebook.id, notebookId))
       .for("share");
-    if (row?.generation !== generation) return false;
+    if (row?.generation !== fence.generation) return false;
+    // Shared: a takeover (an upsert of this row) waits until the answer is stored, so the
+    // next question comes after it.
+    const [lock] = await tx
+      .select({ token: chatLock.token })
+      .from(chatLock)
+      .where(
+        and(eq(chatLock.notebookId, notebookId), eq(chatLock.token, fence.lockToken)),
+      )
+      .for("share");
+    if (!lock) return false;
     await tx.insert(chatMessage).values({ notebookId, role: "assistant", ...answer });
     return true;
   });

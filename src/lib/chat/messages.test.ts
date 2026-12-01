@@ -15,6 +15,7 @@ import {
   storeAnswer,
   withoutCitationMarkers,
 } from "./messages";
+import { acquireChatLock, releaseChatLock } from "./lock";
 
 async function notebook(): Promise<string> {
   const user = await createTestUser();
@@ -29,8 +30,22 @@ async function messages(notebookId: string) {
     .orderBy(asc(schema.chatMessage.seq));
 }
 
+// Stored as the chat route does: holding the notebook's lock.
+async function store(
+  notebookId: string,
+  generation: number,
+  values: Parameters<typeof storeAnswer>[2],
+) {
+  const lockToken = (await acquireChatLock(notebookId))!;
+  try {
+    return await storeAnswer(notebookId, { generation, lockToken }, values);
+  } finally {
+    await releaseChatLock(notebookId, lockToken);
+  }
+}
+
 async function answer(notebookId: string, generation: number, text: string) {
-  return storeAnswer(notebookId, generation, {
+  return store(notebookId, generation, {
     clientId: crypto.randomUUID(),
     text,
     parts: [{ type: "text", text }],
@@ -57,7 +72,7 @@ const stored = (role: "user" | "assistant", text: string) =>
   ({ role, text }) as schema.ChatMessage;
 
 describe("history for the model", () => {
-  test("plain text, markers removed, empty answers and a leading answer left out", () => {
+  test("plain text, markers removed, a leading answer left out", () => {
     expect(
       historyMessages([
         stored("assistant", "An answer whose question fell out of the window [1]."),
@@ -70,8 +85,26 @@ describe("history for the model", () => {
     ).toEqual([
       { role: "user", content: "First?" },
       { role: "assistant", content: "It is." },
-      { role: "user", content: "Second?" },
       { role: "user", content: "Third?" },
+    ]);
+  });
+
+  test("questions left unanswered (failed, stopped before any text) are left out (review 2.3 #1)", () => {
+    // A question the provider refused, rephrased by the user: the model should see only the
+    // new one, and never two user turns in a row.
+    expect(
+      historyMessages([
+        stored("user", "Refused?"),
+        stored("user", "Failed too?"),
+        stored("assistant", ""),
+        stored("user", "First?"),
+        stored("assistant", "One."),
+        stored("user", "Rephrased?"),
+      ]),
+    ).toEqual([
+      { role: "user", content: "First?" },
+      { role: "assistant", content: "One." },
+      { role: "user", content: "Rephrased?" },
     ]);
   });
 });
@@ -136,7 +169,7 @@ describe("a turn", () => {
     );
     const first = await prepareTurn(id, ask("q1", "First?"));
     const answerId = crypto.randomUUID();
-    await storeAnswer(id, first.generation, {
+    await store(id, first.generation, {
       clientId: answerId,
       text: "One.",
       parts: [],
@@ -175,5 +208,46 @@ describe("a turn", () => {
       .where(eq(schema.notebook.id, id));
     expect(await answer(id, turn.generation, "Too late.")).toBe(false);
     expect((await messages(id)).map((row) => row.role)).toEqual(["user"]);
+  });
+
+  test("an answer whose lock was taken over isn't stored (review 2.3 #2)", async () => {
+    const id = await notebook();
+    // The request's lock, expired (its process stalled past the TTL) and taken over by the
+    // next question's request, which stores its own question and answer first.
+    const stale = (await acquireChatLock(id, { ttlMs: 0 }))!;
+    const turn = await prepareTurn(id, ask("q1", "Slow?"));
+    const current = (await acquireChatLock(id))!;
+    const next = await prepareTurn(id, ask("q2", "Next?"));
+    expect(
+      await storeAnswer(
+        id,
+        { generation: next.generation, lockToken: current },
+        {
+          clientId: crypto.randomUUID(),
+          text: "Answer to Next.",
+          parts: [],
+          citations: [],
+          status: "complete",
+        },
+      ),
+    ).toBe(true);
+    expect(
+      await storeAnswer(
+        id,
+        { generation: turn.generation, lockToken: stale },
+        {
+          clientId: crypto.randomUUID(),
+          text: "Late answer to Slow.",
+          parts: [],
+          citations: [],
+          status: "stopped",
+        },
+      ),
+    ).toBe(false);
+    expect((await messages(id)).map((row) => row.text)).toEqual([
+      "Slow?",
+      "Next?",
+      "Answer to Next.",
+    ]);
   });
 });

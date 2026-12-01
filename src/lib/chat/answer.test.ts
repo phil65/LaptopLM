@@ -405,6 +405,10 @@ describe("refusals", () => {
       submit("   \0 "),
       submit("x".repeat(4001)),
       { trigger: "submit-message", message: { id: "x".repeat(65), text: "Hi" } },
+      // Postgres can't store NUL, UTF-8 can't encode a lone surrogate (review 2.3 #4).
+      { trigger: "submit-message", message: { id: "abc\u0000", text: "Hi" } },
+      { trigger: "submit-message", message: { id: "\uD800", text: "Hi" } },
+      { trigger: "submit-message", message: { id: "a b", text: "Hi" } },
       { trigger: "regenerate-message" },
     ]) {
       const response = await chatResponse(userId, id, request(body), { search });
@@ -431,6 +435,73 @@ describe("no model call", () => {
       ["user", "Anything?"],
       ["assistant", NO_SOURCES_ANSWER],
     ]);
+  });
+});
+
+describe("what the browser and the database get (review 2.3)", () => {
+  test("a tool error's own text doesn't reach the browser (#3)", async () => {
+    const id = await notebookWithSource();
+    let step = 0;
+    const chat = new MockLanguageModelV4({
+      doStream: async () => {
+        step += 1;
+        if (step === 1) {
+          // An invalid call: no query. The SDK's error text names the schema.
+          return stream([
+            {
+              type: "tool-call",
+              toolCallId: "bad",
+              toolName: "search_sources",
+              input: JSON.stringify({ q: "revenue" }),
+            },
+            finish("tool-calls"),
+          ]);
+        }
+        return stream([...textParts("Nothing found."), finish("stop")]);
+      },
+    });
+    const { events: list } = await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+    });
+    const errors = list.filter(
+      (event) => event.type.startsWith("tool-") && "errorText" in event,
+    );
+    expect(errors.length).toBeGreaterThan(0);
+    for (const error of errors) expect(error.errorText).toBe("The search failed.");
+    expect(answerText(list)).toBe("Nothing found.");
+  });
+
+  test("failed and over-limit searches aren't stored as searches (#5)", async () => {
+    const id = await notebookWithSource();
+    const chat = new MockLanguageModelV4({
+      doStream: async (options: CallOptions) =>
+        options.prompt.some((message) => message.role === "tool")
+          ? stream([...textParts("The search failed, sorry."), finish("stop")])
+          : stream([...searchCall("call-1", "revenue"), finish("tool-calls")]),
+    });
+    await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+      search: async () => {
+        throw new Error("embedding outage");
+      },
+    });
+    const [, answer] = await stored(id);
+    expect(answer?.parts).toEqual([{ type: "text", text: "The search failed, sorry." }]);
+  });
+
+  test("an answer that is only invalid markers is no answer (#6)", async () => {
+    const id = await notebookWithSource();
+    const chat = new MockLanguageModelV4({
+      doStream: async () => stream([...textParts("[9]"), finish("stop")]),
+    });
+    const { events: list } = await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+    });
+    expect(list.at(-1)).toEqual({
+      type: "error",
+      errorText: "The AI service gave no answer. Try again.",
+    });
+    expect((await stored(id)).map((row) => row.role)).toEqual(["user"]);
   });
 });
 
