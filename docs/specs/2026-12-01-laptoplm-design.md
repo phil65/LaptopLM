@@ -16,13 +16,16 @@ In v1:
 
 - Notebooks with sources: PDF, DOCX, PPTX, images, URLs, pasted text.
 - Chat grounded in the ticked sources, with citations down to the passage.
-- Studio texts: summary, FAQ, study guide, briefing doc.
+- Studio reports: FAQ, study guide, briefing doc, timeline, and a custom
+  report described by the user.
 - Audio overview: two hosts discuss the sources (English or German).
+- More studio outputs: mind map, quiz, flashcards, presentation (slides),
+  video overview (narrated slides), infographic.
 - Notes: manual, saved chat answers, studio outputs; usable as sources.
 - Guest access and GitHub sign-in; limits that keep the model bill small.
 - An example notebook every new user gets.
 
-Out of scope: mind map, video overview, flashcards, quiz, interactive audio,
+Out of scope: interactive audio (joining the conversation),
 web search for new sources (a possible agentic bonus later), sharing, i18n of
 the UI (English only), deleting stale guest accounts.
 
@@ -70,6 +73,11 @@ Why the project looks the way it does, and what was considered instead.
 | docler-api for documents | The owner's own library, already running on phil65.cloud (its own Compose project): PDF, Office and images to Markdown, with OCR (docling, locally on the CPU, no per-page cost) and page numbers for citations. The converter is a setting; cloud ones (Azure, Mistral) only need keys. | Parsing PDFs in-process (no OCR, no Office formats); a docler container of our own |
 | Agentic retrieval (a search tool) | The model can search several times, rephrase, and compare sources, as a person would; it fits a project about agentic work. Costs some latency, shown as visible steps. | One fixed search before every answer |
 | Hybrid search, exact vectors | Full-text search finds exact names and numbers that embeddings miss. Per notebook the data is small, so an exact vector scan is fast and never drops rows like a filtered approximate index. | Vector search alone; an HNSW index |
+| Marp for presentations | The model writes Markdown only, and Marp renders it with HTML off: model output can't run code or inject markup. PDF, PPTX and PNGs come with it, and the PNGs feed the video overview. | Remotion (slides as React code: the model would write code, or we'd build templates; a company license), reveal.js, three.js |
+| Video overview as narrated slides | That is what NotebookLM's is. It reuses the presentation and the audio overview's TTS, and ffmpeg is already in the image. | A video model (Veo): costs per second, adds little to an explainer |
+| markmap for mind maps | Markdown or a tree in, an interactive, collapsible map out; small, renders in React. | React Flow (more layout work), a static image |
+| Quiz and flashcards as our own components | Structured output (`generateObject`) and a bit of React; nothing to install. | A quiz library |
+| Infographic from an image model | One call, and today's image models render text well. A structured brief first keeps the facts from the sources. | An SVG template of our own (more uniform, much more work) |
 | Jobs in a Postgres table | No extra service (Redis, a queue); jobs live in the same transactions as the data they change. | pg-boss, BullMQ with Redis |
 | Better Auth with guests and GitHub | Self-hosted, no vendor account; "Try as guest" means reviewers are in with one click, GitHub sign-in shows real accounts. | Clerk (a vendor), an access code (no real accounts) |
 | A shared, read-only example notebook | Reviewers see a finished notebook (chat, notes, audio) in the first second, without spending a model call. | Starting empty; copying it for every guest |
@@ -134,6 +142,10 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   map.
 - `audio_overview`: notebook, status, progress, language, length, script
   (JSONB), audio path, duration.
+- `studio_output`: notebook, type (mind map, quiz, flashcards,
+  presentation, video, infographic), status, progress, options, content
+  (JSONB: the tree, the questions, the cards, the slide Markdown, the
+  narration), file keys (PDF, PNGs, MP4, image), source IDs.
 - `job`: type, payload, status, attempts, max attempts, run-after,
   `locked_until`, `dedupe_key`, error.
 - `usage`: user, model, operation, status (reserved, settled), input and
@@ -211,7 +223,8 @@ miss.
 
 ## Studio
 
-Texts (summary, FAQ, study guide, briefing doc):
+Reports (NotebookLM's "Berichte": FAQ, study guide, briefing doc, timeline,
+and a custom report whose format the user describes):
 
 - Context: the full text of the ticked sources, as chunks with their IDs, so
   outputs carry the same citations as the chat. Above a budget (about 500k
@@ -225,9 +238,11 @@ Audio overview (a job, about a minute or two):
 
 1. Script: `generateObject` with a Zod schema
    (`{ title, lines: [{ speaker: "host" | "guest", text, style }] }`). One
-   host explains, the other asks; natural interjections. Length short (about
-   2 minutes) or default (about 5). Language English or German. Optional
-   "customize" instruction.
+   host explains, the other asks; natural interjections. Formats as in
+   NotebookLM: Deep Dive (two hosts, the default), The Brief (one voice,
+   under 2 minutes), The Critique (two hosts review the material), The Debate
+   (two hosts argue two sides). Length short (about 2 minutes) or default
+   (about 5). Language English or German. Optional "customize" instruction.
 2. Speech: `experimental_generateSpeech` with `google.speech(...)`, the
    provider's `multiSpeakerVoiceConfig` (two prebuilt voices) and `turns`
    (text and per-line style). Long scripts are split into parts at speaker
@@ -237,6 +252,33 @@ Audio overview (a job, about a minute or two):
    audio. The script uses the same context as the studio texts.
 3. UI: progress ("Writing script", "Recording 2/4"), then a player with the
    transcript and a download.
+
+More outputs (jobs like the audio overview; each from the same context as
+the studio texts, with "customize", and citations where the format has
+room for them):
+
+- Mind map: `generateObject` returns a topic tree (each node with the chunk
+  IDs it rests on), rendered with markmap; expand and collapse; a click on
+  a node asks the chat about it.
+- Quiz and flashcards: `generateObject` with Zod schemas (question, options,
+  answer, hint, explanation, citation; front, back, citation), shown by our
+  own components: a quiz with hints and a score, cards that flip (keyboard
+  too). Options: number (fewer, standard, more), difficulty (easy, medium,
+  hard).
+- Presentation: the model writes Marp Markdown (slides split by `---`, no
+  HTML: rendered with `html: false`); marp-cli (Chromium in the worker
+  image) renders a PDF, a PPTX and one PNG per slide. The outline (slide
+  titles) is shown first and can be edited before rendering. A viewer shows
+  the slides; downloads of PDF and PPTX.
+- Video overview: narrated slides, like NotebookLM's. A presentation plus
+  a narration per slide (`generateObject`), speech per slide through the
+  same TTS path as the audio overview (one voice), then ffmpeg joins each
+  slide's PNG with its audio into an MP4 (with short fades).
+- Infographic: one image from Gemini's image model (`generateImage`,
+  `gemini-nano-banana-2.1` or the current one), prompted with a structured
+  brief the model writes first (title, 4 to 6 key facts with numbers,
+  layout); options: orientation (square, portrait, landscape) and detail
+  (concise, standard, detailed); priced per image in the budget.
 
 ## UI
 
