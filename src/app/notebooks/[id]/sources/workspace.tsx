@@ -108,11 +108,12 @@ export function NotebookWorkspace({
   const running = useRef(0);
 
   // The summary job may pick the notebook's emoji: the header (server data) follows once
-  // it's written.
+  // it's written. From any status: a summary written between two polls goes from "none"
+  // (or "failed") to "ready" without "pending" in between.
   const summaryStatus = data.notebook.summaryStatus;
   const previous = useRef(summaryStatus);
   useEffect(() => {
-    if (previous.current === "pending" && summaryStatus === "ready") router.refresh();
+    if (previous.current !== "ready" && summaryStatus === "ready") router.refresh();
     previous.current = summaryStatus;
   }, [router, summaryStatus]);
 

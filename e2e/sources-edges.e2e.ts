@@ -193,6 +193,41 @@ test("a server error while polling shows, and Try again loads the list", async (
   await expect(alert).toBeHidden();
 });
 
+test("the header follows a summary that became ready between two polls", async ({
+  page,
+}) => {
+  const notebookId = await guestNotebook(page);
+  const { chat } = panels(page);
+  // The client never sees "pending": as if the source became ready and the summary was
+  // written between two polls. Until then, each poll answers as before the source was
+  // ready (it sets the summary pending in the same transaction).
+  await page.route(/\/api\/notebooks\/[0-9a-f-]{36}\/sources$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.notebook.summaryStatus === "pending") {
+      body.notebook.summaryStatus = "none";
+      for (const source of body.sources) {
+        if (source.status === "ready") source.status = "processing";
+      }
+    }
+    await route.fulfill({ response, json: body });
+  });
+  const refreshed = page.waitForRequest(
+    (request) =>
+      request.headers()["rsc"] === "1" &&
+      request.headers()["next-router-prefetch"] === undefined &&
+      new URL(request.url()).pathname === `/notebooks/${notebookId}`,
+    INGESTED,
+  );
+  await addText(page, "Gamma", "A text about glaciers and ice ages.");
+  await page.unroute(/\/api\/notebooks\/[0-9a-f-]{36}\/sources$/);
+  await expect(chat.getByRole("article", { name: "Notebook summary" })).toContainText(
+    "Mock summary",
+    INGESTED,
+  );
+  await refreshed;
+});
+
 test("an add that finishes after a switch to another tab leaves the dialog open", async ({
   page,
 }) => {
