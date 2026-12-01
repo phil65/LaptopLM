@@ -167,6 +167,10 @@ A job per source:
      (`<!-- docler:page_break {"next_page":N} -->`) give page numbers.
    - URLs: fetch, Readability, Turndown, through a guarded fetch (see
      Security): http(s) only, no private addresses, timeout, size cap.
+     If Readability finds too little text (a page rendered by JavaScript),
+     the worker renders it once in headless Chromium (there for Marp anyway)
+     and extracts again; the same address rules apply to every request the
+     page makes.
    - Text and notes: as is.
 2. Chunk: about 800 tokens with overlap; each chunk keeps its character
    offsets and page number (an interval map of the page breaks, ported from
@@ -363,7 +367,10 @@ read-only, at the top of the home grid: reviewers see a finished notebook at
 once, without a model call. "Make a copy" copies it into the user's own
 notebooks in the database (chunks with their embeddings, no model calls), to
 chat with it and generate from it. Nothing is copied per guest unless they
-ask. The topic is open (something related to the company would fit).
+ask. Three of them, sources listed in `docs/research/example-notebooks/`:
+the company the application goes to (Everlast AI), the EU AI Act, and
+"Cloning software in the age of AI", whose sources include LaptopLM's own
+spec, reviews and research: the clone explains how it was cloned.
 
 ## Deployment
 
@@ -450,5 +457,4 @@ The process is part of the deliverable:
 
 - Whether docling's quality is enough, or a cloud converter (Azure, Mistral)
   is worth adding.
-- The example notebook's topic.
 - `gemini-embedding-2`'s dimensions.
