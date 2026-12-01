@@ -25,6 +25,9 @@ In v1:
 - Guest access and GitHub sign-in; limits that keep the model bill small.
 - An example notebook every new user gets.
 
+Optional, if time allows: data tables (rows and columns the user describes,
+with citations, CSV download).
+
 Out of scope: interactive audio (joining the conversation),
 web search for new sources (a possible agentic bonus later), sharing, i18n of
 the UI (English only), deleting stale guest accounts.
