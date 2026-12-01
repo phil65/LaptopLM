@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, desc, eq, lt, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import { getDb, isUniqueViolation, schema, type Db } from "@/lib/db";
@@ -290,10 +290,16 @@ async function requeue(
       .from(job)
       .innerJoin(
         queued,
-        and(eq(queued.dedupeKey, job.dedupeKey), eq(queued.status, "queued")),
+        and(
+          eq(queued.dedupeKey, job.dedupeKey),
+          eq(queued.status, "queued"),
+          // Not the job itself: another requeue of it (the reaper's and a failure's) may
+          // have won in between, and it would supersede itself.
+          ne(queued.id, job.id),
+        ),
       )
       .where(eq(job.id, id));
-    // Claimed in between: no collision any more.
+    // Claimed in between (or requeued by another): no collision any more.
     if (!other) continue;
     if (other.newer) {
       // oxlint-disable-next-line no-await-in-loop -- at most once, then done
