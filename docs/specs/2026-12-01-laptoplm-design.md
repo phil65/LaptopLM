@@ -156,7 +156,10 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   title, Markdown, citations (JSONB). Each note has a `source` row of kind
   `note`, so a ticked note is searched like any source. Saving a note
   re-indexes it (a deduplicated job, so quick edits make one); a studio note
-  is indexed once it has finished streaming.
+  is indexed once it has finished streaming. Notes don't count toward the
+  source limit (NotebookLM keeps them apart too); at most 100 per notebook.
+  Indexing a note costs only its embeddings: no per-note summary, and the
+  notebook summary is made from the other sources.
 - `chat_message`: notebook, role, AI SDK `UIMessage` parts (JSONB), citation
   map.
 - `audio_overview`: notebook, status, progress, language, length, script

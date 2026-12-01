@@ -9,7 +9,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 
 import { Busboy } from "@fastify/busboy";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema, type Db } from "@/lib/db";
@@ -322,7 +322,8 @@ async function sourceCount(db: Db | Tx, notebookId: string): Promise<number> {
   const [row] = await db
     .select({ count: count() })
     .from(schema.source)
-    .where(eq(schema.source.notebookId, notebookId));
+    // Notes have their own limit (src/lib/notes/queries.ts).
+    .where(and(eq(schema.source.notebookId, notebookId), ne(schema.source.kind, "note")));
   return row?.count ?? 0;
 }
 

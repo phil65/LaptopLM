@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
@@ -86,7 +86,8 @@ export type SourceListItem = Pick<
   | "createdAt"
 >;
 
-// In the order they were added, as NotebookLM lists them.
+// In the order they were added, as NotebookLM lists them. Notes, which are sources too,
+// are listed as notes (selectNotes).
 function selectSources(db: Pick<Tx, "select">, notebookId: string) {
   return db
     .select({
@@ -102,8 +103,43 @@ function selectSources(db: Pick<Tx, "select">, notebookId: string) {
       createdAt: source.createdAt,
     })
     .from(source)
-    .where(eq(source.notebookId, notebookId))
+    .where(and(eq(source.notebookId, notebookId), ne(source.kind, "note")))
     .orderBy(asc(source.createdAt), asc(source.id));
+}
+
+export type NoteListItem = Pick<
+  schema.Note,
+  "id" | "kind" | "studioType" | "title" | "status" | "sourceId"
+> & {
+  // Its source's: whether it's indexed (and searched), and the checkbox. Null while a
+  // studio note is still being written (it has no source yet).
+  indexStatus: schema.Source["status"] | null;
+  error: string | null;
+  selected: boolean | null;
+};
+
+// The notes in the panel, in the order they were made, with their sources' state.
+function selectNotes(
+  db: Pick<Tx, "select">,
+  notebookId: string,
+): Promise<NoteListItem[]> {
+  const { note } = schema;
+  return db
+    .select({
+      id: note.id,
+      kind: note.kind,
+      studioType: note.studioType,
+      title: note.title,
+      status: note.status,
+      sourceId: note.sourceId,
+      indexStatus: source.status,
+      error: source.error,
+      selected: source.selected,
+    })
+    .from(note)
+    .leftJoin(source, eq(source.id, note.sourceId))
+    .where(eq(note.notebookId, notebookId))
+    .orderBy(asc(note.createdAt), asc(note.id));
 }
 
 export async function listSources(
@@ -117,11 +153,12 @@ export async function listSources(
 export type SourcesPanel = {
   notebook: Pick<schema.Notebook, "summary" | "summaryStatus" | "suggestedQuestions">;
   sources: Omit<SourceListItem, "createdAt">[];
+  notes: NoteListItem[];
 };
 
-// What the sources panel and the chat column poll for: the list and the notebook's
-// summary, which follows the sources. Without dates, so the page's first copy (a server
-// component's props) and the polled one (JSON) are the same.
+// What the sources panel and the chat column poll for: the sources, the notes and the
+// notebook's summary, which follows the sources. Without dates, so the page's first copy
+// (a server component's props) and the polled one (JSON) are the same.
 export async function sourcesPanel(
   userId: string,
   notebookId: string,
@@ -142,9 +179,11 @@ export async function sourcesPanel(
         .where(and(eq(schema.notebook.id, id), eq(schema.notebook.ownerId, userId)));
       if (!notebook) throw new NotFoundError();
       const sources = await selectSources(tx, id);
+      const notes = await selectNotes(tx, id);
       return {
         notebook,
         sources: sources.map(({ createdAt: _createdAt, ...item }) => item),
+        notes,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -185,7 +224,7 @@ const MAX_NOTE = 1000;
 // A title the user typed, on one line. Bidi controls and invisible characters go, as from
 // a file name (titleFromFilename): they could reorder the download name ("invoice‮fdp.exe")
 // or make a title that looks empty.
-function displayTitle(title: string): string {
+export function displayTitle(title: string): string {
   return title.replaceAll(INVISIBLE, " ").replaceAll(/\s+/gu, " ").trim();
 }
 
@@ -259,11 +298,12 @@ export function firstLineTitle(text: string): string {
   return `${points.slice(0, 79).join("").trimEnd()}…`;
 }
 
+// Notes don't count: they have their own limit (src/lib/notes/queries.ts).
 async function sourceCount(tx: Tx, notebookId: string): Promise<number> {
   const [row] = await tx
     .select({ count: count() })
     .from(source)
-    .where(eq(source.notebookId, notebookId));
+    .where(and(eq(source.notebookId, notebookId), ne(source.kind, "note")));
   return row?.count ?? 0;
 }
 
@@ -395,7 +435,8 @@ export async function removeSource(
       .where(eq(source.id, existing.id))
       .returning({ fileKey: source.fileKey });
     if (!deleted) throw new SourceNotFoundError();
-    await summarizeWhenSettled(tx, existing.notebookId);
+    // A note's source (its note goes with it) isn't in the notebook summary.
+    if (existing.kind !== "note") await summarizeWhenSettled(tx, existing.notebookId);
     return deleted.fileKey;
   });
   if (fileKey) await removeFile(storage, fileKey);

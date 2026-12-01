@@ -45,12 +45,22 @@ export function isPending(status: SourceStatus): boolean {
   return status === "queued" || status === "processing";
 }
 
-/** Poll while a source is being ingested or the notebook summary is being written. */
+export type NoteItem = SourcesPanel["notes"][number];
+
+/**
+ * Poll while a source or a note is being indexed, a studio note is being written, or the
+ * notebook summary is being written.
+ */
 export function panelInterval(data: PanelData | undefined): number {
   if (!data) return 0;
   const busy =
     data.notebook.summaryStatus === "pending" ||
-    data.sources.some((item) => isPending(item.status));
+    data.sources.some((item) => isPending(item.status)) ||
+    data.notes.some(
+      (note) =>
+        note.status === "streaming" ||
+        (note.indexStatus !== null && isPending(note.indexStatus)),
+    );
   return busy ? POLL_MS : 0;
 }
 

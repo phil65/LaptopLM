@@ -361,6 +361,43 @@ export const chatLock = pgTable("chat_lock", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export const noteKind = pgEnum("note_kind", ["manual", "saved_answer", "studio"]);
+// Only studio notes are ever not ready: written while the model streams, failed if it
+// stopped.
+export const noteStatus = pgEnum("note_status", ["streaming", "ready", "failed"]);
+
+// A note (src/lib/notes). It is searched through its own `source` row (kind note), which
+// holds the indexed copy of its text: the row is made once the note is ready, and deleting
+// it deletes the note.
+export const note = pgTable(
+  "note",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    notebookId: uuid("notebook_id")
+      .notNull()
+      .references(() => notebook.id, { onDelete: "cascade" }),
+    kind: noteKind("kind").notNull(),
+    // The studio output it was made by (a report's type: "faq", "study_guide", ...).
+    studioType: text("studio_type"),
+    title: text("title").notNull(),
+    markdown: text("markdown").notNull().default(""),
+    // A saved answer's (or a studio report's) citations, as the chat stored them.
+    citations: jsonb<ChatCitation[]>("citations").notNull().default([]),
+    sourceId: uuid("source_id")
+      .unique()
+      .references(() => source.id, { onDelete: "cascade" }),
+    status: noteStatus("status").notNull().default("ready"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [index("note_notebook_id_idx").on(table.notebookId)],
+);
+
+export type Note = typeof note.$inferSelect;
+
 export const jobStatus = pgEnum("job_status", ["queued", "running", "done", "failed"]);
 
 // The job queue (src/lib/jobs). Payloads name sources or notebooks, never users.

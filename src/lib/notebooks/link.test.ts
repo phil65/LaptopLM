@@ -61,7 +61,7 @@ describe("moveGuestData", () => {
     expect(await ownerOf(theirs.id)).toBe(bystander.id);
   });
 
-  test("sources, chunks and chat messages follow their notebook, also once the guest is deleted", async () => {
+  test("sources, chunks, chat messages and notes follow their notebook, also once the guest is deleted", async () => {
     const guest = await createTestUser({ isAnonymous: true });
     const account = await createTestUser();
     const notebook = await createNotebook(guest.id);
@@ -83,6 +83,9 @@ describe("moveGuestData", () => {
     await getDb()
       .insert(schema.chatMessage)
       .values({ notebookId: notebook.id, clientId: "q", role: "user", text: "Kept?" });
+    await getDb()
+      .insert(schema.note)
+      .values({ notebookId: notebook.id, kind: "manual", title: "Kept note" });
 
     await moveGuestData(guest.id, account.id);
     // What the anonymous plugin does next.
@@ -99,6 +102,11 @@ describe("moveGuestData", () => {
       .from(schema.chatMessage)
       .where(eq(schema.chatMessage.notebookId, notebook.id));
     expect(messages).toEqual([{ text: "Kept?" }]);
+    const notes = await getDb()
+      .select({ title: schema.note.title })
+      .from(schema.note)
+      .where(eq(schema.note.notebookId, notebook.id));
+    expect(notes).toEqual([{ title: "Kept note" }]);
     expect(await ownerOf(notebook.id)).toBe(account.id);
   });
 

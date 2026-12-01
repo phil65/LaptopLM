@@ -22,6 +22,7 @@ import {
   type ExtractionMeta,
 } from "./extract";
 import { cleanText, MAX_TITLE } from "./extract/meta";
+import { normalizeText } from "./extract/text";
 import { hostOf } from "./extract/url";
 import { modelFailure, UNAVAILABLE } from "./model-failure";
 import { INGEST, summarizeWhenSettled } from "./queue";
@@ -37,6 +38,12 @@ import {
 // embeddings, summary. Idempotent: a retry (or a job that ran twice) replaces what an
 // earlier run wrote, in one transaction, so nothing is ever half there or doubled. A
 // source removed meanwhile is simply done.
+//
+// Notes (src/lib/notes) are sources too, indexed again on every save, so they cost less:
+// their text is taken as it is (no extraction), an empty note is ready without chunks,
+// and they get no summary (a model call per save; the notebook summary leaves them out,
+// see summarizedSource) and no duplicate check (a note that repeats a source is the user's
+// choice, and failing it would hide the note from the chat).
 
 // docler's 5 minutes for a large PDF, then the embeddings and the summary.
 export const INGEST_TIMEOUT_MS = 15 * 60_000;
@@ -81,6 +88,24 @@ const { source, chunk: chunkTable, job } = schema;
 
 // The one extraction whose Markdown carries page-break markers (./pages.ts).
 const PAGED_EXTRACTION = "docler:docling";
+
+// A note's text as it is indexed: its own, so only normalized.
+function noteExtraction(row: Source): Extraction {
+  return {
+    markdown: normalizeText(row.markdown ?? ""),
+    meta: {
+      title: null,
+      author: null,
+      site: null,
+      publishedAt: null,
+      language: null,
+      contentType: "text/markdown",
+      pageCount: null,
+      extraction: "note",
+      finalUrl: null,
+    },
+  };
+}
 
 // A source a job still has to settle.
 const PENDING: schema.Source["status"][] = ["queued", "processing"];
@@ -163,6 +188,7 @@ async function duplicateOf(
         ne(source.id, row.id),
         eq(source.contentHash, hash),
         ne(source.status, "failed"),
+        ne(source.kind, "note"),
       ),
     )
     .limit(1);
@@ -191,7 +217,7 @@ export function failureMessage(failure: JobFailure): string {
 export async function markFailed(sourceId: string, message: string): Promise<void> {
   await getDb().transaction(async (tx) => {
     const [row] = await tx
-      .select({ notebookId: source.notebookId })
+      .select({ notebookId: source.notebookId, kind: source.kind })
       .from(source)
       .where(eq(source.id, sourceId));
     if (!row || !(await lockNotebook(tx, row.notebookId))) return;
@@ -212,7 +238,9 @@ export async function markFailed(sourceId: string, message: string): Promise<voi
       .set({ status: "failed", error: message })
       .where(and(eq(source.id, sourceId), inArray(source.status, PENDING)))
       .returning({ id: source.id });
-    if (updated.length > 0) await summarizeWhenSettled(tx, row.notebookId);
+    if (updated.length > 0 && row.kind !== "note") {
+      await summarizeWhenSettled(tx, row.notebookId);
+    }
   });
 }
 
@@ -243,7 +271,10 @@ export function createIngestJob(deps: IngestDeps = {}) {
       if (!row) return;
 
       const startedAt = new Date();
-      const extraction = await extract(await inputOf(row, storage), { signal });
+      const isNote = row.kind === "note";
+      const extraction = isNote
+        ? noteExtraction(row)
+        : await extract(await inputOf(row, storage), { signal });
       // Postgres refuses NUL in text; a document or page can hold one.
       const markdown = extraction.markdown.replaceAll("\0", "");
       // Page markers are docling's (PDFs). Anywhere else (a page, a note, pasted text, a
@@ -255,12 +286,12 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const hash = contentHash(text);
       // Early, so a duplicate isn't embedded first; the check that counts is the one in
       // the transaction below.
-      const early = await duplicateOf(db, row, hash);
+      const early = isNote ? null : await duplicateOf(db, row, hash);
       if (early !== null)
         throw new JobError(duplicateMessage(early), { retryable: false });
 
       const pieces = chunk(text, pages);
-      if (pieces.length === 0) throw new ExtractionError(MESSAGES.noText);
+      if (pieces.length === 0 && !isNote) throw new ExtractionError(MESSAGES.noText);
       const { meta } = extraction;
       const title = titleFor(row, meta);
 
@@ -275,20 +306,24 @@ export function createIngestJob(deps: IngestDeps = {}) {
           throw modelFailure(error, { busy, rejected: MESSAGES.rejected }, signal);
         });
       const [embeddings, summary] = await Promise.all([
-        settle(
-          embed(
-            pieces.map((piece) => piece.text),
-            { abortSignal: both },
-          ),
-          MESSAGES.embedBusy,
-        ),
-        settle(
-          summarize(
-            { text, title, site: meta.site, author: meta.author },
-            { signal: both },
-          ),
-          MESSAGES.summaryBusy,
-        ),
+        pieces.length === 0
+          ? []
+          : settle(
+              embed(
+                pieces.map((piece) => piece.text),
+                { abortSignal: both },
+              ),
+              MESSAGES.embedBusy,
+            ),
+        isNote
+          ? null
+          : settle(
+              summarize(
+                { text, title, site: meta.site, author: meta.author },
+                { signal: both },
+              ),
+              MESSAGES.summaryBusy,
+            ),
       ]);
       if (embeddings.length !== pieces.length) {
         throw new Error(
@@ -301,15 +336,23 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const written = await db.transaction(async (tx): Promise<Written> => {
         if (!(await lockNotebook(tx, row.notebookId))) return "gone";
         const [locked] = await tx
-          .select({ status: source.status, title: source.title })
+          .select({
+            status: source.status,
+            title: source.title,
+            markdown: source.markdown,
+          })
           .from(source)
           .where(eq(source.id, sourceId))
           .for("update");
         // Removed, or settled meanwhile by another run: that one's outcome stands.
         if (!locked || !PENDING.includes(locked.status)) return "gone";
+        // A note saved again while this ran: the save queued another job (this one was
+        // running, so the queued-only dedupe let it), which indexes the new text. Writing
+        // the old text here would settle the source, and that job would find nothing to do.
+        if (isNote && locked.markdown !== row.markdown) return "gone";
         // Under the notebook's lock: two identical sources finishing at once see each
         // other.
-        const duplicate = await duplicateOf(tx, row, hash);
+        const duplicate = isNote ? null : await duplicateOf(tx, row, hash);
         if (duplicate !== null) return { duplicate };
 
         await tx.delete(chunkTable).where(eq(chunkTable.sourceId, sourceId));
@@ -355,12 +398,12 @@ export function createIngestJob(deps: IngestDeps = {}) {
             contentHash: hash,
             extractionPath: meta.extraction,
             markdown: text,
-            summary: summary.summary,
-            topics: summary.topics,
-            suggestedQuestions: summary.questions,
+            summary: summary?.summary ?? null,
+            topics: summary?.topics ?? [],
+            suggestedQuestions: summary?.questions ?? [],
           })
           .where(eq(source.id, sourceId));
-        await summarizeWhenSettled(tx, row.notebookId);
+        if (!isNote) await summarizeWhenSettled(tx, row.notebookId);
         return "written";
       });
       if (typeof written === "object") {

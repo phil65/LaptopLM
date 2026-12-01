@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { schema } from "@/lib/db";
 import { enqueue, type Tx } from "@/lib/jobs/queue";
@@ -11,13 +11,33 @@ import { enqueue, type Tx } from "@/lib/jobs/queue";
 export const INGEST = "ingest";
 export const NOTEBOOK_SUMMARY = "notebook-summary";
 
-/** Queues a source's ingestion in the caller's transaction (once while queued). */
-export function enqueueIngest(tx: Tx, sourceId: string): Promise<string | null> {
-  return enqueue(INGEST, { sourceId }, { tx, dedupeKey: `${INGEST}:${sourceId}` });
+/**
+ * Queues a source's ingestion in the caller's transaction (once while queued). `runAfter`
+ * delays it: saves of a note within the delay share the one queued job.
+ */
+export function enqueueIngest(
+  tx: Tx,
+  sourceId: string,
+  options: { runAfter?: Date } = {},
+): Promise<string | null> {
+  return enqueue(
+    INGEST,
+    { sourceId },
+    { tx, dedupeKey: `${INGEST}:${sourceId}`, runAfter: options.runAfter },
+  );
 }
 
 /**
- * Queues the notebook's summary when none of its sources is queued or processing; call it
+ * The sources the notebook summary is made from, and waits for: all but notes (the user's
+ * own writing, or answers and reports made from the sources). A note's edits re-index it
+ * often; they mustn't hold back or regenerate the summary.
+ */
+export function summarizedSource() {
+  return ne(schema.source.kind, "note");
+}
+
+/**
+ * Queues the notebook's summary when none of its (summarized) sources is queued or processing; call it
  * after a source became ready, failed for good or was removed, in that transaction, with
  * the notebook's row locked (lockNotebook). The lock makes sources that finish at the same
  * time take turns, so the last of them sees the others settled: without it, each could
@@ -32,6 +52,7 @@ export async function summarizeWhenSettled(tx: Tx, notebookId: string): Promise<
       and(
         eq(schema.source.notebookId, notebookId),
         inArray(schema.source.status, ["queued", "processing"]),
+        summarizedSource(),
       ),
     )
     .limit(1);

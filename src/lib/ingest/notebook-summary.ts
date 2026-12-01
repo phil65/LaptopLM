@@ -12,7 +12,7 @@ import { lockNotebook } from "@/lib/notebooks/access";
 import { inlineEmphasisOnly, sanitizeMarkdown } from "./extract/markdown";
 import { cleanText, MAX_SITE, MAX_TITLE } from "./extract/meta";
 import { modelFailure } from "./model-failure";
-import { NOTEBOOK_SUMMARY, summarizeWhenSettled } from "./queue";
+import { NOTEBOOK_SUMMARY, summarizedSource, summarizeWhenSettled } from "./queue";
 import {
   cleanList,
   newBoundary,
@@ -95,7 +95,7 @@ export type SummarySource = Pick<
   "id" | "title" | "site" | "note" | "summary" | "topics"
 >;
 
-// The notebook's ready sources, oldest first: what a summary is made from.
+// The notebook's ready sources (notes aside), oldest first: what a summary is made from.
 function readySources(db: Db | Tx, notebookId: string): Promise<SummarySource[]> {
   return db
     .select({
@@ -107,7 +107,13 @@ function readySources(db: Db | Tx, notebookId: string): Promise<SummarySource[]>
       topics: source.topics,
     })
     .from(source)
-    .where(and(eq(source.notebookId, notebookId), eq(source.status, "ready")))
+    .where(
+      and(
+        eq(source.notebookId, notebookId),
+        eq(source.status, "ready"),
+        summarizedSource(),
+      ),
+    )
     .orderBy(asc(source.createdAt), asc(source.id));
 }
 
@@ -330,6 +336,7 @@ export function createNotebookSummaryJob(
             and(
               eq(source.notebookId, notebookId),
               inArray(source.status, ["queued", "processing"]),
+              summarizedSource(),
             ),
           )
           .limit(1);

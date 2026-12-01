@@ -7,6 +7,7 @@ import {
   precheckFile,
   topicPrompt,
   urlLines,
+  type NoteItem,
   type PanelData,
   type SourceItem,
 } from "./data";
@@ -28,10 +29,21 @@ function item(status: SourceItem["status"]): SourceItem {
 function panel(
   statuses: SourceItem["status"][],
   summaryStatus: PanelData["notebook"]["summaryStatus"] = "none",
+  notes: Pick<NoteItem, "status" | "indexStatus">[] = [],
 ): PanelData {
   return {
     notebook: { summary: null, summaryStatus, suggestedQuestions: [] },
     sources: statuses.map(item),
+    notes: notes.map((note) => ({
+      id: crypto.randomUUID(),
+      kind: "manual",
+      studioType: null,
+      title: "Note",
+      sourceId: note.indexStatus === null ? null : crypto.randomUUID(),
+      error: null,
+      selected: note.indexStatus === null ? null : true,
+      ...note,
+    })),
   };
 }
 
@@ -44,6 +56,24 @@ describe("polling", () => {
     expect(panelInterval(panel(["ready", "failed"], "pending"))).toBe(POLL_MS);
     expect(panelInterval(panel(["ready", "failed"], "ready"))).toBe(0);
     expect(panelInterval(panel(["failed"], "failed"))).toBe(0);
+  });
+
+  test("while a note is being indexed or a studio note written, then not", () => {
+    const done = { status: "ready", indexStatus: "ready" } as const;
+    expect(panelInterval(panel(["ready"], "ready", [done]))).toBe(0);
+    expect(panelInterval(panel([], "none", [{ ...done, indexStatus: "failed" }]))).toBe(
+      0,
+    );
+    expect(
+      panelInterval(panel([], "none", [{ status: "failed", indexStatus: null }])),
+    ).toBe(0);
+    for (const note of [
+      { status: "ready", indexStatus: "queued" },
+      { status: "ready", indexStatus: "processing" },
+      { status: "streaming", indexStatus: null },
+    ] as const) {
+      expect(panelInterval(panel(["ready"], "ready", [done, note]))).toBe(POLL_MS);
+    }
   });
 });
 
