@@ -6,7 +6,9 @@ import {
   embedMany,
   generateText as sdkGenerateText,
   Output,
+  streamText as sdkStreamText,
   type ModelMessage,
+  type ToolSet,
 } from "ai";
 import type { z } from "zod";
 
@@ -45,6 +47,21 @@ export type GenerateOptions = Signal & {
   prompt: string | ModelMessage[];
   maxOutputTokens?: number;
   temperature?: number;
+};
+
+type StreamTextOptions<TOOLS extends ToolSet> = Parameters<
+  typeof sdkStreamText<TOOLS>
+>[0];
+
+// What the chat route sets; the model is always the chat role's.
+export type StreamChatOptions<TOOLS extends ToolSet> = {
+  instructions: string;
+  messages: ModelMessage[];
+  tools: TOOLS;
+  prepareStep?: StreamTextOptions<TOOLS>["prepareStep"];
+  stopWhen?: StreamTextOptions<TOOLS>["stopWhen"];
+  maxOutputTokens?: number;
+  abortSignal?: AbortSignal;
 };
 
 // Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
@@ -130,6 +147,14 @@ export function createAi(models: Models) {
       });
       return result.output;
     },
+
+    // The chat's answer, streamed, with its search steps. A pass-through: the route needs
+    // the full result (its UI message stream, usage, steps).
+    streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
+      // M6: reserve the budget here, settle it with the result's totalUsage when the
+      // stream ends (also when it is stopped).
+      return sdkStreamText({ ...options, model: models.language.chat });
+    },
   };
 }
 
@@ -159,4 +184,8 @@ export function generateObject<T>(
   options: GenerateOptions & { schema: z.ZodType<T> },
 ): Promise<T> {
   return ai().generateObject(options);
+}
+
+export function streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
+  return ai().streamChat(options);
 }

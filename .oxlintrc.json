@@ -243,6 +243,7 @@
         "src/lib/jobs/**",
         "src/lib/ingest/**",
         "src/lib/ai/**",
+        "src/lib/chat/contract.ts",
         "src/lib/fetch/**",
         "src/lib/notebooks/access.ts",
         "src/lib/env.ts",

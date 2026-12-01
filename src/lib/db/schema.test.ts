@@ -278,6 +278,142 @@ describe("jsonb columns", () => {
   });
 });
 
+function message(notebookId: string, clientId: string, role: "user" | "assistant") {
+  return { notebookId, clientId, role, text: `${role} ${clientId}` };
+}
+
+function messagesOf(notebookId: string) {
+  return getDb()
+    .select()
+    .from(schema.chatMessage)
+    .where(eq(schema.chatMessage.notebookId, notebookId))
+    .orderBy(schema.chatMessage.seq);
+}
+
+describe("chat_message", () => {
+  test("a new notebook's chat generation is 0; a message's defaults", async () => {
+    const { notebook } = await notebookWithSource();
+    expect(notebook.chatGeneration).toBe(0);
+    const [row] = await getDb()
+      .insert(schema.chatMessage)
+      .values(message(notebook.id, "q1", "user"))
+      .returning();
+    expect(row).toMatchObject({ parts: [], citations: [], status: "complete" });
+    expect(await typeOf("chat_message", "parts", row!.id)).toBe("array");
+    expect(await typeOf("chat_message", "citations", row!.id)).toBe("array");
+  });
+
+  test("parts and citations are stored as JSON arrays", async () => {
+    const { notebook, source } = await notebookWithSource();
+    const parts: schema.ChatMessagePart[] = [
+      { type: "search", query: "budget 2027", count: 2 },
+      { type: "text", text: "It rises [1]." },
+    ];
+    const citations: schema.ChatCitation[] = [
+      {
+        n: 1,
+        sourceId: source.id,
+        sourceTitle: "Notes",
+        page: 17,
+        pageLabel: "xv",
+        passage: "The budget **rises**.",
+      },
+    ];
+    const [row] = await getDb()
+      .insert(schema.chatMessage)
+      .values({ ...message(notebook.id, "a1", "assistant"), parts, citations })
+      .returning();
+    expect(row).toMatchObject({ parts, citations });
+    const rows = await getDb().execute<{ passage: string }>(
+      sql`SELECT citations->0->>'passage' AS passage FROM chat_message WHERE id = ${row!.id}`,
+    );
+    expect(rows[0]?.passage).toBe("The budget **rises**.");
+  });
+
+  test("seq orders a question and its answer that share a timestamp", async () => {
+    const { notebook } = await notebookWithSource();
+    // One transaction: now() is its start, so created_at ties.
+    await getDb().transaction(async (tx) => {
+      await tx.insert(schema.chatMessage).values(message(notebook.id, "q", "user"));
+      await tx.insert(schema.chatMessage).values(message(notebook.id, "a", "assistant"));
+      await tx.insert(schema.chatMessage).values(message(notebook.id, "q2", "user"));
+    });
+
+    const rows = await messagesOf(notebook.id);
+    expect(rows.map((row) => row.clientId)).toEqual(["q", "a", "q2"]);
+    expect(new Set(rows.map((row) => row.createdAt.getTime())).size).toBe(1);
+    expect(rows[0]!.seq).toBeLessThan(rows[1]!.seq);
+    expect(rows[1]!.seq).toBeLessThan(rows[2]!.seq);
+  });
+
+  test("seq is the database's, never the client's", async () => {
+    const { notebook } = await notebookWithSource();
+    const error = await getDb()
+      .execute(
+        sql`INSERT INTO chat_message (notebook_id, client_id, role, text, seq) VALUES (${notebook.id}, 'x', 'user', 'x', 1)`,
+      )
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+    expect(String((error as Error).cause)).toContain(
+      'cannot insert a non-DEFAULT value into column "seq"',
+    );
+  });
+
+  test("a client ID is unique within its notebook only", async () => {
+    const first = await notebookWithSource();
+    const second = await notebookWithSource();
+    await getDb()
+      .insert(schema.chatMessage)
+      .values(message(first.notebook.id, "same-id", "user"));
+
+    // A retried question: found again instead of stored twice.
+    const retried = await getDb()
+      .insert(schema.chatMessage)
+      .values(message(first.notebook.id, "same-id", "user"))
+      .onConflictDoNothing({
+        target: [schema.chatMessage.notebookId, schema.chatMessage.clientId],
+      })
+      .returning();
+    expect(retried).toEqual([]);
+    await expect(
+      Promise.resolve(
+        getDb()
+          .insert(schema.chatMessage)
+          .values(message(first.notebook.id, "same-id", "assistant")),
+      ),
+    ).rejects.toThrow();
+
+    // Another notebook's message with the same ID is its own.
+    const [other] = await getDb()
+      .insert(schema.chatMessage)
+      .values(message(second.notebook.id, "same-id", "user"))
+      .returning();
+    expect(other!.notebookId).toBe(second.notebook.id);
+    expect(await messagesOf(first.notebook.id)).toHaveLength(1);
+  });
+
+  test("deleting a notebook removes its conversation", async () => {
+    const { notebook } = await notebookWithSource();
+    const other = await notebookWithSource();
+    await getDb()
+      .insert(schema.chatMessage)
+      .values([
+        message(notebook.id, "q", "user"),
+        message(notebook.id, "a", "assistant"),
+      ]);
+    await getDb()
+      .insert(schema.chatMessage)
+      .values(message(other.notebook.id, "q", "user"));
+
+    await getDb().delete(schema.notebook).where(eq(schema.notebook.id, notebook.id));
+
+    expect(await messagesOf(notebook.id)).toEqual([]);
+    expect(await messagesOf(other.notebook.id)).toHaveLength(1);
+  });
+});
+
 // As the old column type wrote them: the JSON text as a JSON string.
 async function doubleEncode(ids: { job: string; notebook: string; source: string }) {
   await getDb().execute(

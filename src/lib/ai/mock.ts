@@ -3,6 +3,11 @@ import "server-only";
 import { simulateReadableStream, type JSONSchema7 } from "ai";
 import { MockEmbeddingModelV4, MockLanguageModelV4 } from "ai/test";
 
+import {
+  MAX_SEARCH_QUERY_LENGTH,
+  parsePassageNumbers,
+  SEARCH_SOURCES_TOOL,
+} from "@/lib/chat/contract";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 
 import type { Models } from "./types";
@@ -105,38 +110,133 @@ export function mockValue(schema: JSONSchema7 | boolean, label = "value"): unkno
   }
 }
 
-function responseText(options: CallOptions, modelId: string): string {
+type Prompt = CallOptions["prompt"];
+type ToolResultOutput = Extract<
+  Extract<Prompt[number], { role: "tool" }>["content"][number],
+  { type: "tool-result" }
+>["output"];
+
+export const NO_COVERAGE_ANSWER = "The sources don't cover this.";
+
+// The mock's answer to search results: it cites the first passage, and the second when
+// there is one; without passages it says the sources don't cover the question.
+export function mockChatAnswer(passages: readonly number[]): string {
+  const [first, second] = passages;
+  if (first === undefined) return NO_COVERAGE_ANSWER;
+  const answer = `The sources answer this [${first}].`;
+  return second === undefined
+    ? answer
+    : `${answer} Another passage adds to it [${second}].`;
+}
+
+// The first text block of a result, as the contract (src/lib/chat/contract.ts) writes it.
+function resultText(output: ToolResultOutput): string | null {
+  if (output.type === "text") return output.value;
+  if (output.type === "content") {
+    const block = output.value.find((part) => part.type === "text");
+    return block?.type === "text" ? block.text : null;
+  }
+  return null;
+}
+
+type Turn =
+  { type: "text"; text: string } | { type: "tool-call"; toolName: string; input: string };
+
+// The chat's search loop (task 2.0): offered `search_sources` and no result yet since the
+// user's last message, the model searches for that message; with results, it answers
+// from their passage numbers (a malformed result counts as none). Else undefined.
+function chatTurn(options: CallOptions): Turn | undefined {
+  const { prompt } = options;
+  const lastUser = prompt.findLastIndex((message) => message.role === "user");
+  if (lastUser === -1) return undefined;
+  const results = prompt
+    .slice(lastUser + 1)
+    .flatMap((message) => (message.role === "tool" ? message.content : []))
+    .filter(
+      (part) => part.type === "tool-result" && part.toolName === SEARCH_SOURCES_TOOL,
+    );
+  if (results.length > 0) {
+    const numbers = results.flatMap((part) => {
+      if (part.type !== "tool-result") return [];
+      const text = resultText(part.output);
+      return (text === null ? null : parsePassageNumbers(text)) ?? [];
+    });
+    return { type: "text", text: mockChatAnswer([...new Set(numbers)]) };
+  }
+  const offered = options.tools?.some(
+    (tool) => tool.type === "function" && tool.name === SEARCH_SOURCES_TOOL,
+  );
+  if (!offered) return undefined;
+  // Tools switched off (the chat's last step) before any search: nothing to cite.
+  if (options.toolChoice?.type === "none")
+    return { type: "text", text: NO_COVERAGE_ANSWER };
+  const question = prompt[lastUser];
+  const texts =
+    question?.role === "user"
+      ? question.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+      : [];
+  const query = texts.join("\n").trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+  return {
+    type: "tool-call",
+    toolName: SEARCH_SOURCES_TOOL,
+    input: JSON.stringify({ query }),
+  };
+}
+
+function respond(options: CallOptions, modelId: string): Turn {
   const format = options.responseFormat;
   if (format?.type === "json") {
-    return JSON.stringify(format.schema ? mockValue(format.schema) : {});
+    const value = format.schema ? mockValue(format.schema) : {};
+    return { type: "text", text: JSON.stringify(value) };
   }
-  return `Mock response from ${modelId}.`;
+  return chatTurn(options) ?? { type: "text", text: `Mock response from ${modelId}.` };
+}
+
+// One call per answer: the ID only has to be unique within it.
+const TOOL_CALL_ID = "mock-search-1";
+
+function finishReason(turn: Turn): GenerateResult["finishReason"] {
+  return { unified: turn.type === "tool-call" ? "tool-calls" : "stop", raw: undefined };
 }
 
 function languageModel(modelId: string): MockLanguageModelV4 {
   return new MockLanguageModelV4({
     provider: "mock",
     modelId,
-    doGenerate: async (options) => ({
-      content: [{ type: "text", text: responseText(options, modelId) }],
-      finishReason: { unified: "stop", raw: undefined },
-      usage: USAGE,
-      warnings: [],
-    }),
-    doStream: async (options) => ({
-      stream: simulateReadableStream({
-        chunks: [
-          { type: "text-start", id: "text-1" },
-          { type: "text-delta", id: "text-1", delta: responseText(options, modelId) },
-          { type: "text-end", id: "text-1" },
-          {
-            type: "finish",
-            finishReason: { unified: "stop", raw: undefined },
-            usage: USAGE,
-          },
-        ],
-      }),
-    }),
+    doGenerate: async (options) => {
+      const turn = respond(options, modelId);
+      return {
+        content: [turn.type === "text" ? turn : { ...turn, toolCallId: TOOL_CALL_ID }],
+        finishReason: finishReason(turn),
+        usage: USAGE,
+        warnings: [],
+      };
+    },
+    // As a provider streams: a tool call's input first in deltas, then the call itself.
+    doStream: async (options) => {
+      const turn = respond(options, modelId);
+      const body =
+        turn.type === "text"
+          ? ([
+              { type: "text-start", id: "text-1" },
+              { type: "text-delta", id: "text-1", delta: turn.text },
+              { type: "text-end", id: "text-1" },
+            ] as const)
+          : ([
+              { type: "tool-input-start", id: TOOL_CALL_ID, toolName: turn.toolName },
+              { type: "tool-input-delta", id: TOOL_CALL_ID, delta: turn.input },
+              { type: "tool-input-end", id: TOOL_CALL_ID },
+              { ...turn, toolCallId: TOOL_CALL_ID },
+            ] as const);
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            ...body,
+            { type: "finish", finishReason: finishReason(turn), usage: USAGE },
+          ],
+        }),
+      };
+    },
   });
 }
 

@@ -170,6 +170,9 @@ export const notebook = pgTable(
     summary: text("summary"),
     suggestedQuestions: jsonb<string[]>("suggested_questions").notNull().default([]),
     summaryStatus: summaryStatus("summary_status").notNull().default("none"),
+    // Bumped by "clear chat": an answer in flight read it at its start and stores nothing
+    // when it changed, so a cleared chat stays empty.
+    chatGeneration: integer("chat_generation").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -290,6 +293,61 @@ export const chunk = pgTable(
 );
 
 export type Chunk = typeof chunk.$inferSelect;
+
+export const chatRole = pgEnum("chat_role", ["user", "assistant"]);
+// stopped: the user stopped the answer; what was written so far is kept.
+export const chatMessageStatus = pgEnum("chat_message_status", ["complete", "stopped"]);
+
+// What the chat shows of an answer besides its text: the search steps, without the
+// passages they found (those live in `citations`, only the cited ones).
+export type ChatMessagePart =
+  { type: "text"; text: string } | { type: "search"; query: string; count: number };
+
+// A citation as the answer's [n] marker resolves it, with the passage copied: it stays
+// readable when the source is re-indexed or removed.
+export type ChatCitation = {
+  n: number;
+  sourceId: string;
+  sourceTitle: string;
+  page: number | null;
+  pageLabel: string | null;
+  passage: string;
+};
+
+// The notebook's conversation. The server owns it: the client sends only the new
+// question, the history for the model comes from here.
+export const chatMessage = pgTable(
+  "chat_message",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // The order: a question and its answer can share a timestamp (now() is the
+    // transaction's start), an identity can't.
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    notebookId: uuid("notebook_id")
+      .notNull()
+      .references(() => notebook.id, { onDelete: "cascade" }),
+    // The message's ID in useChat (the client's for a question, the one the server
+    // streamed for an answer): a retried question is found again instead of stored twice.
+    clientId: text("client_id").notNull(),
+    role: chatRole("role").notNull(),
+    // The question, or the answer's text with its [n] markers.
+    text: text("text").notNull(),
+    parts: jsonb<ChatMessagePart[]>("parts").notNull().default([]),
+    citations: jsonb<ChatCitation[]>("citations").notNull().default([]),
+    status: chatMessageStatus("status").notNull().default("complete"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // Per notebook: IDs come from clients, another notebook's must never collide.
+    uniqueIndex("chat_message_notebook_id_client_id_idx").on(
+      table.notebookId,
+      table.clientId,
+    ),
+    index("chat_message_notebook_id_seq_idx").on(table.notebookId, table.seq),
+  ],
+);
+
+export type ChatMessage = typeof chatMessage.$inferSelect;
 
 export const jobStatus = pgEnum("job_status", ["queued", "running", "done", "failed"]);
 

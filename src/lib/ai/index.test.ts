@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { streamText } from "ai";
+import { generateText, isStepCount, streamText, tool, type ModelMessage } from "ai";
 import { MockEmbeddingModelV4, MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 
+import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
 import { createAi, createModels, type Models } from "./index";
@@ -272,6 +273,167 @@ describe("AI_MOCK", () => {
     );
     expect(mockValue({ const: "fixed" })).toBe("fixed");
     expect(mockValue({ type: "string", maxLength: 4 })).toBe("Mock");
+  });
+});
+
+// A stand-in for task 2.3's search_sources: display data from execute, the contract's text
+// from toModelOutput.
+function searchSources(passages: number[], { malformed = false } = {}) {
+  const queries: string[] = [];
+  const search = tool({
+    description: "Search the notebook's sources.",
+    inputSchema: z.object({ query: z.string() }),
+    execute: async ({ query }) => {
+      queries.push(query);
+      return { passages: passages.map((n) => ({ n, sourceTitle: `Source ${n}` })) };
+    },
+    toModelOutput: ({ output }) => ({
+      type: "text",
+      value: malformed
+        ? "Something went wrong."
+        : formatPassagesForModel(
+            output.passages.map(({ n, sourceTitle }) => ({
+              n,
+              block: `<passage-b>[${n}] ${sourceTitle}\nText ${n}</passage-b>`,
+            })),
+          ),
+    }),
+  });
+  return { tools: { search_sources: search }, queries };
+}
+
+const QUESTION = "What does the budget say about 2027?";
+
+// The chat's bounds (task 2.3): four steps, the last without tools.
+async function ask(
+  tools: ReturnType<typeof searchSources>["tools"],
+  messages: ModelMessage[] = [{ role: "user", content: QUESTION }],
+) {
+  const ai = createAi(createModels(MOCK_ENV));
+  const result = ai.streamChat({
+    instructions: "Answer from the sources.",
+    messages,
+    tools,
+    prepareStep: ({ stepNumber }) =>
+      stepNumber === 3 ? { toolChoice: "none" as const } : undefined,
+    stopWhen: isStepCount(4),
+    maxOutputTokens: 2048,
+  });
+  const text = await result.text;
+  const steps = await result.steps;
+  return { text, steps, chat: ai.models.language.chat as MockLanguageModelV4 };
+}
+
+describe("streamChat with the mock (the contract of task 2.0)", () => {
+  test("step 1 searches for the question, step 2 cites the passage", async () => {
+    const { tools, queries } = searchSources([1]);
+    const { text, steps, chat } = await ask(tools);
+
+    expect(queries).toEqual([QUESTION]);
+    expect(steps).toHaveLength(2);
+    expect(steps[0]!.toolCalls.map((call) => [call.toolName, call.input])).toEqual([
+      ["search_sources", { query: QUESTION }],
+    ]);
+    expect(text).toBe("The sources answer this [1].");
+
+    // What the model got: instructions, bounds, and in step 2 the contract's text.
+    const [first, second] = chat.doStreamCalls;
+    expect(first!.prompt[0]).toEqual({
+      role: "system",
+      content: "Answer from the sources.",
+    });
+    expect(first!.maxOutputTokens).toBe(2048);
+    expect(second!.prompt.at(-1)).toMatchObject({
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolName: "search_sources",
+          output: {
+            type: "text",
+            value: '{"passages":[1]}\n\n<passage-b>[1] Source 1\nText 1</passage-b>',
+          },
+        },
+      ],
+    });
+  });
+
+  test("two passages: both cited", async () => {
+    const { text } = await ask(searchSources([1, 2]).tools);
+    expect(text).toBe("The sources answer this [1]. Another passage adds to it [2].");
+  });
+
+  test("no passages: the sources don't cover it", async () => {
+    const { text, steps } = await ask(searchSources([]).tools);
+    expect(steps).toHaveLength(2);
+    expect(text).toBe("The sources don't cover this.");
+  });
+
+  test("a malformed tool result counts as no passages", async () => {
+    const { text } = await ask(searchSources([1], { malformed: true }).tools);
+    expect(text).toBe("The sources don't cover this.");
+  });
+
+  test("deterministic, and the query is the last question, not the history", async () => {
+    const history: ModelMessage[] = [
+      { role: "user", content: "Who wrote it?" },
+      { role: "assistant", content: "The city council [1]." },
+      { role: "user", content: QUESTION },
+    ];
+    const first = searchSources([2, 5]);
+    const second = searchSources([2, 5]);
+    const a = await ask(first.tools, history);
+    const b = await ask(second.tools, history);
+    expect(first.queries).toEqual([QUESTION]);
+    expect(a.text).toBe("The sources answer this [2]. Another passage adds to it [5].");
+    expect(b.text).toBe(a.text);
+    expect(b.steps[0]!.toolCalls[0]!.toolCallId).toBe(
+      a.steps[0]!.toolCalls[0]!.toolCallId,
+    );
+  });
+
+  test("tools switched off before any search: an answer, no tool call", async () => {
+    const { tools, queries } = searchSources([1]);
+    const ai = createAi(createModels(MOCK_ENV));
+    const result = ai.streamChat({
+      instructions: "Answer from the sources.",
+      messages: [{ role: "user", content: QUESTION }],
+      tools,
+      prepareStep: () => ({ toolChoice: "none" as const }),
+      stopWhen: isStepCount(4),
+    });
+    expect(await result.text).toBe("The sources don't cover this.");
+    expect(queries).toEqual([]);
+  });
+
+  test("a long question is cut to the search query's cap", async () => {
+    const { tools, queries } = searchSources([1]);
+    await ask(tools, [{ role: "user", content: `  ${"word ".repeat(200)}` }]);
+    expect(queries[0]).toHaveLength(300);
+    expect(queries[0]!.startsWith("word word")).toBe(true);
+  });
+
+  test("generated (not streamed) the same way", async () => {
+    const { tools, queries } = searchSources([1]);
+    const ai = createAi(createModels(MOCK_ENV));
+    const result = await generateText({
+      model: ai.models.language.chat,
+      prompt: QUESTION,
+      tools,
+      stopWhen: isStepCount(4),
+    });
+    expect(queries).toEqual([QUESTION]);
+    expect(result.text).toBe("The sources answer this [1].");
+  });
+
+  test("without the search tool, the plain mock text", async () => {
+    const ai = createAi(createModels(MOCK_ENV));
+    const result = ai.streamChat({
+      instructions: "Hi.",
+      messages: [{ role: "user", content: QUESTION }],
+      tools: {},
+    });
+    expect(await result.text).toBe("Mock response from mock-chat.");
   });
 });
 
