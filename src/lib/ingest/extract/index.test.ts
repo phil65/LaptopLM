@@ -1,0 +1,276 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+
+import { readFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+
+import { createAi } from "@/lib/ai";
+import { mockModels } from "@/lib/ai/mock";
+import type { Transport } from "@/lib/fetch/guarded";
+import { guardedFetch } from "@/lib/fetch/guarded";
+import { pageMap } from "@/lib/ingest/pages";
+
+import { convertResponse, json, startDoclerMock } from "../../../../test/docler-mock";
+import { createDoclerClient } from "./docler";
+import type { ExtractOptions } from "./index";
+import {
+  ExtractionError,
+  extract,
+  firstHeading,
+  markdownTitle,
+  pageCountOf,
+} from "./index";
+import { NEEDS_JAVASCRIPT } from "./url";
+
+const FIXTURES = fileURLToPath(new URL("../../../../test/fixtures/", import.meta.url));
+
+// The web: a local server, reached through the guarded fetch's test seam (it resolves
+// site.test to it and allows its loopback address).
+type Handler = (req: IncomingMessage, res: ServerResponse) => void;
+const routes = new Map<string, Handler>();
+const web = createServer((req, res) => {
+  const handler = routes.get(req.url ?? "");
+  if (handler) handler(req, res);
+  else res.writeHead(404).end("missing");
+});
+let port = 0;
+const transport: Transport = {
+  resolve: async () => [{ address: "127.0.0.1", family: 4 }],
+  isAllowed: (address) => address === "127.0.0.1",
+  timeoutMs: 2000,
+};
+function serve(
+  path: string,
+  contentType: string,
+  body: string | Uint8Array,
+  status = 200,
+) {
+  routes.set(path, (_req, res) => {
+    res.writeHead(status, { "content-type": contentType }).end(body);
+  });
+  return `http://site.test:${port}${path}`;
+}
+
+let docler: Awaited<ReturnType<typeof startDoclerMock>>;
+let pdf: Uint8Array;
+let doclerMarkdown: string;
+let options: ExtractOptions;
+
+beforeAll(async () => {
+  await new Promise<void>((resolve) => web.listen(0, "127.0.0.1", resolve));
+  port = (web.address() as AddressInfo).port;
+  docler = await startDoclerMock();
+  pdf = new Uint8Array(await readFile(FIXTURES + "pages/front-matter.pdf"));
+  doclerMarkdown = await readFile(FIXTURES + "pages/front-matter.docler.txt", "utf8");
+  const ai = createAi(mockModels());
+  options = {
+    fetch: (url, rest) => guardedFetch(url, rest, transport),
+    docler: createDoclerClient({ url: docler.url, token: "token" }),
+    generate: ai.generateText.bind(ai),
+  };
+});
+afterAll(async () => {
+  web.closeAllConnections();
+  web.close();
+  await docler.close();
+});
+beforeEach(() => {
+  docler.requests.length = 0;
+  docler.reply((_request, res) => json(res, 200, convertResponse(doclerMarkdown)));
+});
+
+describe("extract: files", () => {
+  test("a small PDF through docler: Markdown with page markers, pages, labels", async () => {
+    const result = await extract(
+      { kind: "file", bytes: pdf, contentType: "application/pdf" },
+      options,
+    );
+    expect(docler.requests).toHaveLength(1);
+    expect(docler.requests[0]?.converter).toBe('{"type":"docling"}');
+    // The markers stay for the chunker's page map (task 1.4).
+    expect(result.markdown).toContain('<!-- docler:page_break {"next_page":6} -->');
+    expect(pageMap(result.markdown).pages.at(-1)?.page).toBe(6);
+    expect(result.meta).toEqual({
+      // docler's title was its file name; the first heading stands in.
+      title: "Cover",
+      author: null,
+      site: null,
+      publishedAt: null,
+      language: null,
+      contentType: "application/pdf",
+      pageCount: 6,
+      extraction: "docler:docling",
+      finalUrl: null,
+    });
+    expect(result.pageLabels).toEqual(["Cover", "ii", "iii", "1", "2", "3"]);
+  });
+
+  test("a Word file through markitdown, no page count", async () => {
+    docler.reply((_request, res) =>
+      json(
+        res,
+        200,
+        convertResponse("# Fixture\n\nA small document.", {
+          title: "Report",
+          author: "Ann",
+        }),
+      ),
+    );
+    const bytes = new Uint8Array(await readFile(FIXTURES + "sniff/document.docx"));
+    const result = await extract(
+      {
+        kind: "file",
+        bytes,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      options,
+    );
+    expect(result.markdown).toBe("# Fixture\n\nA small document.");
+    expect(result.meta).toMatchObject({
+      title: "Report",
+      author: "Ann",
+      pageCount: null,
+      extraction: "docler:markitdown",
+    });
+    expect(result.pageLabels).toBeUndefined();
+  });
+
+  test("an image through Gemini (mock models)", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+    const result = await extract(
+      { kind: "file", bytes: png, contentType: "image/png" },
+      options,
+    );
+    expect(result.markdown).toBe("Mock response from mock-fast.");
+    expect(result.meta.extraction).toBe("gemini");
+    expect(result.meta.contentType).toBe("image/png");
+    expect(docler.requests).toHaveLength(0);
+  });
+
+  test("a type that isn't an upload's", async () => {
+    await expect(
+      extract({ kind: "file", bytes: pdf, contentType: "application/zip" }, options),
+    ).rejects.toBeInstanceOf(ExtractionError);
+  });
+});
+
+describe("extract: text", () => {
+  test("as is: trimmed, line endings normalized", async () => {
+    const result = await extract({ kind: "text", text: "\r\n  Notes\r\n\r\n- one\r\n" });
+    expect(result.markdown).toBe("Notes\n\n- one");
+    expect(result.meta).toMatchObject({ extraction: "text", contentType: "text/plain" });
+  });
+
+  test("empty text fails", async () => {
+    await expect(extract({ kind: "text", text: " \n\t " })).rejects.toThrow(
+      "This text is empty.",
+    );
+  });
+});
+
+describe("extract: URLs", () => {
+  test("an article through Readability", async () => {
+    const url = serve(
+      "/article",
+      "text/html; charset=utf-8",
+      await readFile(FIXTURES + "extract/article.html", "utf8"),
+    );
+    const result = await extract({ kind: "url", url }, options);
+    expect(result.markdown).toContain("Tidal turbines have been tested");
+    expect(result.meta).toEqual({
+      title: "Tidal Power in the North Sea",
+      author: "Mara Lindqvist",
+      site: "Coastal Review",
+      publishedAt: "2026-11-03",
+      language: "en-GB",
+      contentType: "text/html",
+      pageCount: null,
+      extraction: "readability",
+      finalUrl: url,
+    });
+  });
+
+  test("a page that needs JavaScript", async () => {
+    const url = serve(
+      "/app",
+      "text/html",
+      await readFile(FIXTURES + "extract/js-only.html", "utf8"),
+    );
+    await expect(extract({ kind: "url", url }, options)).rejects.toThrow(
+      NEEDS_JAVASCRIPT,
+    );
+  });
+
+  test("the bot check's HTTP 202 counts as a page that needs JavaScript", async () => {
+    const url = serve(
+      "/waf",
+      "text/html",
+      await readFile(FIXTURES + "extract/waf-challenge.html", "utf8"),
+      202,
+    );
+    await expect(extract({ kind: "url", url }, options)).rejects.toThrow(
+      NEEDS_JAVASCRIPT,
+    );
+  });
+
+  test("a text URL, as is; a Markdown heading is its title", async () => {
+    const url = serve(
+      "/notes.md",
+      "text/plain",
+      "# Field notes\r\n\r\nShort, and fine.\r\n",
+    );
+    const result = await extract({ kind: "url", url }, options);
+    expect(result.markdown).toBe("# Field notes\n\nShort, and fine.");
+    expect(result.meta).toMatchObject({
+      title: "Field notes",
+      site: "site.test",
+      contentType: "text/plain",
+      extraction: "text",
+      finalUrl: url,
+    });
+  });
+
+  test("a PDF behind a URL (whatever its Content-Type says) goes to docler", async () => {
+    const url = serve("/paper", "/", pdf);
+    const result = await extract({ kind: "url", url }, options);
+    expect(docler.requests).toHaveLength(1);
+    expect(result.meta).toMatchObject({
+      contentType: "application/pdf",
+      extraction: "docler:docling",
+      pageCount: 6,
+      site: "site.test",
+      finalUrl: url,
+    });
+    expect(result.pageLabels).toHaveLength(6);
+  });
+
+  test("a refused fetch is the source's error", async () => {
+    const url = serve("/gone", "text/html", "gone", 404);
+    const error = await extract({ kind: "url", url }, options).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExtractionError);
+    expect((error as ExtractionError).message).toBe(
+      "The site answered with an error (HTTP 404).",
+    );
+    expect((error as ExtractionError).retryable).toBe(false);
+  });
+});
+
+describe("helpers", () => {
+  test("pageCountOf: the highest marker", () => {
+    expect(pageCountOf(doclerMarkdown)).toBe(6);
+    expect(pageCountOf("no markers")).toBeNull();
+    expect(pageCountOf('<!-- docler:page_break {"next_page":9999999} -->')).toBeNull();
+  });
+
+  test("firstHeading and markdownTitle", () => {
+    expect(firstHeading("Licence text.\n\n## Attention Is All You Need\n\nBody")).toBe(
+      "Attention Is All You Need",
+    );
+    expect(firstHeading(`${"x".repeat(4000)}\n# Late`)).toBeNull();
+    expect(markdownTitle("\n# Title\ntext")).toBe("Title");
+    expect(markdownTitle("text\n# Title")).toBeNull();
+  });
+});

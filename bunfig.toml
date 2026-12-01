@@ -10,8 +10,9 @@ printWidth = 90
 # semi = false
 # The docs are written by hand with compact tables; padded tables would bloat them. The
 # Markdown fixtures are test input byte for byte: the formatter would rewrite the hostile
-# one's attacks into other forms (`<javascript:…>`, escaped `<script>`).
-ignorePatterns = ["docs/", "test/fixtures/markdown/"]
+# one's attacks into other forms (`<javascript:…>`, escaped `<script>`). The HTML fixtures
+# of extraction likewise (a hostile page among them).
+ignorePatterns = ["docs/", "test/fixtures/markdown/", "test/fixtures/extract/"]
 
 [test]
 # src/bun-preload.ts first (it says why). Then test/preload.ts creates, migrates and

@@ -1,0 +1,188 @@
+import "server-only";
+
+import type { SniffedType } from "@/lib/sniff";
+import { CONTENT_TYPES } from "@/lib/sniff";
+
+import { readPageLabels } from "../page-labels";
+import type { DoclerClient } from "./docler";
+import { converterFor, docler } from "./docler";
+import type { Generate } from "./image";
+import { isTranscribable, transcribeImage } from "./image";
+import type { Extraction, RawMeta } from "./meta";
+import { ExtractionError, MAX_PAGE_COUNT, cleanMeta } from "./meta";
+import { decodeText, normalizeText } from "./text";
+import type { Fetcher } from "./url";
+import { extractHtml, fetchUrl, hostOf } from "./url";
+
+export type { Extraction, ExtractionMeta } from "./meta";
+export { ExtractionError } from "./meta";
+
+// Extraction for the ingestion job (task 1.6): a source in, its Markdown and metadata out,
+// by the sniffed type. Files: PDF and Office through docler, images through Gemini, text
+// as is. URLs: the guarded fetch, then the same by what came back, with HTML through
+// Readability. Failures the user should see are ExtractionErrors; a cancelled job's signal
+// rejects with its own reason.
+
+export type ExtractInput =
+  // An upload, its type as sniffed when it was stored (the source's content_type).
+  | { kind: "file"; bytes: Uint8Array; contentType: string }
+  | { kind: "url"; url: string }
+  // Pasted text and notes.
+  | { kind: "text"; text: string };
+
+export type ExtractOptions = {
+  signal?: AbortSignal;
+  // Seams for tests; production uses the defaults.
+  fetch?: Fetcher;
+  docler?: DoclerClient;
+  generate?: Generate;
+};
+
+const TYPES_BY_CONTENT_TYPE = new Map<string, SniffedType>(
+  Object.entries(CONTENT_TYPES).map(([type, contentType]) => [
+    contentType,
+    type as SniffedType,
+  ]),
+);
+
+const EMPTY_TEXT = "This text is empty.";
+
+// docling's markers carry the physical page numbers, one per page (blank ones too, since
+// docler 2.5.3): the highest is the page count.
+const PAGE_MARKER =
+  /<!--\s*docler:page_break\s*\{\s*"next_page"\s*:\s*(\d{1,7})\s*\}\s*-->/g;
+
+export function pageCountOf(markdown: string): number | null {
+  let highest = 0;
+  for (const match of markdown.matchAll(PAGE_MARKER)) {
+    const page = Number(match[1]);
+    if (page <= MAX_PAGE_COUNT && page > highest) highest = page;
+  }
+  return highest === 0 ? null : highest;
+}
+
+type Converted = {
+  markdown: string;
+  meta: RawMeta;
+  extraction: string;
+  pageLabels?: (string | null)[];
+};
+
+// Bytes of a known type (an upload, or what a URL sent that isn't a page).
+async function convertBytes(
+  bytes: Uint8Array,
+  type: SniffedType,
+  options: ExtractOptions,
+): Promise<Converted> {
+  if (type === "text") {
+    return { markdown: decodeText(bytes), meta: {}, extraction: "text" };
+  }
+  if (isTranscribable(type)) {
+    const markdown = await transcribeImage(bytes, type, {
+      signal: options.signal,
+      generate: options.generate,
+    });
+    return { markdown, meta: {}, extraction: "gemini" };
+  }
+  const converter = converterFor(type);
+  if (converter === null)
+    throw new ExtractionError("This type of content isn't supported.");
+  // The labels while docler converts: both read the same bytes, pdf.js its own copy.
+  const [document, labels] = await Promise.all([
+    (options.docler ?? docler()).convert(bytes, type, { signal: options.signal }),
+    type === "pdf" ? readPageLabels(bytes) : Promise.resolve(null),
+  ]);
+  return {
+    markdown: document.markdown,
+    meta: {
+      title: document.title ?? firstHeading(document.markdown),
+      author: document.author,
+      publishedAt: document.created,
+      pageCount: converter === "docling" ? pageCountOf(document.markdown) : null,
+    },
+    extraction: `docler:${document.converter}`,
+    ...(labels ? { pageLabels: labels } : {}),
+  };
+}
+
+function finish(
+  converted: Converted,
+  type: SniffedType,
+  finalUrl: string | null,
+): Extraction {
+  const markdown = normalizeText(converted.markdown);
+  if (markdown === "") {
+    throw new ExtractionError(type === "text" ? EMPTY_TEXT : "This source has no text.");
+  }
+  return {
+    markdown,
+    meta: cleanMeta(converted.meta, {
+      contentType: CONTENT_TYPES[type],
+      extraction: converted.extraction,
+      finalUrl,
+    }),
+    ...(converted.pageLabels ? { pageLabels: converted.pageLabels } : {}),
+  };
+}
+
+// A converted document without a title of its own: its first heading (docling writes
+// a paper's title as one), if one comes early.
+const EARLY_HEADING = /^#{1,2} +(\S.*)$/m;
+
+export function firstHeading(markdown: string): string | null {
+  return EARLY_HEADING.exec(markdown.slice(0, 3000))?.[1] ?? null;
+}
+
+// A Markdown file's title is its first top-level heading, when it starts with one.
+export function markdownTitle(text: string): string | null {
+  const first = text.trimStart().split("\n", 1)[0] ?? "";
+  return /^# \S/.test(first) ? first.slice(2) : null;
+}
+
+export async function extract(
+  input: ExtractInput,
+  options: ExtractOptions = {},
+): Promise<Extraction> {
+  switch (input.kind) {
+    case "text":
+      return finish({ markdown: input.text, meta: {}, extraction: "text" }, "text", null);
+    case "file": {
+      const type = TYPES_BY_CONTENT_TYPE.get(input.contentType.split(";")[0]!.trim());
+      if (type === undefined || type === "html") {
+        throw new ExtractionError("This type of file isn't supported.");
+      }
+      return finish(await convertBytes(input.bytes, type, options), type, null);
+    }
+    case "url": {
+      const resource = await fetchUrl(input.url, {
+        signal: options.signal,
+        fetch: options.fetch,
+      });
+      const site = hostOf(resource.finalUrl);
+      if (resource.type === "html") {
+        const page = extractHtml(resource);
+        return finish(
+          { markdown: page.markdown, meta: page.meta, extraction: "readability" },
+          "html",
+          resource.finalUrl,
+        );
+      }
+      let converted: Converted;
+      if (resource.type === "text") {
+        const text = decodeText(resource.bytes, resource.headers.get("content-type"));
+        converted = {
+          markdown: text,
+          meta: { title: markdownTitle(text) },
+          extraction: "text",
+        };
+      } else {
+        converted = await convertBytes(resource.bytes, resource.type, options);
+      }
+      return finish(
+        { ...converted, meta: { site, ...converted.meta } },
+        resource.type,
+        resource.finalUrl,
+      );
+    }
+  }
+}
