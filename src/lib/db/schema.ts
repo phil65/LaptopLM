@@ -26,8 +26,21 @@ import {
 // object or an array itself and parses jsonb on read, so the value passes through both
 // ways. Only objects and arrays: Bun needs `sql.json()` for a JSON scalar, and this file
 // can't import Bun (drizzle-kit loads it in Node).
+// A string read is such an old row (from before migration 0004, or written by an instance
+// that still stringified): none of these columns stores a string on purpose, so it's
+// parsed. One that isn't JSON comes back as it is.
 function jsonb<T extends object>(name: string) {
-  return customType<{ data: T; driverData: T }>({ dataType: () => "jsonb" })(name);
+  return customType<{ data: T; driverData: T | string }>({
+    dataType: () => "jsonb",
+    fromDriver(value) {
+      if (typeof value !== "string") return value;
+      try {
+        return JSON.parse(value) as T;
+      } catch {
+        return value as unknown as T;
+      }
+    },
+  })(name);
 }
 
 export const user = pgTable("user", {

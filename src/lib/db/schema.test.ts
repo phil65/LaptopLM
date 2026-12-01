@@ -167,6 +167,79 @@ describe("jsonb columns", () => {
     expect(await typeOf("job", "payload", row!.id)).toBe("object");
   });
 
+  test("empty objects and arrays are written as JSON", async () => {
+    const { notebook, source } = await notebookWithSource();
+    const [job] = await getDb()
+      .insert(schema.job)
+      .values({ type: "test", payload: {} })
+      .returning();
+    expect(job!.payload).toEqual({});
+    expect(await typeOf("job", "payload", job!.id)).toBe("object");
+    const [inserted] = await getDb()
+      .insert(schema.source)
+      .values({
+        notebookId: notebook.id,
+        kind: "text",
+        title: "Empty",
+        topics: [],
+        suggestedQuestions: [],
+      })
+      .returning();
+    expect(inserted).toMatchObject({ topics: [], suggestedQuestions: [] });
+    expect(await typeOf("source", "topics", inserted!.id)).toBe("array");
+    expect(await typeOf("source", "suggested_questions", inserted!.id)).toBe("array");
+
+    await getDb()
+      .update(schema.job)
+      .set({ payload: { n: 1 } })
+      .where(eq(schema.job.id, job!.id));
+    await getDb()
+      .update(schema.job)
+      .set({ payload: {} })
+      .where(eq(schema.job.id, job!.id));
+    await getDb()
+      .update(schema.source)
+      .set({ topics: ["a"], suggestedQuestions: ["b"] })
+      .where(eq(schema.source.id, source.id));
+    const [updated] = await getDb()
+      .update(schema.source)
+      .set({ topics: [], suggestedQuestions: [] })
+      .where(eq(schema.source.id, source.id))
+      .returning();
+    expect(updated).toMatchObject({ topics: [], suggestedQuestions: [] });
+    await getDb()
+      .update(schema.notebook)
+      .set({ suggestedQuestions: [] })
+      .where(eq(schema.notebook.id, notebook.id));
+    expect(await typeOf("job", "payload", job!.id)).toBe("object");
+    expect(await typeOf("source", "topics", source.id)).toBe("array");
+    expect(await typeOf("source", "suggested_questions", source.id)).toBe("array");
+    expect(await typeOf("notebook", "suggested_questions", notebook.id)).toBe("array");
+  });
+
+  // Written by an instance that still stringified, or before migration 0004 ran.
+  test("a double-encoded row reads back as an object or array", async () => {
+    const { notebook, source } = await notebookWithSource();
+    const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+    await doubleEncode({ job: job!.id, notebook: notebook.id, source: source.id });
+
+    const [readJob] = await getDb()
+      .select()
+      .from(schema.job)
+      .where(eq(schema.job.id, job!.id));
+    expect(readJob!.payload).toEqual({ sourceId: "s1" });
+    const [readNotebook] = await getDb()
+      .select()
+      .from(schema.notebook)
+      .where(eq(schema.notebook.id, notebook.id));
+    expect(readNotebook!.suggestedQuestions).toEqual(["Why?"]);
+    const [readSource] = await getDb()
+      .select()
+      .from(schema.source)
+      .where(eq(schema.source.id, source.id));
+    expect(readSource).toMatchObject({ topics: ["a"], suggestedQuestions: ["How?"] });
+  });
+
   test("the defaults are an object and arrays", async () => {
     const { notebook, source } = await notebookWithSource();
     const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
@@ -205,46 +278,81 @@ describe("jsonb columns", () => {
   });
 });
 
-test("migration 0004 turns double-encoded rows back into JSON", async () => {
-  const { notebook, source } = await notebookWithSource();
-  const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
-  // As the old column type wrote them: the JSON text as a JSON string.
+// As the old column type wrote them: the JSON text as a JSON string.
+async function doubleEncode(ids: { job: string; notebook: string; source: string }) {
   await getDb().execute(
-    sql`UPDATE job SET payload = to_jsonb(${'{"sourceId":"s1"}'}::text) WHERE id = ${job!.id}`,
+    sql`UPDATE job SET payload = to_jsonb(${'{"sourceId":"s1"}'}::text) WHERE id = ${ids.job}`,
   );
   await getDb().execute(
-    sql`UPDATE notebook SET suggested_questions = to_jsonb(${'["Why?"]'}::text) WHERE id = ${notebook.id}`,
+    sql`UPDATE notebook SET suggested_questions = to_jsonb(${'["Why?"]'}::text) WHERE id = ${ids.notebook}`,
   );
   await getDb().execute(
-    sql`UPDATE source SET topics = to_jsonb(${'["a"]'}::text), suggested_questions = to_jsonb(${'["How?"]'}::text) WHERE id = ${source.id}`,
+    sql`UPDATE source SET topics = to_jsonb(${'["a"]'}::text), suggested_questions = to_jsonb(${'["How?"]'}::text) WHERE id = ${ids.source}`,
   );
+}
 
+// As the migrator runs it: every statement in one transaction, which a failing one aborts.
+async function runMigration0004(): Promise<void> {
   const file = new URL(
     "../../../drizzle/0004_fix-double-encoded-jsonb.sql",
     import.meta.url,
   );
-  for (const statement of (await Bun.file(file).text()).split(
-    "--> statement-breakpoint",
-  )) {
-    await getDb().execute(sql.raw(statement));
-  }
+  const statements = (await Bun.file(file).text()).split("--> statement-breakpoint");
+  await getDb().transaction(async (tx) => {
+    for (const statement of statements) await tx.execute(sql.raw(statement));
+  });
+}
+
+test("migration 0004 turns double-encoded rows back into JSON", async () => {
+  const { notebook, source } = await notebookWithSource();
+  const [job] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+  await doubleEncode({ job: job!.id, notebook: notebook.id, source: source.id });
+  // Rows whose text isn't JSON jsonb accepts: a \u0000 escape (jsonb has no NUL), and a
+  // plain string. The migration leaves them and goes on.
+  const [nul] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+  await getDb().execute(
+    sql`UPDATE job SET payload = to_jsonb(${'{"text":"a\\u0000b"}'}::text) WHERE id = ${nul!.id}`,
+  );
+  const [plain] = await getDb().insert(schema.job).values({ type: "test" }).returning();
+  await getDb().execute(
+    sql`UPDATE job SET payload = to_jsonb(${"not json"}::text) WHERE id = ${plain!.id}`,
+  );
+
+  await runMigration0004();
+  // Again, as on a database where some rows were fixed already.
+  await runMigration0004();
 
   const rows = await getDb().execute<Record<string, unknown>>(sql`
     SELECT
       (SELECT payload->>'sourceId' FROM job WHERE id = ${job!.id}) AS payload,
       (SELECT suggested_questions->>0 FROM notebook WHERE id = ${notebook.id}) AS notebook,
       (SELECT topics->>0 FROM source WHERE id = ${source.id}) AS topics,
-      (SELECT suggested_questions->>0 FROM source WHERE id = ${source.id}) AS questions
+      (SELECT suggested_questions->>0 FROM source WHERE id = ${source.id}) AS questions,
+      (SELECT payload #>> '{}' FROM job WHERE id = ${nul!.id}) AS nul,
+      (SELECT payload #>> '{}' FROM job WHERE id = ${plain!.id}) AS plain
   `);
   expect(rows[0]).toEqual({
     payload: "s1",
     notebook: "Why?",
     topics: "a",
     questions: "How?",
+    nul: '{"text":"a\\u0000b"}',
+    plain: "not json",
   });
   const [read] = await getDb()
     .select()
     .from(schema.source)
     .where(eq(schema.source.id, source.id));
   expect(read).toMatchObject({ topics: ["a"], suggestedQuestions: ["How?"] });
+  // What the migration left still reads, as well as it can.
+  const [readNul] = await getDb()
+    .select()
+    .from(schema.job)
+    .where(eq(schema.job.id, nul!.id));
+  expect(readNul!.payload).toEqual({ text: "a\u0000b" });
+  const [readPlain] = await getDb()
+    .select()
+    .from(schema.job)
+    .where(eq(schema.job.id, plain!.id));
+  expect(readPlain!.payload).toBe("not json" as unknown as Record<string, unknown>);
 });
