@@ -6,14 +6,14 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-01, late evening (CET).
+Last updated: 2026-12-02, after the M1 milestone fixes.
 
 ## Where things stand
 
 | Milestone | State |
 | --- | --- |
 | M0 walking skeleton | Done, live, milestone review done |
-| M1 sources and ingestion | All tasks (1.0 to 1.9) in `main` and live (deployed `31c9f69`); milestone review done, its fixes in progress (see below) |
+| M1 sources and ingestion | Done: all tasks, the milestone review (39 findings: server 21 fixed, 2 rejected, 6 already handled; UI 7 fixed, 3 partly, 2 rejected) and its fixes; outcomes in `docs/reviews/2026-12-01-m1-milestone-{server,ui}.md` |
 | M2 chat with citations | Plan written and reviewed (`docs/plans/2026-12-01-m2-chat-with-citations.md`, review `docs/reviews/2026-12-01-m2-plan.md`); not started |
 | M3 to M7 | Overview only (`docs/plans/2026-12-01-overview.md`) |
 
@@ -22,21 +22,11 @@ kind ingest with real Gemini and docler 2.5.3; notebook summary and
 suggested questions appear). CI: GitHub Actions on the self-hosted runner
 `srv2203323-laptoplm`, green on `31c9f69`.
 
-## In flight (when this was written)
+## In flight
 
-- **M1 milestone review fixes**, from Gemini's five-part review in
-  `docs/reviews/m1/{jobs,ingest,data,edge,ui}/`:
-  - server-side (29 findings) by an Opus agent directly in `main`; it writes
-    `docs/reviews/2026-12-01-m1-milestone-server.md`;
-  - UI (10 findings) by an Opus agent in the worktree
-    `~/dev/.laptoplm-worktrees/ui-fixes` (branch `m1-ui-review-fixes`); it
-    writes `docs/reviews/2026-12-01-m1-milestone-ui.md`.
-  When both are back: check them (exit codes, fail/error lines), rebase the
-  UI branch onto `main`, merge, delete `docs/reviews/m1/` (the raw reports
-  are appended in the two outcome files), push, deploy, rerun the production
-  smoke test, then start M2 with task 2.0.
-- Local `main` has `dab5592` (the rewritten M2 plan) and the M1 fix commits,
-  not yet pushed.
+- Deploying M1's milestone fixes and rerunning the production smoke test.
+- Next: M2 task 2.0 (schema, `streamChat` in `src/lib/ai`, the mock's tool
+  contract), then 2.1 ∥ 2.2 in worktrees.
 
 ## How to work here (what proved itself)
 
@@ -107,6 +97,14 @@ Caught by reviews or by agents' own checks:
   (a full-viewport overlay) blocked by an exact class allowlist; external
   images impossible (only `/api/files/…`); the CSP decision (`'unsafe-inline'`
   scripts because Next 16's partial prerendering can't carry nonces).
+- **M1 milestone review** (five parallel Gemini runs, 39 findings): chunks
+  with overlap were put on the previous page (M2 citations would have been
+  one page early); three real sanitizer bypasses (link definitions read last
+  to first, deep nesting, a cut code span freeing a URL); a job that could
+  supersede itself; a NUL byte in an error message leaving a job running;
+  the reconciliation sweep failing a source the user had just retried; in
+  the UI a source view stuck after a retry and a duplicate toast hidden by an
+  auto-waiting test. Each fixed finding has a test that failed before.
 - **Bugs found in passing**: `PGDATABASE` overriding the database in
   `DATABASE_URL` (tests could have dropped the wrong database); JSONB
   columns double-encoded by Drizzle + Bun.sql; Next's proxy cutting upload
