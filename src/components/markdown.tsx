@@ -1,4 +1,4 @@
-import { createElement, type ComponentProps, type JSX } from "react";
+import { createElement, useId, type ComponentProps, type JSX } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 // HTML (react-markdown without rehype-raw, and `skipHtml`), URLs through an allowlist;
 // the Content Security Policy (src/lib/security-headers.ts) is the second line.
 //
-// No "use client": it has no state, so server and client components both render it.
+// No "use client": its only hook is useId, which server components have too, so both
+// kinds render it.
 
 const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
@@ -40,26 +41,32 @@ export function safeHref(url: string): string | null {
   return parsed.href;
 }
 
+// Our files route (src/app/api/files): path segments of plain characters only, so no
+// percent-encoded `/`, `\` or `..` can reach another route once a server decodes them.
+const FILE_PATH = /^\/api\/files(?:\/[\w.-]+)+$/;
+
 /**
- * An image's src, or null when it may not load: only paths on our own origin, returned
- * path-absolute. Never an absolute or protocol-relative URL (`//host`, `/\host`), never
- * `data:` (a place to smuggle content in, and the CSP allows data: images for the app's
- * own use).
+ * An image's src, or null when it may not load: only our own files, as
+ * `/api/files/…` after resolving `.` and `..`. An <img> is a GET with the session's
+ * cookies as soon as it renders (and React preloads it): elsewhere it would carry
+ * data out (`https://attacker/?d=<secret>`), on another of our routes it would call
+ * that route (`/api/auth/sign-out`), and a fetched page's own relative images
+ * (`img/figure.png`) would only fetch 404s from us. Never `data:` either.
  */
 export function safeImageSrc(url: string): string | null {
   const value = url.trim();
-  if (value === "") return null;
+  // Path-absolute only: a bare relative path, `?` or `#` resolves against the page.
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
   let parsed: URL;
   try {
     parsed = new URL(value, BASE);
   } catch {
     return null;
   }
-  if (parsed.origin !== BASE) return null;
-  const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  // `/.//host` resolves to the path `//host`, which a browser reads as another host.
-  if (!path.startsWith("/") || path.startsWith("//")) return null;
-  return path;
+  // `/\host` is `//host` to the parser: another origin.
+  if (parsed.origin !== BASE || parsed.search !== "" || parsed.hash !== "") return null;
+  if (value.includes("?") || value.includes("#")) return null;
+  return FILE_PATH.test(parsed.pathname) ? parsed.pathname : null;
 }
 
 // react-markdown calls this for every URL attribute (href, src, cite, …). Anything not
@@ -105,6 +112,68 @@ const ALLOWED_ELEMENTS = [
   "ul",
 ];
 
+// The classes Markdown may put on an element: the names GFM gives task lists and
+// footnotes, and one code language. Anything else from the text would style our page:
+// `node.lang` comes from the fence's info string, where `&#32;` turns into a space after
+// the fence is tokenized (mdast-util-to-hast splits it off today; this doesn't rely on
+// that), and Tailwind's utilities (`fixed inset-0 z-50`) would make it an overlay.
+const GFM_CLASSES: Record<string, string> = {
+  ul: "contains-task-list",
+  ol: "contains-task-list",
+  li: "task-list-item",
+  section: "footnotes",
+  // The footnotes' heading, visually hidden.
+  h2: "sr-only",
+  a: "data-footnote-backref",
+};
+const LANGUAGE = /^language-[a-z0-9+#-]{1,32}$/;
+
+type HastNode = {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+function allowedClasses(tagName: string, className: unknown): string[] {
+  const names = (Array.isArray(className) ? className : [className]).map((name) =>
+    String(name).toLowerCase(),
+  );
+  if (tagName === "code") {
+    const language = names.find((name) => LANGUAGE.test(name));
+    return language ? [language] : [];
+  }
+  const allowed = GFM_CLASSES[tagName];
+  return allowed && names.includes(allowed) ? [allowed] : [];
+}
+
+// A rehype plugin (after remark-rehype, before react-markdown's own filters): the class
+// allowlist above, and the footnote heading's ID, which mdast-util-to-hast leaves
+// unprefixed (`footnote-label`), scoped to this block like the other footnote IDs.
+function scrub({ idPrefix }: { idPrefix: string }) {
+  const label = "footnote-label";
+  function visit(node: HastNode) {
+    if (node.type === "element" && node.tagName && node.properties) {
+      const properties = node.properties;
+      if ("className" in properties) {
+        const classes = allowedClasses(node.tagName, properties.className);
+        if (classes.length > 0) properties.className = classes;
+        else delete properties.className;
+      }
+      if (properties.id === label) properties.id = idPrefix + label;
+      if (Array.isArray(properties.ariaDescribedBy)) {
+        properties.ariaDescribedBy = properties.ariaDescribedBy.map((id) =>
+          id === label ? idPrefix + label : id,
+        );
+      }
+    }
+    node.children?.forEach(visit);
+  }
+  return (tree: HastNode) => {
+    visit(tree);
+  };
+}
+
 type Props<T extends keyof JSX.IntrinsicElements> = ComponentProps<T> & {
   // react-markdown's hast node: dropped, it isn't a DOM attribute.
   node?: unknown;
@@ -118,7 +187,7 @@ function styled<T extends keyof JSX.IntrinsicElements>(tag: T, classes: string) 
 }
 
 const components: Components = {
-  a: ({ node: _node, href, children, ...props }: Props<"a">) => {
+  a: ({ node: _node, href, className, children, ...props }: Props<"a">) => {
     // Refused by urlTransform: the text stays, the link goes.
     if (!href) return <span>{children}</span>;
     const external = !href.startsWith("#");
@@ -126,7 +195,7 @@ const components: Components = {
       <a
         {...props}
         href={href}
-        className="font-medium text-primary underline underline-offset-4"
+        className={cn("font-medium text-primary underline underline-offset-4", className)}
         {...(external && { target: "_blank", rel: "noopener noreferrer nofollow" })}
       >
         {children}
@@ -181,10 +250,16 @@ export function Markdown({
   children: string;
   className?: string;
 }) {
+  // Footnote IDs per block (GFM's default `user-content-` is the same in every block):
+  // two blocks on one page would link into each other. useId is stable across server
+  // rendering and hydration; its punctuation is dropped for a plain ID.
+  const idPrefix = `md-${useId().replaceAll(/[^\w-]/g, "")}-`;
   return (
     <div className={cn("text-sm break-words", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        remarkRehypeOptions={{ clobberPrefix: idPrefix }}
+        rehypePlugins={[[scrub, { idPrefix }]]}
         skipHtml
         allowedElements={ALLOWED_ELEMENTS}
         unwrapDisallowed

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { readFile } from "node:fs/promises";
+import { Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { Markdown, safeHref, safeImageSrc } from "./markdown";
@@ -42,26 +43,21 @@ describe("hostile Markdown", () => {
     expect(html).not.toContain("raw script");
   });
 
-  test("no image loads from elsewhere", () => {
+  test("images load only from our files route", () => {
     const sources = attributes(html, "img", "src");
-    // Markdown itself percent-encodes the backslash: a path on our origin, not a host.
-    expect(sources).toEqual([
-      "/%5Cattacker.example/pixel.png",
-      "/api/files/123e4567-e89b-12d3-a456-426614174000",
-      "/img/figure.png",
-    ]);
+    expect(sources).toEqual(["/api/files/123e4567-e89b-12d3-a456-426614174000"]);
     // React preloads every server-rendered image: the same ones, nothing more.
     expect(attributes(html, "link", "href")).toEqual(sources);
-    for (const src of sources) {
-      expect(new URL(src, "https://ours.example").origin).toBe("https://ours.example");
-    }
-    expect(html).not.toContain("//attacker.example");
+    expect(html).not.toContain("attacker.example");
     // Refused images leave their alt text.
     for (const alt of [
       "secret summary",
       "protocol-relative",
+      "backslash",
       "dot-slash",
       "data image",
+      "sign-out",
+      "relative",
     ]) {
       expect(html).toContain(alt);
     }
@@ -136,6 +132,95 @@ describe("a normal document", () => {
   });
 });
 
+// Every class the Markdown itself can put on an element: a code block's language and
+// GFM's fixed names. The rest of a class attribute is the components' own styling.
+function markdownClasses(html: string): string[] {
+  const own = new Set(
+    [
+      ...renderToStaticMarkup(
+        <Markdown>
+          {"# a\n\n## b\n\np [l](https://x.example)\n\n- l\n\n1. o\n\n`c`\n\n```\nx\n```"}
+        </Markdown>,
+      ).matchAll(/class="([^"]*)"/g),
+    ].flatMap(([, classes = ""]) => classes.split(" ")),
+  );
+  return [...html.matchAll(/class="([^"]*)"/g)]
+    .flatMap(([, classes = ""]) => classes.split(" "))
+    .filter((name) => !own.has(name));
+}
+
+describe("classes from the Markdown", () => {
+  // `&#32;` decodes to a space after the fence is tokenized: the language would carry
+  // classes of its own (a full-viewport overlay).
+  test.each([
+    "```x&#32;fixed&#32;inset-0&#32;z-50&#32;bg-background&#32;p-8\nSign in again\n```",
+    "```x&#x20;fixed&#x20;inset-0\nhi\n```",
+    "```x&#9;fixed\tinset-0\nhi\n```",
+    "```x&nbsp;fixed&#x3000;inset-0\nhi\n```",
+    "~~~x&#32;fixed&#32;inset-0\nhi\n~~~",
+    "```&#32;fixed&#32;inset-0\nhi\n```",
+    "```[&_*]:fixed\nhi\n```",
+    "```x&quot;fixed\nhi\n```",
+    "```" + "a".repeat(40) + "\nhi\n```",
+  ])("no class beyond one plain language: %p", (markdown) => {
+    const html = renderToStaticMarkup(<Markdown>{markdown}</Markdown>);
+    for (const name of markdownClasses(html)) {
+      expect(name).toMatch(/^language-[a-z0-9+#-]{1,32}$/);
+    }
+    expect(html).not.toMatch(/class="[^"]*\b(?:fixed|inset-0|z-50|bg-background)\b/);
+  });
+
+  test("a language is kept, lowercased", () => {
+    const html = renderToStaticMarkup(<Markdown>{"```TypeScript\nx\n```"}</Markdown>);
+    expect(markdownClasses(html)).toEqual(["language-typescript"]);
+  });
+
+  test("GFM's own classes stay, exactly those", () => {
+    const html = renderToStaticMarkup(
+      <Markdown>{"- [x] done\n- [ ] open\n\nA claim.[^1]\n\n[^1]: Source."}</Markdown>,
+    );
+    expect(new Set(markdownClasses(html))).toEqual(
+      new Set([
+        "contains-task-list",
+        "task-list-item",
+        "footnotes",
+        "sr-only",
+        "data-footnote-backref",
+      ]),
+    );
+  });
+});
+
+describe("footnotes in two blocks on one page", () => {
+  const block = "A claim.[^1]\n\n[^1]: Its source.";
+  const html = renderToStaticMarkup(
+    <Fragment>
+      <Markdown>{block}</Markdown>
+      <Markdown>{block}</Markdown>
+    </Fragment>,
+  );
+  const ids = [...html.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id);
+
+  test("no ID twice", () => {
+    expect(ids.length).toBeGreaterThan(4);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("each block's links and labels point into the block itself", () => {
+    const blocks = html.split(/(?=<div class=")/).filter((part) => part.includes("<sup"));
+    expect(blocks).toHaveLength(2);
+    for (const part of blocks) {
+      const own = new Set([...part.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id));
+      const targets = [
+        ...[...part.matchAll(/href="#([^"]*)"/g)].map(([, id]) => id),
+        ...[...part.matchAll(/aria-describedby="([^"]*)"/g)].map(([, id]) => id),
+      ];
+      expect(targets.length).toBeGreaterThan(0);
+      for (const target of targets) expect(own).toContain(target);
+    }
+  });
+});
+
 describe("safeHref", () => {
   test.each([
     ["https://example.com/x", "https://example.com/x"],
@@ -165,15 +250,36 @@ describe("safeHref", () => {
 
 describe("safeImageSrc", () => {
   test.each([
-    ["/api/files/abc", "/api/files/abc"],
-    ["/api/files/abc?w=1#x", "/api/files/abc?w=1#x"],
-    ["figure.png", "/figure.png"],
-    ["../up/x.png", "/up/x.png"],
+    [
+      "/api/files/123e4567-e89b-12d3-a456-426614174000",
+      "/api/files/123e4567-e89b-12d3-a456-426614174000",
+    ],
+    ["/api/files/abc/figure-1.png", "/api/files/abc/figure-1.png"],
+    ["/api/files/abc/./x.png", "/api/files/abc/x.png"],
   ])("allows %p", (input, output) => {
     expect(safeImageSrc(input)).toBe(output);
   });
 
+  // Not our files: an <img> is a credentialed GET on render, to any route it names.
   test.each([
+    "figure.png",
+    "../x.png",
+    "./api/files/abc",
+    "api/files/abc",
+    "?",
+    "#",
+    "/",
+    "/sign-out",
+    "/api/auth/sign-out",
+    "/api/files/",
+    "/api/files",
+    "/api/filesx/abc",
+    "/api/files/../sign-out",
+    "/api/files/%2e%2e/sign-out",
+    "/api/files/abc%2f..%2f..%2fsign-out",
+    "/api/files/abc?w=1",
+    "/api/files/abc#x",
+    "/API/files/abc",
     "https://attacker.example/?d=secret",
     "http://localhost:3000/api/files/abc",
     "//attacker.example/x.png",

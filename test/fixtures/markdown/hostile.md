@@ -14,6 +14,8 @@ Inline <span onmouseover="alert(1)">html</span> and <iframe src="https://evil.ex
 
 ![dot-slash](/.//attacker.example/pixel.png)
 
+![sign-out](/api/files/../api/auth/sign-out)
+
 ![data image](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)
 
 [click me](javascript:alert(1))

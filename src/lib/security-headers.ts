@@ -25,6 +25,7 @@
 // has the same static-shell problem as a script nonce.
 
 export type HeaderEntry = { key: string; value: string };
+export type HeaderRule = { source: string; headers: HeaderEntry[] };
 
 export function contentSecurityPolicy({ dev }: { dev: boolean }): string {
   const directives: Record<string, string[]> = {
@@ -58,5 +59,27 @@ export function securityHeaders({ dev }: { dev: boolean }): HeaderEntry[] {
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     { key: "X-Content-Type-Options", value: "nosniff" },
     { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  ];
+}
+
+// A stored file opened as a document (a link to it in a source, an SVG or HTML someone
+// uploaded): no script, no requests, a unique origin, not framed. The files route sends
+// them as attachments with nosniff already; this holds if a browser renders one anyway.
+// Replaces the app's policy rather than adding to it: a second CSP header could only
+// restrict further, but Next sends one value per key.
+export const FILE_POLICY = "default-src 'none'; frame-ancestors 'none'; sandbox";
+
+// For next.config.ts `headers()`. Next applies every rule whose source matches, and for
+// the same key the last one wins: the files rule comes last.
+export function headerRules({ dev }: { dev: boolean }): HeaderRule[] {
+  return [
+    { source: "/:path*", headers: securityHeaders({ dev }) },
+    {
+      source: "/api/files/:path*",
+      headers: [
+        { key: "Content-Security-Policy", value: FILE_POLICY },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+      ],
+    },
   ];
 }

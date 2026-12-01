@@ -165,6 +165,36 @@
       }
     },
     {
+      // Every E2E test fails on a Content Security Policy violation: that check is the
+      // `test` from e2e/fixtures.ts, so Playwright's own `test` and `expect` are taken
+      // from there (types may still come from @playwright/test).
+      "files": ["e2e/**/*.e2e.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "bun",
+                "message": "Bun is only used behind src/lib/db and src/lib/storage."
+              },
+              {
+                "name": "@playwright/test",
+                "importNames": ["test", "expect"],
+                "message": "Import test and expect from ./fixtures (it checks for CSP violations)."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["bun:*"],
+                "message": "Bun is only used behind src/lib/db and src/lib/storage."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       // The Bun preload that makes `server-only` importable outside Next.js (it says why).
       "files": ["src/bun-preload.ts"],
       "rules": {

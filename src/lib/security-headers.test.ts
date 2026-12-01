@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { contentSecurityPolicy, securityHeaders } from "./security-headers";
+import { contentSecurityPolicy, headerRules, securityHeaders } from "./security-headers";
 
 function directives(policy: string): Map<string, string[]> {
   return new Map(
@@ -46,5 +46,40 @@ test("securityHeaders", () => {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Content-Type-Options": "nosniff",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  });
+});
+
+describe("headerRules", () => {
+  const rules = headerRules({ dev: false });
+
+  // What Next does with them: every rule whose source matches applies, and for the same
+  // key the last one wins (headers() docs, "Header Overriding Behavior").
+  function headersFor(path: string): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const rule of rules) {
+      const prefix = rule.source.replace(/\/?:path\*$/, "");
+      if (path === prefix || path.startsWith(`${prefix}/`) || prefix === "") {
+        for (const { key, value } of rule.headers) result[key] = value;
+      }
+    }
+    return result;
+  }
+
+  test("pages get the app's policy", () => {
+    expect(headersFor("/notebooks/abc")["Content-Security-Policy"]).toBe(
+      contentSecurityPolicy({ dev: false }),
+    );
+  });
+
+  // A stored file opened as a document (an SVG or HTML someone uploaded, a link to it in
+  // a source) runs nothing and loads nothing, on top of the route's attachment header.
+  test("stored files get a sandbox that allows nothing", () => {
+    const headers = headersFor("/api/files/abc");
+    expect(headers["Content-Security-Policy"]).toBe(
+      "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
+    expect(headers["X-Content-Type-Options"]).toBe("nosniff");
+    expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
+    expect(rules.at(-1)?.source).toBe("/api/files/:path*");
   });
 });
