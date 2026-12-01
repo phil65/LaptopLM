@@ -318,6 +318,11 @@ Neon reviews every task marked R, and the milestone at the end.
       select all.
 - [ ] `deleteNotebook` collects the notebook's file keys, deletes the
       notebook, then removes the files.
+- [ ] From task 1.3's review: text and URL sources lock the notebook row
+      (`FOR UPDATE`) for the source limit, like uploads; `deleteNotebook` locks
+      the notebook row first, so an upload committing at the same time either
+      finishes before (its file is then collected) or fails; `fileResponse`
+      serves only sources of kind `file`.
 - [ ] Tests with mocked models and extraction: ready path, failure path,
       retry after a late failure (no duplicate chunks, no self-duplicate),
       a source deleted mid-job (nothing written, no error), the summary
