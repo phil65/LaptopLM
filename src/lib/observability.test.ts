@@ -5,10 +5,12 @@ import type { ErrorEvent } from "@sentry/nextjs";
 import {
   aiIntegrationOptions,
   scrubBreadcrumb,
+  scrubError,
   scrubEvent,
   scrubTransaction,
   sentryOptions,
   traceSampleRate,
+  tracesModelCalls,
   withoutQuery,
   type TransactionEvent,
 } from "./observability";
@@ -41,7 +43,7 @@ test("production with the deployed commit as release, scrubbed, traces sampled",
     traceLifecycle: "static",
     tracePropagationTargets: [],
   });
-  expect(options?.beforeSend).toBe(scrubEvent);
+  expect(options?.beforeSend).toBe(scrubError);
   expect(options?.beforeBreadcrumb).toBe(scrubBreadcrumb);
   // A sampler, no fixed rate: each request and job decides on its own.
   expect(options && "tracesSampleRate" in options).toBe(false);
@@ -210,7 +212,20 @@ function chatTransaction(): TransactionEvent {
     transaction: "POST /api/notebooks/[id]/chat",
     request: { url: "https://laptoplm.phil65.cloud/api/notebooks/n1/chat?x=secret" },
     contexts: {
-      trace: { trace_id: "t", span_id: "s", data: { "url.query": "x=secret" } },
+      trace: {
+        trace_id: "t",
+        span_id: "s",
+        data: {
+          "url.query": "x=secret",
+          // As the SDK puts the allowed request headers on the root span (review #1).
+          "http.request.header.referer": [
+            "https://laptoplm.phil65.cloud/api/auth/callback/github?code=secret",
+          ],
+          "http.request.header.user-agent": ["Bun/1.4.5"],
+          "http.request.header.accept-language": ["de-CH"],
+          "http.request.header.x-forwarded-host": ["laptoplm.phil65.cloud"],
+        },
+      },
     },
     spans: [
       {
@@ -234,7 +249,8 @@ function chatTransaction(): TransactionEvent {
         span_id: "b",
         trace_id: "t",
         start_timestamp: 0,
-        status: "ok",
+        // A failed tool's span: the error's message (review #2).
+        status: "Search failed for diary",
         op: "gen_ai.execute_tool",
         description: "execute_tool search",
         data: {
@@ -267,6 +283,14 @@ test("scrubTransaction drops the text of model calls and tools, keeps the rest",
     "vercel.ai.settings.context.notebookId": "n1",
   });
   expect(event.spans?.[1]?.data).toEqual({ "gen_ai.tool.name": "search" });
+  expect(event.spans?.[1]?.status).toBe("internal_error");
+  expect(event.spans?.[0]?.status).toBe("ok");
+  expect(event.contexts?.trace?.data).toEqual({
+    "http.request.header.referer": [
+      "https://laptoplm.phil65.cloud/api/auth/callback/github",
+    ],
+    "http.request.header.user-agent": ["Bun/1.4.5"],
+  });
   expect(event.spans?.[2]?.description).toBe(
     "POST https://generativelanguage.googleapis.com/v1/m",
   );
@@ -277,4 +301,32 @@ test("scrubTransaction keeps the text with AI_TRACE_CONTENT, never the queries",
   expect(event.spans?.[0]?.data?.["gen_ai.input.messages"]).toContain("my diary");
   expect(event.spans?.[1]?.data?.["gen_ai.tool.call.result"]).toBe("the diary's passage");
   expect(JSON.stringify(event)).not.toContain("secret");
+});
+
+test("scrubError drops the AI integration's tool errors, scrubs the others", () => {
+  const tool: ErrorEvent = {
+    type: undefined,
+    exception: {
+      values: [
+        {
+          type: "Error",
+          value: "Search failed for my diary",
+          mechanism: { type: "auto.ai.vercelai", handled: false },
+        },
+      ],
+    },
+  };
+  expect(scrubError(tool)).toBeNull();
+  const other = scrubError(callbackEvent());
+  expect(other?.request?.url).toBe(
+    "https://laptoplm.phil65.cloud/api/auth/callback/github",
+  );
+});
+
+test("model calls are traced with a DSN and an AI sample rate above 0", () => {
+  expect(tracesModelCalls(env({ SENTRY_DSN: dsn }))).toBe(true);
+  expect(tracesModelCalls(env({}))).toBe(false);
+  expect(
+    tracesModelCalls(env({ SENTRY_DSN: dsn, SENTRY_AI_TRACES_SAMPLE_RATE: 0 })),
+  ).toBe(false);
 });

@@ -69,8 +69,9 @@ export type WorkerOptions = {
   retryBaseMs?: number;
   // Signs of life: every pass of the loop and every renewed lease (the heartbeat file).
   onTick?: () => void;
-  // Errors that aren't a job's expected failure: bugs in handlers, the queue's own.
-  onError?: (error: unknown) => void;
+  // Errors that aren't a job's expected failure: bugs in handlers, the queue's own; with
+  // the job they're about, if any (its trace, src/worker/index.ts).
+  onError?: (error: unknown, job?: ClaimedJob) => void;
   // Runs each job's handler inside it (src/worker/index.ts: a trace with the handler's
   // model calls as children), told the job's notebook and its owner. Without it, no
   // lookup is made for that.
@@ -271,7 +272,7 @@ export async function runJob(
         // A failed renewal (the database briefly away) isn't a lost lease: the next one
         // tells, and the lease outlasts two missed renewals.
         (error: unknown) => {
-          if (!settled.signal.aborted) options.onError?.(error);
+          if (!settled.signal.aborted) options.onError?.(error, job);
         },
       )
       .finally(() => {
@@ -291,9 +292,12 @@ export async function runJob(
   const run = async () => definition.run(parsed.data, { signal, job });
   const { traceJob } = options;
   const traced = traceJob
-    ? jobTrace(job).then((trace) =>
-        withUsage({ ...usageScope, trace }, () => traceJob(job, trace, run)),
-      )
+    ? jobTrace(job).then((trace) => {
+        // Cut (a timeout, a lost lease, the shutdown) during the lookup: the outcome is
+        // decided already, and the handler mustn't start after it (review: tracing #3).
+        signal.throwIfAborted();
+        return withUsage({ ...usageScope, trace }, () => traceJob(job, trace, run));
+      })
     : withUsage(usageScope, run);
   const handler = traced
     .then(
@@ -346,12 +350,12 @@ export async function runJob(
     const error = budgetFailure("error" in result ? result.error : undefined);
     let outcome: JobOutcome;
     if (error instanceof JobError) {
-      if (error.report) options.onError?.(error);
+      if (error.report) options.onError?.(error, job);
       outcome = await fail(job, error.message, { retryable: error.retryable });
       log(`worker: job ${job.id} ${outcome}: ${error.message}`);
     } else {
       // Not a failure the handler foresaw: a bug or a transient error, worth a report.
-      options.onError?.(error);
+      options.onError?.(error, job);
       const message = error instanceof Error ? error.message : String(error);
       outcome = await fail(job, message, { retryable: true });
       log(`worker: job ${job.id} ${outcome}: ${message}`);

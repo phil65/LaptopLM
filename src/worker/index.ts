@@ -1,12 +1,14 @@
 // Background jobs: `bun worker`, the compose `worker`. The loop is src/lib/jobs/worker.ts.
 import { writeFile } from "node:fs/promises";
 
+import type { Scope, Span } from "@sentry/bun";
+
 import { audioJob } from "@/lib/audio/job";
 import { observabilityEnv } from "@/lib/env";
 import { ingestJob } from "@/lib/ingest/job";
 import { reconcileIngestion } from "@/lib/ingest/reconcile";
 import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
-import { pruneDone } from "@/lib/jobs/queue";
+import { pruneDone, type ClaimedJob } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker, type WorkerOptions } from "@/lib/jobs/worker";
 import { presentationJob } from "@/lib/presentation/job";
@@ -17,7 +19,11 @@ import { infographicJob } from "@/lib/studio-outputs/infographic";
 import { placeholderStudioJobs } from "@/lib/studio-outputs/placeholder-job";
 import { quizJob } from "@/lib/studio-outputs/quiz";
 import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
-import { aiIntegrationOptions, sentryOptions } from "@/lib/observability";
+import {
+  aiIntegrationOptions,
+  sentryOptions,
+  tracesModelCalls,
+} from "@/lib/observability";
 import { videoJob } from "@/lib/video/job";
 
 // Each studio output type's job goes into this list; the types without one yet get a
@@ -69,28 +75,48 @@ Sentry?.init({
 });
 
 // One trace per job: a studio output, a source's ingestion, a notebook summary. Its own
-// isolation scope, so the user doesn't carry over to the next job.
-const traceJob: WorkerOptions["traceJob"] = Sentry
-  ? (job, about, run) =>
-      Sentry.withIsolationScope(() => {
-        if (about.userId) Sentry.setUser({ id: about.userId });
-        return Sentry.startSpan(
-          {
-            name: job.type,
-            op: "queue.process",
-            forceTransaction: true,
-            attributes: {
-              "messaging.system": "laptoplm",
-              "messaging.destination.name": job.type,
-              "messaging.message.id": job.id,
-              "messaging.message.retry.count": job.attempts - 1,
-              ...(about.notebookId && { "laptoplm.notebook_id": about.notebookId }),
+// isolation scope, so the user doesn't carry over to the next job. Kept for the job's
+// errors, which runJob reports after the span ended (onError below).
+type Traced = { scope: Scope; span: Span };
+const tracedJobs = new WeakMap<ClaimedJob, Traced>();
+const traceJob: WorkerOptions["traceJob"] =
+  Sentry && tracesModelCalls(observability)
+    ? (job, about, run) =>
+        Sentry.withIsolationScope((scope) => {
+          if (about.userId) Sentry.setUser({ id: about.userId });
+          return Sentry.startSpan(
+            {
+              name: job.type,
+              op: "queue.process",
+              forceTransaction: true,
+              attributes: {
+                "messaging.system": "laptoplm",
+                "messaging.destination.name": job.type,
+                "messaging.message.id": job.id,
+                "messaging.message.retry.count": job.attempts - 1,
+                ...(about.notebookId && { "laptoplm.notebook_id": about.notebookId }),
+              },
             },
-          },
-          run,
-        );
-      })
-  : undefined;
+            (span) => {
+              tracedJobs.set(job, { scope, span });
+              return run();
+            },
+          );
+        })
+    : undefined;
+
+// A job's error in its trace and with its user; others as they come.
+function report(error: unknown, job?: ClaimedJob): void {
+  if (!Sentry) return;
+  const traced = job && tracedJobs.get(job);
+  if (!traced) {
+    Sentry.captureException(error);
+    return;
+  }
+  Sentry.withIsolationScope(traced.scope, () =>
+    Sentry.withActiveSpan(traced.span, () => Sentry.captureException(error)),
+  );
+}
 // Without the SDK, the same crash. Needed: Bun (1.4.5) keeps a process alive after an
 // uncaught exception or unhandled rejection while its entry module is in a top-level
 // await, as this one always is.
@@ -161,9 +187,9 @@ try {
       lastSign = Date.now();
       if (first) touch();
     },
-    onError(error) {
+    onError(error, job) {
       console.error("worker:", error);
-      Sentry?.captureException(error);
+      report(error, job);
     },
     traceJob,
     log: console.log,

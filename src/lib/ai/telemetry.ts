@@ -14,7 +14,8 @@ import type { TraceScope } from "@/lib/usage/scope";
 // user's, notebook's and job's IDs, and without the text unless `content` is on.
 
 export type TelemetrySettings = {
-  // Off without a DSN: nobody listens, and the SDK skips its bookkeeping.
+  // Off without a DSN or at an AI sample rate of 0: nobody listens, or nothing would be
+  // kept; the SDK then skips its bookkeeping.
   enabled: boolean;
   // AI_TRACE_CONTENT: prompts and outputs (users' documents and chats) in the traces.
   content: boolean;

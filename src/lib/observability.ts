@@ -33,7 +33,7 @@ export interface SentryOptions {
     genAI: { inputs: boolean; outputs: boolean };
     mcp: { inputs: false; outputs: false };
   };
-  beforeSend: typeof scrubEvent;
+  beforeSend: typeof scrubError;
   beforeSendTransaction: (event: TransactionEvent) => TransactionEvent;
   beforeBreadcrumb: typeof scrubBreadcrumb;
 }
@@ -77,10 +77,16 @@ export function sentryOptions(env: ObservabilityEnv): SentryOptions | undefined 
       genAI: { inputs: content, outputs: content },
       mcp: { inputs: false, outputs: false },
     },
-    beforeSend: scrubEvent,
+    beforeSend: scrubError,
     beforeSendTransaction: (event) => scrubTransaction(event, { content }),
     beforeBreadcrumb: scrubBreadcrumb,
   };
+}
+
+// Whether model calls and jobs are traced at all: not without a DSN, nor at a rate of 0,
+// where their telemetry and the jobs' notebook lookups would be work for nothing.
+export function tracesModelCalls(env: ObservabilityEnv): boolean {
+  return !!env.SENTRY_DSN && env.SENTRY_AI_TRACES_SAMPLE_RATE > 0;
 }
 
 // The Vercel AI integration's own recording options, which outrank everything per call:
@@ -201,6 +207,28 @@ const CONTENT_ATTRIBUTE =
 const URL_ATTRIBUTES = ["url.full", "http.url", "url", "http.target", "next.url"];
 const QUERY_ATTRIBUTES = ["url.query", "http.query", "url.fragment", "http.fragment"];
 
+// Request and response headers as span attributes (`http.request.header.referer`: a list
+// of values), which the SDK's allowlist matches by substring (`accept-language`,
+// `x-forwarded-host`): only the kept ones, the referer without its query (review #1).
+const HEADER_ATTRIBUTE = /^http\.(request|response)\.header\.(.+)$/;
+
+function scrubHeaderAttribute(data: Record<string, unknown>, key: string): void {
+  const name = HEADER_ATTRIBUTE.exec(key)?.[2];
+  if (name === undefined) return;
+  if (!KEPT_HEADERS.has(name)) {
+    delete data[key];
+    return;
+  }
+  if (name !== "referer") return;
+  const value = data[key];
+  if (typeof value === "string") data[key] = withoutQuery(value);
+  else if (Array.isArray(value)) {
+    data[key] = value.map((item) =>
+      typeof item === "string" ? withoutQuery(item) : item,
+    );
+  }
+}
+
 function scrubSpanData(
   data: Record<string, unknown> | undefined,
   content: boolean,
@@ -208,6 +236,7 @@ function scrubSpanData(
   if (!data) return;
   for (const key of Object.keys(data)) {
     if (!content && CONTENT_ATTRIBUTE.test(key)) delete data[key];
+    else scrubHeaderAttribute(data, key);
   }
   for (const key of QUERY_ATTRIBUTES) delete data[key];
   for (const key of URL_ATTRIBUTES) {
@@ -225,6 +254,12 @@ function scrubDescription(span: {
   return span.description?.replace(/[?#]\S*/, "");
 }
 
+// A span's status is one of Sentry's codes, or the message of the error that ended it
+// (the Vercel AI integration sets a failed tool's): a code then.
+function scrubStatus(status: string | undefined): string | undefined {
+  return status === undefined || /^[a-z_]+$/.test(status) ? status : "internal_error";
+}
+
 /** scrubEvent, and for each span of the transaction its URLs and, by default, its text. */
 export function scrubTransaction(
   event: TransactionEvent,
@@ -232,10 +267,29 @@ export function scrubTransaction(
 ): TransactionEvent {
   scrubEvent(event);
   if (event.transaction) event.transaction = withoutQuery(event.transaction);
-  scrubSpanData(event.contexts?.trace?.data, options.content);
+  const trace = event.contexts?.trace;
+  if (trace) {
+    scrubSpanData(trace.data, options.content);
+    if (!options.content) trace.status = scrubStatus(trace.status);
+  }
   for (const span of event.spans ?? []) {
     scrubSpanData(span.data, options.content);
     span.description = scrubDescription(span);
+    if (!options.content) span.status = scrubStatus(span.status) ?? "internal_error";
   }
   return event;
+}
+
+// The Vercel AI integration reports every error a tool throws as an unhandled one, with
+// its message, past the AI SDK's redaction (review #2): the chat's search throws on
+// purpose when the answer is stopped or the budget refuses, and reports what it doesn't
+// expect itself (the route's reportError).
+const AI_TOOL_ERRORS = "auto.ai.vercelai";
+
+/** The last step for error events: scrubEvent, without the AI integration's tool errors. */
+export function scrubError<T extends Event>(event: T): T | null {
+  const fromTool = event.exception?.values?.some(
+    (exception) => exception.mechanism?.type === AI_TOOL_ERRORS,
+  );
+  return fromTool ? null : scrubEvent(event);
 }

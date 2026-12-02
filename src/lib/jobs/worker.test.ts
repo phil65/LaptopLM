@@ -137,6 +137,64 @@ describe("runJob", () => {
     expect(seen).toEqual({ feature: "studio-traced", ...about });
   });
 
+  test("a job cut while its trace is looked up never starts its handler (review)", async () => {
+    let ran = false;
+    const slow = defineJob({
+      type: "studio-slow",
+      payload: z.object({ outputId: z.string() }),
+      timeoutMs: 1,
+      run: async () => {
+        ran = true;
+      },
+    });
+    await enqueue("studio-slow", { outputId: crypto.randomUUID() });
+    const job = await claimed();
+    // The lookup (src/lib/usage/owner.ts) waits for the table until the job timed out.
+    const locked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    const holder = getDb().transaction(async (tx) => {
+      await tx.execute(sql`lock table studio_output in access exclusive mode`);
+      locked.resolve();
+      await unlock.promise;
+    });
+    await locked.promise;
+    const outcome = await runJob(
+      job,
+      options({
+        registry: createRegistry([slow]),
+        abortGraceMs: 0,
+        traceJob: async (_job, _about, run) => run(),
+      }),
+    );
+    unlock.resolve();
+    await holder;
+    expect(outcome).toBe("retrying");
+    await sleep(100);
+    expect(ran).toBe(false);
+  });
+
+  test("a job's reported error comes with the job, for its trace (review)", async () => {
+    const failing = defineJob({
+      type: "failing",
+      payload: z.object({}),
+      run: async () => {
+        throw new Error("boom");
+      },
+    });
+    await enqueue("failing", {});
+    const job = await claimed();
+    const reports: [unknown, unknown][] = [];
+    await runJob(
+      job,
+      options({
+        registry: createRegistry([failing]),
+        onError: (error, about) => reports.push([error, about]),
+      }),
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.[1]).toBe(job);
+  });
+
   test("traceJob without a notebook in the payload: the job alone", async () => {
     const calls: unknown[] = [];
     const id = await enqueue("noop", { ms: 1 });

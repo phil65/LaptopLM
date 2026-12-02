@@ -20,6 +20,7 @@ import type { z } from "zod";
 
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, observabilityEnv, type AiEnv } from "@/lib/env";
+import { tracesModelCalls } from "@/lib/observability";
 import { dbMeter, type Meter } from "@/lib/usage/meter";
 import { bindScope, captureScope, currentTrace } from "@/lib/usage/scope";
 
@@ -172,7 +173,7 @@ export type AiOptions = {
 
 function telemetryFromEnv(): TelemetrySettings {
   const env = observabilityEnv();
-  return { enabled: !!env.SENTRY_DSN, content: env.AI_TRACE_CONTENT };
+  return { enabled: tracesModelCalls(env), content: env.AI_TRACE_CONTENT };
 }
 
 // Wraps every tool's execute so it runs in the scope the answer was asked in: a stream's
