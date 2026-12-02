@@ -2,9 +2,11 @@ import "server-only";
 
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
+  APICallError,
   wrapEmbeddingModel,
   wrapLanguageModel,
   type EmbeddingModel,
+  type EmbeddingModelMiddleware,
   type ImageModel,
   type LanguageModel,
   type LanguageModelMiddleware,
@@ -106,6 +108,58 @@ export function openRouterImageModel(
 // would then send every chunk of an upload in one request.
 export const OPENROUTER_EMBEDDINGS_PER_CALL = 100;
 
+type EmbedResult = Awaited<
+  ReturnType<Parameters<NonNullable<EmbeddingModelMiddleware["wrapEmbed"]>>[0]["doEmbed"]>
+>;
+
+// The vectors in the inputs' order: the provider takes the answer's order, the API's
+// `index` says which input each one is for (review 2026-12-02-embeddings-openrouter #2).
+// An answer whose indexes aren't each input's once stays as it is (the count is checked
+// by the SDK).
+export function inInputOrder(result: EmbedResult): EmbedResult {
+  const data = (result.response?.body as { data?: { index?: unknown }[] } | undefined)
+    ?.data;
+  const count = result.embeddings.length;
+  if (!Array.isArray(data) || data.length !== count) return result;
+  const ordered: (number[] | undefined)[] = Array.from({ length: count });
+  for (const [at, item] of data.entries()) {
+    const index = item?.index;
+    if (typeof index !== "number" || !Number.isInteger(index)) return result;
+    if (index < 0 || index >= count || ordered[index] !== undefined) return result;
+    ordered[index] = result.embeddings[at];
+  }
+  return { ...result, embeddings: ordered as number[][] };
+}
+
+// OpenRouter answers some errors with 200 and `{ error: { code, message } }`. The chat
+// model throws those with the envelope in `data`, where the budget (./metered.ts) and the
+// jobs (src/lib/ingest/model-failure.ts) read the real status; the embedding model fails
+// on its schema instead ("Invalid JSON response", no `data`): given the same shape here
+// (review 2026-12-02-embeddings-openrouter #3).
+export function withErrorData(error: unknown): unknown {
+  if (!APICallError.isInstance(error) || error.data !== undefined) return error;
+  if (error.statusCode !== 200 || !error.responseBody) return error;
+  let body: unknown;
+  try {
+    body = JSON.parse(error.responseBody);
+  } catch {
+    return error;
+  }
+  const envelope = (body as { error?: unknown } | null)?.error;
+  if (typeof envelope !== "object" || envelope === null) return error;
+  const { message } = envelope as { message?: unknown };
+  return new APICallError({
+    message: typeof message === "string" ? message : error.message,
+    url: error.url,
+    requestBodyValues: error.requestBodyValues,
+    statusCode: error.statusCode,
+    responseHeaders: error.responseHeaders,
+    responseBody: error.responseBody,
+    cause: error,
+    data: envelope,
+  });
+}
+
 // The embedding model through OpenRouter (EMBEDDING_PROVIDER): gemini-embedding-2 as
 // google/gemini-embedding-2, served by Google (AI Studio or Vertex). The provider ignores
 // the AI SDK's `dimensions` and provider options: the size goes in the request body
@@ -124,6 +178,13 @@ export function openRouterEmbeddingModel(
     middleware: {
       specificationVersion: "v4",
       overrideMaxEmbeddingsPerCall: () => OPENROUTER_EMBEDDINGS_PER_CALL,
+      async wrapEmbed({ doEmbed }) {
+        try {
+          return inInputOrder(await doEmbed());
+        } catch (error) {
+          throw withErrorData(error);
+        }
+      },
     },
   });
 }

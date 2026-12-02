@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  APICallError,
   generateText,
   isStepCount,
   NoImageGeneratedError,
@@ -19,6 +20,7 @@ import { z } from "zod";
 
 import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
+import type { Settlement } from "@/lib/usage/budget";
 import type { Meter } from "@/lib/usage/meter";
 
 import { createAi, createModels, openRouterModelId, type Models } from "./index";
@@ -32,7 +34,14 @@ import {
   mockSpeech,
   mockValue,
 } from "./mock";
-import { asJsonOutput } from "./openrouter";
+import { asJsonOutput, inInputOrder } from "./openrouter";
+
+// A meter that lets every call through and records nothing.
+const freeMeter: Meter = {
+  async start() {
+    return { async settle() {} };
+  },
+};
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -920,6 +929,80 @@ describe("real models", () => {
       { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 1000 },
       { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 500 },
       { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 10 },
+    ]);
+  });
+
+  test("OpenRouter's embeddings: in the inputs' order, by the answer's index (review #2)", async () => {
+    const fetchStub = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      const data = body.input.map((value, index) => ({
+        object: "embedding",
+        index,
+        embedding: Array.from({ length: 768 }, (_, at) => (at === Number(value) ? 1 : 0)),
+      }));
+      return Response.json({ object: "list", model: "m", data: data.toReversed() });
+    }) as typeof fetch;
+    const env = parseEnv("ai", schemas.ai, {
+      EMBEDDING_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: fetchStub }), { meter: freeMeter });
+    const texts = ["3", "1", "4", "1", "5"];
+    const vectors = await ai.embedDocuments(texts);
+    expect(vectors.map((vector) => vector.indexOf(1))).toEqual([3, 1, 4, 1, 5]);
+  });
+
+  test("OpenRouter's error in a 200 body: its code in `data`, unbilled (review #3)", async () => {
+    const fetchStub = (async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({
+        error: { code: 402, message: "Insufficient credits" },
+      })) as typeof fetch;
+    const settled: Settlement[] = [];
+    const meter: Meter = {
+      async start() {
+        return {
+          async settle(settlement) {
+            settled.push(settlement);
+          },
+        };
+      },
+    };
+    const env = parseEnv("ai", schemas.ai, {
+      EMBEDDING_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: fetchStub }), { meter });
+    const error = await ai.embedQuery("a").catch((e: unknown) => e);
+    expect(APICallError.isInstance(error)).toBe(true);
+    expect(error).toMatchObject({
+      message: "Insufficient credits",
+      statusCode: 200,
+      data: { code: 402 },
+    });
+    expect(settled).toEqual([{ cost: 0 }]);
+  });
+
+  test("inInputOrder keeps an answer whose indexes don't name each input once", () => {
+    const embeddings = [[1], [2]];
+    const answer = (data: unknown) => ({
+      embeddings,
+      warnings: [],
+      response: { body: { data } },
+    });
+    for (const data of [
+      undefined,
+      [{ index: 0 }],
+      [{ index: 0 }, { index: 0 }],
+      [{ index: 0 }, { index: 2 }],
+      [{ index: 0 }, {}],
+    ]) {
+      expect(inInputOrder(answer(data)).embeddings).toBe(embeddings);
+    }
+    expect(inInputOrder(answer([{ index: 1 }, { index: 0 }])).embeddings).toEqual([
+      [2],
+      [1],
     ]);
   });
 

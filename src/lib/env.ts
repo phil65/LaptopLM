@@ -62,9 +62,12 @@ export const schemas = {
       // Summaries, transcription: fast and cheap.
       MODEL_FAST: z.string().min(1).default("gemini-3.5-flash-lite"),
       MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
-      // Who serves the embeddings: the language models' provider unless set. The same
-      // model either way, so the stored vectors stay valid (measured 2026-12-02); Gemini's
-      // free tier allows 1,000 embedding requests a day, OpenRouter bills per token.
+      // Who serves the embeddings: the language models' provider unless set.
+      // gemini-embedding-2 answers with the same vectors from either (measured
+      // 2026-12-02): the stored ones stay valid. Not so gemini-embedding-001, whose task
+      // types OpenRouter can't pass (switching then means re-embedding, as a new model
+      // does). Gemini's free tier allows 1,000 embedding requests a day, OpenRouter bills
+      // per token.
       EMBEDDING_PROVIDER: z.enum(["google", "openrouter"]).optional(),
       // The audio overview's voices (two speakers, a style per line): Gemini directly.
       MODEL_SPEECH: z.string().min(1).default("gemini-3.8-flash-tts"),
