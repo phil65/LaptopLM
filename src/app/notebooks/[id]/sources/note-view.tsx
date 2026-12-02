@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   CircleAlert,
+  Download,
   Ellipsis,
   LoaderCircle,
   Pencil,
@@ -41,6 +42,7 @@ import {
   FetchError,
   noteKey,
   noteKindLabel,
+  noteMarkdownUrl,
   noteState,
   type NoteDetail,
   type NoteItem,
@@ -198,17 +200,41 @@ function NoteBar({ onBack, children }: { onBack: () => void; children?: ReactNod
   );
 }
 
+// The note's Markdown file: the browser saves it, the page stays.
+function startDownload(url: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "";
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 function NoteMenu({
+  noteId,
   title,
   canRename,
+  canExport,
+  beforeExport,
   onRename,
   onDelete,
 }: {
+  noteId: string;
   title: string;
   canRename: boolean;
+  canExport: boolean;
+  // The editor saves what was typed first, so the file has it.
+  beforeExport?: () => Promise<boolean>;
   onRename?: () => void;
   onDelete: () => void;
 }) {
+  async function exportNote() {
+    if (beforeExport && !(await beforeExport())) {
+      toast.error("Couldn't save the note, so it wasn't exported");
+      return;
+    }
+    startDownload(noteMarkdownUrl(noteId));
+  }
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -228,7 +254,11 @@ function NoteMenu({
             Rename
           </DropdownMenuItem>
         )}
-        {onRename && <DropdownMenuSeparator />}
+        <DropdownMenuItem disabled={!canExport} onSelect={() => void exportNote()}>
+          <Download />
+          Export as Markdown
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onSelect={onDelete}>
           <Trash2 />
           Delete
@@ -251,8 +281,10 @@ function ReadOnlyMenu({
   return (
     <>
       <NoteMenu
+        noteId={note.id}
         title={note.title}
         canRename={note.status === "ready"}
+        canExport={note.status === "ready"}
         onRename={() => setDialog("rename")}
         onDelete={() => setDialog("delete")}
       />
@@ -538,8 +570,14 @@ function NoteEditor({
       <NoteBar onBack={() => void back()}>
         <SaveIndicator status={status} dirty={dirty} onRetry={saveNow} />
         <NoteMenu
+          noteId={note.id}
           title={title || note.title}
           canRename={false}
+          canExport
+          beforeExport={() => {
+            clearTimeout(timer.current);
+            return saver.flush(draft.current);
+          }}
           onDelete={() => setDialog("delete")}
         />
       </NoteBar>

@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Download, Page } from "@playwright/test";
 
 import { expect, guestNotebook, test } from "./fixtures";
 
@@ -136,3 +136,60 @@ test("notes and sources share one list; an emptied title comes back", async ({
   await page.reload();
   await expect(checkbox).toBeChecked();
 });
+
+test("a note, and all of them, export as Markdown files", async ({ page }) => {
+  await guestNotebook(page);
+  const sources = sourcesPanel(page);
+
+  await sources.getByRole("button", { name: "New note" }).click();
+  await sources.getByRole("textbox", { name: "Note title" }).fill("Field notes");
+  await sources
+    .getByRole("textbox", { name: "Note text" })
+    .fill("- **Basalt** at the ridge");
+  await expect(sources.getByRole("status")).toHaveText("Saved");
+  // From the editor's menu: what was typed is in the file.
+  await sources
+    .getByRole("textbox", { name: "Note text" })
+    .pressSequentially("\n- Pillows");
+  await sources.getByRole("button", { name: "Actions for Field notes" }).click();
+  const [fromEditor] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menuitem", { name: "Export as Markdown" }).click(),
+  ]);
+  expect(fromEditor.suggestedFilename()).toBe("Field notes.md");
+  expect(await readDownload(fromEditor)).toBe(
+    "# Field notes\n\n- **Basalt** at the ridge\n- Pillows\n",
+  );
+  await sources.getByRole("button", { name: "Back to sources" }).click();
+
+  // From the list: the row's menu, and all of them at once.
+  const notes = sources.getByRole("list", { name: "Notes" });
+  const row = notes.getByRole("listitem").filter({ hasText: "Field notes" });
+  await row.getByRole("button", { name: "Actions for Field notes" }).click();
+  const [one] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menuitem", { name: "Export as Markdown" }).click(),
+  ]);
+  expect(one.suggestedFilename()).toBe("Field notes.md");
+
+  const [all] = await Promise.all([
+    page.waitForEvent("download"),
+    sources.getByRole("link", { name: "Export all notes" }).click(),
+  ]);
+  expect(all.suggestedFilename()).toBe("Untitled notebook · Notes.md");
+  expect(await readDownload(all)).toBe(
+    "# Untitled notebook\n\n---\n\n## Field notes\n\n- **Basalt** at the ridge\n- Pillows\n",
+  );
+  // Someone else's notebook: nothing to download.
+  const response = await page.request.get(
+    `/api/notebooks/${crypto.randomUUID()}/notes/markdown`,
+  );
+  expect(response.status()).toBe(404);
+});
+
+async function readDownload(download: Download): Promise<string> {
+  const stream = await download.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}

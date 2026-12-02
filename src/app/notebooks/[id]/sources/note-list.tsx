@@ -4,6 +4,7 @@ import {
   CalendarClock,
   ChevronDown,
   CircleAlert,
+  Download,
   Ellipsis,
   FileText,
   GraduationCap,
@@ -33,7 +34,13 @@ import {
 import { callAction } from "@/lib/call-action";
 import { cn } from "@/lib/utils";
 
-import { noteKindLabel, noteState, type NoteItem } from "./data";
+import {
+  noteKindLabel,
+  noteMarkdownUrl,
+  notesMarkdownUrl,
+  noteState,
+  type NoteItem,
+} from "./data";
 import { NoteDialogs, type NoteDialog } from "./note-dialogs";
 import { useWorkspace } from "./workspace";
 
@@ -76,25 +83,39 @@ export function NotesGroup({
 }) {
   const [expanded, setExpanded] = useState(true);
   const listId = useId();
+  const { notebookId } = useWorkspace();
 
   return (
     <div className="pb-1">
-      <h3>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          onClick={() => setExpanded(!expanded)}
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      <div className="flex items-center gap-1">
+        <h3 className="min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={() => setExpanded(!expanded)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <ChevronDown
+              className={cn("size-4 transition-transform", !expanded && "-rotate-90")}
+              aria-hidden
+            />
+            Notes
+            <span className="font-normal tabular-nums">{notes.length}</span>
+          </button>
+        </h3>
+        {/* A file download: the browser saves it, the page stays. */}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 rounded-full text-muted-foreground"
+          asChild
         >
-          <ChevronDown
-            className={cn("size-4 transition-transform", !expanded && "-rotate-90")}
-            aria-hidden
-          />
-          Notes
-          <span className="font-normal tabular-nums">{notes.length}</span>
-        </button>
-      </h3>
+          <a href={notesMarkdownUrl(notebookId)} download aria-label="Export all notes">
+            <Download />
+          </a>
+        </Button>
+      </div>
       <ul id={listId} aria-label="Notes" hidden={!expanded}>
         {notes.map((note) => (
           <NoteRow key={note.id} note={note} onOpen={() => onOpen(note.id)} />
@@ -195,6 +216,12 @@ function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
               >
                 <Pencil />
                 Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={note.status !== "ready"} asChild>
+                <a href={noteMarkdownUrl(note.id)} download>
+                  <Download />
+                  Export as Markdown
+                </a>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem

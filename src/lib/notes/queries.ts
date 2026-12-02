@@ -13,6 +13,7 @@ import {
   NotFoundError,
   readableBy,
   requireNotebook,
+  requireReadableNotebook,
 } from "@/lib/notebooks/access";
 import { displayTitle, firstLineTitle } from "@/lib/sources/queries";
 import { MESSAGES } from "@/lib/usage/errors";
@@ -256,6 +257,27 @@ export async function listNotes(
     .from(note)
     .where(eq(note.notebookId, owned.id))
     .orderBy(asc(note.createdAt), asc(note.id));
+}
+
+/**
+ * The notebook's written notes with their text, oldest first, for "Export all notes": the
+ * user's notebook or an example (NotFoundError otherwise). A studio note still being
+ * written, or one that failed, isn't one yet.
+ */
+export async function notesForExport(
+  userId: string,
+  notebookId: string,
+): Promise<{
+  title: string;
+  notes: Pick<schema.Note, "title" | "markdown" | "citations">[];
+}> {
+  const readable = await requireReadableNotebook(userId, notebookId);
+  const notes = await getDb()
+    .select({ title: note.title, markdown: note.markdown, citations: note.citations })
+    .from(note)
+    .where(and(eq(note.notebookId, readable.id), eq(note.status, "ready")))
+    .orderBy(asc(note.createdAt), asc(note.id));
+  return { title: readable.title, notes };
 }
 
 export type NoteView = schema.Note & {

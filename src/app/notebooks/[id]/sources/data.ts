@@ -20,6 +20,10 @@ export const POLL_MS = 2000;
 export const panelKey = (notebookId: string) => `/api/notebooks/${notebookId}/sources`;
 export const sourceKey = (sourceId: string) => `/api/sources/${sourceId}`;
 export const noteKey = (noteId: string) => `/api/notes/${noteId}`;
+// The Markdown downloads (src/lib/notes/download.ts).
+export const noteMarkdownUrl = (noteId: string) => `/api/notes/${noteId}/markdown`;
+export const notesMarkdownUrl = (notebookId: string) =>
+  `/api/notebooks/${notebookId}/notes/markdown`;
 
 export class FetchError extends Error {
   constructor(
