@@ -6,7 +6,7 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-02, after merging 3.2, 3.4, 5.1 and OpenRouter (`b1dc929`).
+Last updated: 2026-12-02, after merging 2.6, the M2 milestone fixes, 4.3/4.4, 5.2 and 5.3 (`d178dc8`).
 
 ## Where things stand
 
@@ -14,17 +14,19 @@ Last updated: 2026-12-02, after merging 3.2, 3.4, 5.1 and OpenRouter (`b1dc929`)
 | --- | --- |
 | M0 walking skeleton | Done, live, milestone review done |
 | M1 sources and ingestion | Done: all tasks, the milestone review (39 findings: server 21 fixed, 2 rejected, 6 already handled; UI 7 fixed, 3 partly, 2 rejected) and its fixes; outcomes in `docs/reviews/2026-12-01-m1-milestone-{server,ui}.md` |
-| M2 chat with citations | 2.0 to 2.4 done and pushed; 2.5 (chat UI) committed `fcc240d`, its review fixes running in `main`; then 2.6 (real-model check) and the milestone review |
-| M3 notes and reports | 3.1 to 3.4 done and pushed (`b1dc929`); 3.5 studio panel running (worktree `studio-panel`) |
-| M4 audio overview | 4.1 and 4.2 pushed; 4.3 + 4.4 (job and UI) running (worktree `audio-job`) |
-| M5 more studio outputs | 5.1 pushed; 5.2 mind map (`mind-map`) and 5.3 quiz + flashcards (`quiz-cards`) running; 5.4 to 5.6, 5.8 open |
-| M6, M7 | Polish package (titles, summary opening, fingerprint, home count, arXiv leftovers, job housekeeping = 6.5) pushed; the rest open |
+| M2 chat with citations | Done: 2.0 to 2.6, milestone review (11 findings, all fixed: `docs/reviews/2026-12-02-m2-milestone.md`), real-model check through OpenRouter (`docs/reviews/2026-12-02-m2-task-2.6-real-models.md`) |
+| M3 notes and reports | 3.1 to 3.4 done; 3.5 studio panel running (worktree `studio-panel`; owns the create route `POST /api/notebooks/[id]/studio/outputs` and `GET /api/studio-outputs/[id]`) |
+| M4 audio overview | 4.1 to 4.4 done (job, player bar, options dialog); its E2E waits for 3.5 |
+| M5 more studio outputs | 5.1, 5.2 mind map, 5.3 quiz + flashcards done (E2E after 3.5); 5.4 presentation (`presentation`) and 5.6 infographic (`infographic`) running; 5.5 video after 5.4; 5.8 optional |
+| M6 | 6.5 done (polish package); 6.1 + 6.2 budget and quotas running (`budget`); 6.3, 6.4 open |
+| M7 | open |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
 suggested questions appear). CI: GitHub Actions on the self-hosted runner
-`srv2203323-laptoplm`. Deployed: `ad4fcc2` (main is ahead; the next deploy waits until
-`main` is clean: `scripts/deploy.sh` insists on branch main without changes). Production
+`srv2203323-laptoplm`. Deployed: `755e7b1` (M2 complete; the studio types merged since
+have no button until 3.5, so the next deploy comes with it). `scripts/deploy.sh` insists
+on branch main without changes. Production
 runs language models through OpenRouter (`LANGUAGE_PROVIDER`, `OPENROUTER_API_KEY` set in
 `/opt/laptoplm/.env` on 2026-12-02).
 
@@ -37,10 +39,17 @@ deploys. The common brief for this wave is in the coordinator's scratchpad
 (`brief-common.md`: studio UI under `src/app/notebooks/[id]/studio/`, one
 viewer per type in `studio/viewers/<type>.tsx`, a type → viewer map in
 `studio/viewers/index.tsx`, the `laptoplm:ask` window event for "ask the chat").
-Worktrees under `~/dev/.laptoplm-worktrees/`: `audio-job` (4.3 + 4.4),
-`mind-map` (5.2), `quiz-cards` (5.3), `studio-panel` (3.5), all from `b1dc929`;
-`notes-ui` (merged, to remove). 2.5 in `main`. Newest migration: `0010`
-(studio_output).
+Worktrees under `~/dev/.laptoplm-worktrees/`: `studio-panel` (3.5),
+`presentation` (5.4), `infographic` (5.6), `budget` (6.1 + 6.2); merged but kept
+for their E2E after 3.5: `audio-job`, `mind-map`, `quiz-cards` (resume those
+agents to add E2E against the real panel). Main is the integration point; I
+tell running agents to rebase after each merge (viewer map and worker registry
+conflicts: keep both sides). Newest migration: `0010`.
+The machine gets loaded by parallel agents (load ~30): E2E then times out at the
+default worker count; `bun e2e --workers=2` passes. A timing test
+(`meta.test.ts`, 50 ms) can fail under that load; it passes alone.
+The production smoke test reuses one guest session (`state.json` next to it):
+guest sign-ins are limited to 5 per IP and hour, and repeated smoke runs hit it.
 
 ## How to work here (what proved itself)
 
@@ -87,6 +96,14 @@ Worktrees under `~/dev/.laptoplm-worktrees/`: `audio-job` (4.3 + 4.4),
   the summary is regenerated when a source fails or is removed although the
   ready set didn't change; arXiv pages keep a few leftover links; job
   housekeeping (task 6.5).
+- From 2.6 (owner may decide): answers can take up to 24 s to the first word,
+  mostly the model pausing 4-15 s between steps (searches take 0.3-0.7 s); a
+  lower reasoning effort would trade quality for speed. A PDF's source title
+  is its file name: ingestion could take the PDF's title or first heading (M6).
+- For M7's security review: markmap 1.1.1 (`@markmap/*`, exact pins) is a very
+  new release line with one maintainer; labels go in as text and render as SVG
+  text (checked), but it's a supply-chain point to look at. An audio job's
+  retry records every part again (up to twice the TTS cost; 6.1 territory).
 - Bun 1.4.6: switch `bun lint` from the oxlint script to Bun's own linter.
 - The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
@@ -140,6 +157,12 @@ Caught by reviews or by agents' own checks:
   in a tool result, so the model saw `{"passages":[1,2]}` instead of the
   passages and invented an answer ("rose by 32%"). Text tool results now go
   wrapped as `{"result": text}`; caught by checking real answers, not tests.
+- **OpenRouter's last step (2.6)**: with tools switched off, Gemini through
+  OpenRouter still called the search tool on the last step, failing the
+  answer ("busy"); the last step now gets no tools and the results as text.
+- **Safety refusals without text (5.2's review)**: the AI SDK throws
+  `NoOutputGeneratedError` without a finish reason, so jobs retried a refusal;
+  now a content-filter `NoObjectGeneratedError` (fixes the audio script too).
 - **ffprobe versions**: CI's ffmpeg 7.1 counts the MP3 encoder padding in the
   duration (+56 ms), 8.0 locally doesn't; the duration tests allow 0.1 s, the
   sample counts stay exact.
