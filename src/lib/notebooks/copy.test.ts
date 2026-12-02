@@ -281,6 +281,26 @@ describe("copyNotebook", () => {
     expect(owned).toHaveLength(2);
   });
 
+  // Security review AUTH-4: delete-and-copy in a loop rewrote every chunk without end.
+  test("copies a day are counted, also after deleting them; a failed one isn't", async () => {
+    const { storage } = roots.fresh();
+    const example = await createExample(storage);
+    const guest = await createTestUser({ isAnonymous: true });
+    await expect(
+      copyNotebook(guest.id, crypto.randomUUID(), { copiesPerDay: 2 }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    const first = await copyNotebook(guest.id, example.notebook.id, { copiesPerDay: 2 });
+    await deleteNotebook(guest.id, first.id, { storage });
+    await copyNotebook(guest.id, example.notebook.id, { copiesPerDay: 2 });
+    const refused = await copyNotebook(guest.id, example.notebook.id, {
+      copiesPerDay: 2,
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(LimitError);
+    expect((refused as LimitError).message).toBe(
+      "You can make 2 copies a day. Sign in with GitHub for more.",
+    );
+  });
+
   test("another user's notebook, a missing one or a malformed ID: not found, nothing made", async () => {
     const owner = await createTestUser();
     const other = await createTestUser();

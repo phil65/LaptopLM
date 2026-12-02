@@ -20,6 +20,10 @@ export const DOCLER_TIMEOUT_MS = 5 * 60_000;
 // (MAX_SOURCE_CHARS in ./index.ts) as JSON, with room for escapes. A few hundred KB of
 // compressed DOCX can unpack to a hundred MB of text (security review INPUT-5).
 export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+// The first pages docling reads of a PDF (DOCLER_MAX_PAGES): docler runs a conversion in
+// a thread it can't stop, so after our timeout it would go on converting a huge scan
+// while the next request starts another (security review LIMITS-3).
+export const DOCLER_MAX_PAGES = 300;
 
 const CONVERTERS: Partial<Record<SniffedType, DoclerConverter>> = {
   pdf: "docling",
@@ -56,7 +60,24 @@ export type DoclerConfig = {
   token?: string;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  maxPages?: number;
 };
+
+/** docler's converter configuration (the form's `converter` field) for the converter. */
+export function converterConfig(
+  converter: DoclerConverter,
+  maxPages: number = DOCLER_MAX_PAGES,
+): Record<string, unknown> {
+  // docling takes a contiguous range as its own page range and reads nothing past it.
+  return converter === "docling"
+    ? { type: converter, page_range: `1-${maxPages}` }
+    : { type: converter };
+}
+
+/** Whether a conversion failed because it took too long (it held docler all the while). */
+export function isTimeout(error: unknown): boolean {
+  return error instanceof ExtractionError && error.message === MESSAGES.timeout;
+}
 
 const RESPONSE = z.object({
   document: z.object({
@@ -174,6 +195,7 @@ export function createDoclerClient(config: DoclerConfig): DoclerClient {
   );
   const timeoutMs = config.timeoutMs ?? DOCLER_TIMEOUT_MS;
   const maxResponseBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
+  const maxPages = config.maxPages ?? DOCLER_MAX_PAGES;
 
   return {
     async convert(bytes, type, options = {}) {
@@ -189,7 +211,7 @@ export function createDoclerClient(config: DoclerConfig): DoclerClient {
         new Blob([bytes.slice()], { type: CONTENT_TYPES[type] }),
         fileName,
       );
-      form.append("converter", JSON.stringify({ type: converter }));
+      form.append("converter", JSON.stringify(converterConfig(converter, maxPages)));
       // The Markdown only: images from documents aren't used (an image source goes to
       // Gemini instead), and base64 data would only bloat the response.
       form.append("images", "none");
@@ -253,6 +275,7 @@ export function docler(): DoclerClient {
     defaultClient = createDoclerClient({
       url: env.DOCLER_URL,
       token: env.DOCLER_API_TOKEN,
+      maxPages: env.DOCLER_MAX_PAGES,
     });
   }
   return defaultClient;

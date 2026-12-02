@@ -10,6 +10,7 @@ import { getDb, schema, type Db } from "@/lib/db";
 import { payloadField, type Tx } from "@/lib/jobs/queue";
 import { defineJob, JobError, type JobFailure } from "@/lib/jobs/registry";
 import { lockNotebook } from "@/lib/notebooks/access";
+import { removeUnreferencedFiles } from "@/lib/sources/queries";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 
@@ -257,7 +258,51 @@ export async function markFailed(sourceId: string, message: string): Promise<voi
   });
 }
 
+/**
+ * Removes the stored file of an upload that failed for good on its content (damaged,
+ * password-protected, no text, too slow to convert): a retry can't do better with the
+ * same bytes, and the file would only take up the disk (security review LIMITS-5). Not
+ * after a refusal of the budget or a busy service, which a retry later can get past.
+ * The source keeps its row and its error; a retry says the file is missing.
+ */
+export async function dropFailedFile(sourceId: string, storage: Storage): Promise<void> {
+  const key = await getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .select({ notebookId: source.notebookId })
+      .from(source)
+      .where(eq(source.id, sourceId));
+    if (!row || !(await lockNotebook(tx, row.notebookId))) return null;
+    // Under the notebook's lock, which a retry takes too: a source queued again keeps it.
+    const [failed] = await tx
+      .select({ key: source.fileKey })
+      .from(source)
+      .where(and(eq(source.id, sourceId), eq(source.status, "failed")));
+    if (!failed?.key) return null;
+    await tx.update(source).set({ fileKey: null }).where(eq(source.id, sourceId));
+    return failed.key;
+  });
+  // After the commit, and only if no other source (a copy's) still names it.
+  if (key) await removeUnreferencedFiles(storage, [key]);
+}
+
+/** Whether the failure is the content's own, which a retry with the same bytes repeats. */
+export function failedOnContent(failure: JobFailure): boolean {
+  return (
+    failure.kind === "error" &&
+    failure.error instanceof ExtractionError &&
+    !failure.error.retryable
+  );
+}
+
 type Written = "written" | "gone" | { duplicate: string };
+
+async function stillPending(db: Db, sourceId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ status: source.status })
+    .from(source)
+    .where(eq(source.id, sourceId));
+  return row !== undefined && PENDING.includes(row.status);
+}
 
 export function createIngestJob(deps: IngestDeps = {}) {
   const extract = deps.extract ?? defaultExtract;
@@ -288,6 +333,9 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const extraction = isNote
         ? noteExtraction(row)
         : await extract(await inputOf(row, storage), { signal });
+      // Removed (or settled by another run) while it was fetched or converted: nothing
+      // more is spent on it, no embeddings, no summary (security review LIMITS-1).
+      if (!isNote && !(await stillPending(db, sourceId))) return;
       // Postgres refuses NUL in text; a document or page can hold one.
       const markdown = extraction.markdown.replaceAll("\0", "");
       // Page markers are docling's (PDFs). Anywhere else (a page, a note, pasted text, a
@@ -426,6 +474,7 @@ export function createIngestJob(deps: IngestDeps = {}) {
 
     async onFailed({ sourceId }, failure) {
       await markFailed(sourceId, failureMessage(failure));
+      if (failedOnContent(failure)) await dropFailedFile(sourceId, storage);
     },
   });
 }

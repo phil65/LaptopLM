@@ -339,11 +339,17 @@ Columns can be collapsed; on mobile they are tabs. Home is a grid of notebooks
   The owner creates the GitHub OAuth apps (production callback
   `https://laptoplm.phil65.cloud/api/auth/callback/github`, one for
   localhost).
-- Per IP: Better Auth's rate limit on guest sign-ins (for example 5 an hour),
-  so new guests can't be minted to get around the per-user quotas.
-- Per user: a request rate limit; quotas for guests (for example 3
-  notebooks, 10 sources each, 20 MB per file, 3 audio overviews a day),
-  higher ones for signed-in users. Values are settings.
+- Per IP: Better Auth's rate limit on guest sign-ins (for example 5 an hour;
+  IPv6 per /56), so new guests can't be minted to get around the per-user
+  quotas.
+- Per user: a request rate limit (chat, studio, sources, new notes); quotas
+  for guests (for example 3 notebooks, 10 sources each, 20 MB per file, 100 MB
+  of files in all, 3 audio overviews and 5 presentations a day, 5 copies of a
+  notebook a day, 3 studio outputs in progress), higher ones for signed-in
+  users. Values are settings.
+- The worker takes turns between owners: the next job is the oldest of the
+  owner whose last claimed job is the longest ago, so one user's queue doesn't
+  hold up everyone else's.
 - Global daily budget: before a model call, a `reserved` row with an
   estimated cost is inserted in a transaction that first checks the day's
   total (an advisory lock makes concurrent checks wait for each other); after
@@ -351,7 +357,11 @@ Columns can be collapsed; on mobile they are tabs. Home is a grid of notebooks
   their own price; a document conversion counts per page. Each model call
   writes its usage (the AI SDK's
   `usage` times a price table) to `usage`. Over the budget, AI features
-  answer "the demo's daily budget is used up"; reading still works.
+  answer "the demo's daily budget is used up"; reading still works. Each
+  user has a daily share of it, and all guests together a cap below it (by
+  default $4 of $10), so guests can't use up what signed-in users get. A
+  job's calls count to the owner of what it works on, or, once that is
+  deleted, to the owner it was queued for.
 
 ## Security
 

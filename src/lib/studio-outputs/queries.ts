@@ -53,8 +53,8 @@ import {
 const { studioOutput, source, notebook } = schema;
 
 // Queued or running at once, across all of a user's notebooks: each one is model calls
-// (and TTS, Chromium, ffmpeg) for the worker. M6's quotas (task 6.2) refine this.
-export const MAX_ACTIVE_OUTPUTS_PER_USER = 20;
+// (and TTS, Chromium, ffmpeg) for the worker. The settings by tier (quotasFor: guests 3,
+// signed-in users 20) unless a caller passes its own.
 // One retry for a transient failure: an attempt starts over, and each costs model calls.
 export const STUDIO_MAX_ATTEMPTS = 2;
 const ACTIVE: schema.StudioOutput["status"][] = ["queued", "running"];
@@ -148,6 +148,7 @@ const DAILY_NOUNS: Record<DailyOutput, [string, string]> = {
   audio: ["audio overview", "audio overviews"],
   video: ["video overview", "video overviews"],
   infographic: ["infographic", "infographics"],
+  presentation: ["presentation", "presentations"],
 };
 
 function isDailyOutput(type: StudioOutputType): type is DailyOutput {
@@ -155,6 +156,7 @@ function isDailyOutput(type: StudioOutputType): type is DailyOutput {
 }
 
 export type StudioOutputLimits = {
+  // The user's quota (src/lib/usage/limits.ts) by default.
   maxActive?: number;
   // Outputs a day by type (audio, video, infographic); the user's quotas
   // (src/lib/usage/limits.ts) by default.
@@ -191,10 +193,10 @@ export async function createStudioOutput(
   limits: StudioOutputLimits = {},
 ): Promise<StudioOutputView> {
   const choice = createStudioOutputInput.parse(input);
-  const maxActive = limits.maxActive ?? MAX_ACTIVE_OUTPUTS_PER_USER;
   const owned = await requireNotebook(userId, notebookId);
   // Making it is model calls: the user's rate and today's budget first (a LimitError).
   const tier = await userTier(userId);
+  const maxActive = limits.maxActive ?? quotasFor(tier).maxActiveOutputs;
   await admitAiRequest(userId, "studio", { tier, ...limits.admit });
   return getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, owned.id, userId))) throw new NotFoundError();
@@ -326,11 +328,14 @@ export async function retryStudioOutput(
   id: string,
   limits: StudioOutputLimits = {},
 ): Promise<StudioOutputListEntry> {
-  const maxActive = limits.maxActive ?? MAX_ACTIVE_OUTPUTS_PER_USER;
   const existing = await requireOutput(userId, id);
+  const tier = await userTier(userId);
+  const maxActive = limits.maxActive ?? quotasFor(tier).maxActiveOutputs;
   // Made again, with its model calls: the user's rate and today's budget. Not the daily
   // counts of audio, video and infographics: a retry is the one asked for, failed on our side.
-  if (existing.status === "failed") await admitAiRequest(userId, "studio", limits.admit);
+  if (existing.status === "failed") {
+    await admitAiRequest(userId, "studio", { tier, ...limits.admit });
+  }
   return getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, existing.notebookId, userId))) {
       throw new StudioOutputNotFoundError();

@@ -14,6 +14,7 @@ import {
   updateNote,
 } from "@/lib/notes/queries";
 import { fieldIssues } from "@/lib/sources/errors";
+import { LimitError } from "@/lib/usage/errors";
 
 // The notes' changes, from the sources panel's note editor and the chat's "Save to note"
 // (task 3.2). Like the sources actions (./sources.ts): public POST endpoints, each checks
@@ -55,6 +56,8 @@ function failure(error: unknown): Failure {
     return { ok: false, error: NOTEBOOK_GONE, notFound: true };
   }
   if (error instanceof NoteError) return { ok: false, error: error.message };
+  // Too many new notes a minute (src/lib/notes/queries.ts).
+  if (error instanceof LimitError) return { ok: false, error: error.message };
   if (error instanceof ZodError) {
     const { fields, error: general } = fieldIssues(error, ["title", "markdown"] as const);
     return { ok: false, error: general ?? Object.values(fields)[0] ?? INVALID, fields };

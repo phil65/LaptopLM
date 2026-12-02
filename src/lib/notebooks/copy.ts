@@ -6,6 +6,13 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { getDb, schema } from "@/lib/db";
 import { summarizeWhenSettled } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
+import {
+  DAY_MS,
+  quotasFor,
+  takeQuota,
+  userTier,
+  withSignInHint,
+} from "@/lib/usage/limits";
 
 import { NotFoundError, parseNotebookId, readableBy } from "./access";
 import { checkNotebookQuota, type NotebookQuotaOptions } from "./queries";
@@ -54,18 +61,36 @@ const NOTE_COLUMNS = copiedColumns(schema.note, [
   "updated_at",
 ]);
 
+export type CopyOptions = NotebookQuotaOptions & { copiesPerDay?: number };
+
 /**
  * Copies the notebook into a new one of the user's, in one transaction, within the
- * user's notebook quota as a new notebook is (a LimitError over it). Throws NotFoundError
- * for a notebook the user can't read. No model calls, so nothing of the budget.
+ * user's notebook quota as a new notebook is, and their copies a day (a LimitError over
+ * either). Throws NotFoundError for a notebook the user can't read. No model calls, so
+ * nothing of the budget; but every chunk and its embedding are written again, so a
+ * delete-and-copy loop is bounded by the daily count (security review AUTH-4).
  */
 export function copyNotebook(
   userId: string,
   id: string,
-  options: NotebookQuotaOptions = {},
+  options: CopyOptions = {},
 ): Promise<schema.Notebook> {
   return getDb().transaction(async (tx) => {
     await checkNotebookQuota(tx, userId, options);
+    const tier = await userTier(userId, tx);
+    const max = options.copiesPerDay ?? quotasFor(tier).copiesPerDay;
+    const noun = max === 1 ? "copy" : "copies";
+    // Counted in the copy's transaction: a copy of a notebook that isn't found isn't.
+    await takeQuota(
+      userId,
+      "copy",
+      {
+        max,
+        windowMs: DAY_MS,
+        message: withSignInHint(`You can make ${max} ${noun} a day.`, tier),
+      },
+      tx,
+    );
     return copyNotebookInto(tx, userId, id);
   });
 }

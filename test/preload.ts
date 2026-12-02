@@ -23,6 +23,7 @@ scope.AsyncLocalStorage ??= AsyncLocalStorage;
 // anything reads the quotas' settings (cached on first use).
 process.env.DAILY_BUDGET_USD = "1000000";
 process.env.GUEST_DAILY_SPEND_USD = "1000000";
+process.env.GUESTS_DAILY_BUDGET_USD = "1000000";
 process.env.USER_DAILY_SPEND_USD = "1000000";
 process.env.GUEST_REQUESTS_PER_MINUTE = "1000000";
 process.env.USER_REQUESTS_PER_MINUTE = "1000000";

@@ -13,8 +13,9 @@ export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 // What moves, as later milestones add it:
 // - notebooks (here); sources and chunks (M1), notes, chat messages, audio overviews and
 //   studio outputs hang off a notebook (a foreign key) and follow it;
-// - jobs need nothing: their payloads name sources and notebooks, never a user, and those
-//   keep their IDs;
+// - jobs: their payloads name sources and notebooks, never a user, and those keep their
+//   IDs; the owner they were queued for (the queue's turns, whom a job's calls count to
+//   once what it works on is gone) moves here;
 // - usage rows (the day's spending) and quota events (audio overviews a day, requests a
 //   minute): moved here, so a guest can't reset their share of the budget or their quotas
 //   by signing in. Usage would survive the guest's deletion anyway (SET NULL, for the
@@ -39,6 +40,11 @@ export async function moveGuestData(
     .update(schema.usage)
     .set({ userId: toUserId })
     .where(eq(schema.usage.userId, fromUserId));
+  await tx
+    .update(schema.job)
+    // updatedAt as it was: the pruning of old jobs goes by it.
+    .set({ ownerId: toUserId, updatedAt: sql`${schema.job.updatedAt}` })
+    .where(eq(schema.job.ownerId, fromUserId));
   await tx
     .update(schema.quotaEvent)
     .set({ userId: toUserId })

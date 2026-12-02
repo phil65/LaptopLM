@@ -74,9 +74,10 @@ export function authOptions(env: AuthEnv, db: Db) {
         // only (a list would need `trustedProxies`). Without one, `next start` fills in
         // the socket's address (localhost in development).
         ipAddressHeaders: ["x-forwarded-for"],
-        // One budget per IPv6 /64, the usual size of one customer's network: a client
-        // there can pick any of its 2^64 addresses. (Better Auth's default too.)
-        ipv6Subnet: 64,
+        // One budget per IPv6 /56, the usual delegation to one home connection: a client
+        // there can pick any of its 256 /64s, and a free tunnel broker hands out a /48
+        // (security review AUTH-3). Coarser (/48) would lump a carrier's customers.
+        ipv6Subnet: 56,
       },
     },
     plugins: [

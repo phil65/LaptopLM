@@ -172,7 +172,7 @@ try {
         console.log(`worker: reconciled ${JSON.stringify(counts)}`);
       }
       const pruned = await pruneDone();
-      if (pruned > 0) console.log(`worker: deleted ${pruned} done jobs`);
+      if (pruned > 0) console.log(`worker: deleted ${pruned} old jobs`);
       const errors = [ingestion, studio].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );

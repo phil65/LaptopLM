@@ -9,7 +9,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 
 import { Busboy } from "@fastify/busboy";
-import { and, count, eq, ne } from "drizzle-orm";
+import { and, count, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema, type Db } from "@/lib/db";
@@ -94,6 +94,29 @@ function tooLarge(maxBytes: number, tier: Tier = "user"): UploadError {
     "too-large",
     withSignInHint(`Files can be at most ${mb} MB.`, tier),
   );
+}
+
+// Security review LIMITS-5: the files' disk is shared with the server's other services,
+// so all of a user's uploads together have a cap (failed ones included, until removed).
+function storageFull(maxStorageBytes: number, tier: Tier): LimitError {
+  const mb = Math.floor(maxStorageBytes / (1024 * 1024));
+  return new LimitError(
+    "quota",
+    withSignInHint(
+      `Your uploaded files can take at most ${mb} MB together. Remove a source first.`,
+      tier,
+    ),
+  );
+}
+
+/** The bytes of the files stored for the user's sources (copies' shared ones too). */
+export async function storedBytes(db: Db | Tx, userId: string): Promise<number> {
+  const [row] = await db
+    .select({ bytes: sql`coalesce(sum(${schema.source.size}), 0)`.mapWith(Number) })
+    .from(schema.source)
+    .innerJoin(schema.notebook, eq(schema.notebook.id, schema.source.notebookId))
+    .where(and(eq(schema.notebook.ownerId, userId), isNotNull(schema.source.fileKey)));
+  return row?.bytes ?? 0;
 }
 
 function limitReached(maxSources: number, tier: Tier = "user"): UploadError {
@@ -345,6 +368,7 @@ export type UploadOptions = {
   storage?: Storage;
   maxBytes?: number;
   maxSources?: number;
+  maxStorageBytes?: number;
   idleMs?: number;
   deadlineMs?: number;
   // Where the upload's temporary directory goes (the system's by default).
@@ -379,12 +403,16 @@ export async function createFileSource(
   const quotas = quotasFor(tier);
   const maxBytes = options.maxBytes ?? quotas.maxUploadBytes;
   const maxSources = options.maxSources ?? quotas.maxSourcesPerNotebook;
+  const maxStorage = options.maxStorageBytes ?? quotas.maxStorageBytes;
 
   const notebook = await requireNotebook(userId, notebookId);
   // Early, without the lock, so a full notebook doesn't take the whole upload first; the
   // check that counts is the one in the transaction.
   if ((await sourceCount(getDb(), notebook.id)) >= maxSources) {
     throw limitReached(maxSources, tier);
+  }
+  if ((await storedBytes(getDb(), userId)) >= maxStorage) {
+    throw storageFull(maxStorage, tier);
   }
   // Ingesting it is model calls: the user's rate and today's budget (a LimitError), also
   // before the upload is taken.
@@ -418,6 +446,13 @@ export async function createFileSource(
         if (!locked) throw new NotFoundError();
         if ((await sourceCount(tx, notebook.id)) >= maxSources) {
           throw limitReached(maxSources, tier);
+        }
+        // Per user, across their notebooks: uploads to two notebooks at once take turns.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`storage:${userId}`}, 0))`,
+        );
+        if ((await storedBytes(tx, userId)) + stored.size > maxStorage) {
+          throw storageFull(maxStorage, tier);
         }
         const [row] = await tx
           .insert(schema.source)

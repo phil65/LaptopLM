@@ -13,6 +13,7 @@ import type { ChatCitation } from "@/lib/db/schema";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
 import { admitAiRequest, type AdmitOptions } from "@/lib/usage/limits";
+import { notebookOwner } from "@/lib/usage/owner";
 import { withUsage } from "@/lib/usage/scope";
 import { withoutBoundary } from "@/lib/ingest/summarize";
 import { JobError } from "@/lib/jobs/registry";
@@ -360,10 +361,12 @@ export async function reportResponse(
   // cancelled (whether or not the request's signal says so too).
   const cancelled = new AbortController();
   const stop = AbortSignal.any([request.signal, cancelled.signal]);
-  // The report's model calls count to the user (src/lib/usage/scope.ts).
+  // The report's model calls count to the notebook's owner, or the user once it's gone
+  // (as the chat's: src/lib/chat/answer.ts).
   const scope = {
     feature: "studio-report",
     userId,
+    owner: () => notebookOwner(notebookIdChecked),
     trace: { notebookId: notebookIdChecked },
   };
   const stream = withUsage(scope, () =>

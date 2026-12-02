@@ -425,6 +425,13 @@ export const job = pgTable(
     lockedBy: uuid("locked_by"),
     dedupeKey: text("dedupe_key"),
     error: text("error"),
+    // The owner of what the payload names, when the job was queued (src/lib/jobs/queue.ts):
+    // the queue takes turns between owners by it, and a job's model calls count to it once
+    // what it works on is gone (src/lib/jobs/worker.ts). No foreign key: a job outlives a
+    // deleted guest as the evidence it is; moveGuestData moves it with the notebooks.
+    ownerId: text("owner_id"),
+    // When it was last claimed: the owner whose last claim is the oldest goes next.
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -432,6 +439,8 @@ export const job = pgTable(
       .notNull(),
   },
   (table) => [
+    // The fair claim's lookup: an owner's latest claim.
+    index("job_owner_id_claimed_at_idx").on(table.ownerId, table.claimedAt),
     // Over queued jobs only: a request while one is running must still queue a new job,
     // or the running one (which may have read the old state) would be the last.
     uniqueIndex("job_dedupe_key_queued_idx")
@@ -537,6 +546,9 @@ export const usage = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    // A guest's call: guests together have a cap of their own (src/lib/usage/budget.ts),
+    // so they can't use up what is kept for signed-in users. Stays when the guest signs in.
+    guest: boolean("guest").notNull().default(false),
     // What it was for: the job type ("ingest-source", "studio-audio"), "chat", ...
     feature: text("feature").notNull(),
     // The model ID ("gemini-3.8-flash"), or "docler" for a conversion.

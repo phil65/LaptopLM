@@ -26,6 +26,7 @@ import {
   sourcesPanel,
   SourceLimitError,
 } from "@/lib/sources/queries";
+import { MESSAGES } from "@/lib/usage/errors";
 
 import {
   AnswerNotFoundError,
@@ -249,6 +250,23 @@ describe("creating notes", () => {
     );
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
     expect(await listNotes(user.id, notebook.id)).toHaveLength(3);
+  });
+});
+
+// Security review (Gemini limits #5): every new note is an indexing job.
+describe("the rate of new notes", () => {
+  test("new notes and saved answers count against the per-minute rate; edits don't", async () => {
+    const { user, notebook } = await setup();
+    const note = await createNote(
+      user.id,
+      notebook.id,
+      { markdown: "one" },
+      { requestsPerMinute: 1 },
+    );
+    await expect(
+      createNote(user.id, notebook.id, { markdown: "two" }, { requestsPerMinute: 1 }),
+    ).rejects.toMatchObject({ kind: "rate", message: MESSAGES.rate });
+    await updateNote(user.id, note.id, { markdown: "one, edited" });
   });
 });
 

@@ -287,8 +287,13 @@ export async function runJob(
 
   let running = true;
   // The job's model calls count to its type and to the owner of what it works on (the
-  // budget, src/lib/usage).
-  const usageScope = { feature: job.type, owner: () => jobOwner(job.payload) };
+  // budget, src/lib/usage), looked up for each call; once that's gone (deleted while the
+  // job runs), to the owner it was queued for, never to nobody (security review LIMITS-1).
+  const usageScope = {
+    feature: job.type,
+    userId: job.ownerId,
+    owner: () => jobOwner(job.payload),
+  };
   const run = async () => definition.run(parsed.data, { signal, job });
   const { traceJob } = options;
   const traced = traceJob

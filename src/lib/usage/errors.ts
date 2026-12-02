@@ -36,6 +36,7 @@ export const MESSAGES = {
   budget:
     "The demo's daily budget is used up. AI features are back tomorrow; everything you made can still be read.",
   guestSpend: `You've used your share of today's AI budget. ${SIGN_IN}, or try again tomorrow.`,
+  guestsBudget: `Guests have used up today's AI budget for guests. ${SIGN_IN}, or try again tomorrow.`,
   userSpend: "You've used your share of today's AI budget. Try again tomorrow.",
   rate: "Too many requests at once. Wait a moment and try again.",
   signIn: SIGN_IN,

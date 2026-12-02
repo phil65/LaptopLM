@@ -118,16 +118,18 @@ test("a forwarded chain isn't trusted as a client address", async () => {
   expect(rows).toHaveLength(0);
 });
 
-test("IPv6 addresses in one /64 share a budget", async () => {
+test("IPv6 addresses in one /56 share a budget, across its /64s (AUTH-3)", async () => {
   const [a = 0, b = 0] = crypto.getRandomValues(new Uint16Array(2));
-  const prefix = `2001:db8:${a.toString(16)}:${b.toString(16)}`;
+  const high = b & 0xff00;
+  const net = (low: number) => `2001:db8:${a.toString(16)}:${(high | low).toString(16)}`;
   for (let i = 0; i < LIMIT; i++) {
-    expect((await guestSignIn(`${prefix}::${i + 1}`)).status).toBe(200);
+    // A /64 of its own each time, all in the same /56.
+    expect((await guestSignIn(`${net(i)}::1`)).status).toBe(200);
   }
-  expect((await guestSignIn(`${prefix}:ffff:ffff:ffff:ffff`)).status).toBe(429);
+  expect((await guestSignIn(`${net(0xff)}:ffff:ffff:ffff:ffff`)).status).toBe(429);
 
-  // The neighbouring /64 is another network.
-  const next = `2001:db8:${a.toString(16)}:${((b + 1) % 0x10000).toString(16)}::1`;
+  // The neighbouring /56 is another network.
+  const next = `2001:db8:${a.toString(16)}:${((high + 0x100) % 0x10000).toString(16)}::1`;
   expect((await guestSignIn(next)).status).toBe(200);
 });
 

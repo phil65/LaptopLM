@@ -11,6 +11,8 @@ import { mockEmbedding, mockModels } from "@/lib/ai/mock";
 import { chatResponse } from "@/lib/chat/answer";
 import { getDb, schema } from "@/lib/db";
 import { extract } from "@/lib/ingest/extract";
+import { MESSAGES as DOCLER_MESSAGES } from "@/lib/ingest/extract/docler";
+import { ExtractionError } from "@/lib/ingest/extract/meta";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { claim, enqueue } from "@/lib/jobs/queue";
 import { createRegistry, defineJob, JobError } from "@/lib/jobs/registry";
@@ -38,9 +40,16 @@ import type { Meter } from "./meter";
 // Where the budget, the quotas and the rate limits are checked (tasks 6.1 and 6.2): each
 // AI route and each quota, end to end against real Postgres.
 
-const ROOMY: BudgetLimits = { daily: 1e6, guestDaily: 1e6, userDaily: 1e6 };
+const ROOMY: BudgetLimits = {
+  daily: 1e6,
+  guestDaily: 1e6,
+  userDaily: 1e6,
+  guestsDaily: 1e6,
+};
 const SPENT: BudgetLimits = { ...ROOMY, daily: 0 };
 const ORIGIN = "http://localhost:3000";
+// The daily counts' tests make more at once than a guest may have in progress (3).
+const MANY = { maxActive: 100 };
 
 function post(path: string, body: unknown): Request {
   return new Request(`${ORIGIN}${path}`, {
@@ -180,7 +189,9 @@ describe("studio", () => {
       user.id,
       notebookId,
       post("/report", { type: "faq" }),
-      { admit: { budget: SPENT } },
+      {
+        admit: { budget: SPENT },
+      },
     );
     expect(response.status).toBe(429);
     expect((await response.json()).message).toBe(MESSAGES.budget);
@@ -210,20 +221,27 @@ describe("studio", () => {
     const audio = { type: "audio" as const, options: {} };
     const made = [];
     for (let i = 0; i < 3; i++)
-      made.push(await createStudioOutput(guest.id, notebookId, audio));
-    const refused = await createStudioOutput(guest.id, notebookId, audio).catch((e) => e);
+      made.push(await createStudioOutput(guest.id, notebookId, audio, MANY));
+    const refused = await createStudioOutput(guest.id, notebookId, audio, MANY).catch(
+      (e) => e,
+    );
     expect(refused).toBeInstanceOf(LimitError);
     expect(refused.message).toBe(
       "You can make 3 audio overviews a day. Sign in with GitHub for more.",
     );
     await deleteStudioOutput(guest.id, made[0]!.id);
-    await expect(createStudioOutput(guest.id, notebookId, audio)).rejects.toBeInstanceOf(
-      LimitError,
-    );
+    await expect(
+      createStudioOutput(guest.id, notebookId, audio, MANY),
+    ).rejects.toBeInstanceOf(LimitError);
     // Other types aren't counted; a failed one tried again isn't a new one.
-    await createStudioOutput(guest.id, notebookId, { type: "mind_map", options: {} });
+    await createStudioOutput(
+      guest.id,
+      notebookId,
+      { type: "mind_map", options: {} },
+      MANY,
+    );
     await failOutput(made[1]!.id, "Failed");
-    await retryStudioOutput(guest.id, made[1]!.id);
+    await retryStudioOutput(guest.id, made[1]!.id, MANY);
   });
 
   test("video overviews (2) and infographics (3) a day for a guest, each counted alone", async () => {
@@ -233,24 +251,53 @@ describe("studio", () => {
     const infographic = { type: "infographic" as const, options: {} };
     const videos = [];
     for (let i = 0; i < 2; i++)
-      videos.push(await createStudioOutput(guest.id, notebookId, video));
-    const refused = await createStudioOutput(guest.id, notebookId, video).catch((e) => e);
+      videos.push(await createStudioOutput(guest.id, notebookId, video, MANY));
+    const refused = await createStudioOutput(guest.id, notebookId, video, MANY).catch(
+      (e) => e,
+    );
     expect(refused).toBeInstanceOf(LimitError);
     expect(refused.message).toBe(
       "You can make 2 video overviews a day. Sign in with GitHub for more.",
     );
     for (let i = 0; i < 3; i++)
-      await createStudioOutput(guest.id, notebookId, infographic);
-    await expect(createStudioOutput(guest.id, notebookId, infographic)).rejects.toThrow(
-      "You can make 3 infographics a day. Sign in with GitHub for more.",
-    );
+      await createStudioOutput(guest.id, notebookId, infographic, MANY);
+    await expect(
+      createStudioOutput(guest.id, notebookId, infographic, MANY),
+    ).rejects.toThrow("You can make 3 infographics a day. Sign in with GitHub for more.");
     // Deleting gives nothing back; a retry isn't counted.
     await deleteStudioOutput(guest.id, videos[0]!.id);
-    await expect(createStudioOutput(guest.id, notebookId, video)).rejects.toBeInstanceOf(
-      LimitError,
-    );
+    await expect(
+      createStudioOutput(guest.id, notebookId, video, MANY),
+    ).rejects.toBeInstanceOf(LimitError);
     await failOutput(videos[1]!.id, "Failed");
-    await retryStudioOutput(guest.id, videos[1]!.id);
+    await retryStudioOutput(guest.id, videos[1]!.id, MANY);
+  });
+
+  // Security review LIMITS-3: one guest's twenty outputs held the worker for everyone.
+  test("a guest may have 3 outputs in progress, a signed-in user more", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const notebookId = await notebookWithSource(guest.id);
+    const mindMap = { type: "mind_map" as const, options: {} };
+    for (let i = 0; i < 3; i++) await createStudioOutput(guest.id, notebookId, mindMap);
+    await expect(createStudioOutput(guest.id, notebookId, mindMap)).rejects.toThrow(
+      "At most 3 studio outputs can be in progress at once.",
+    );
+    const user = await createTestUser();
+    const theirs = await notebookWithSource(user.id);
+    for (let i = 0; i < 4; i++) await createStudioOutput(user.id, theirs, mindMap);
+  });
+
+  test("presentations a day: 5 for a guest", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const notebookId = await notebookWithSource(guest.id);
+    const presentation = { type: "presentation" as const, options: {} };
+    for (let i = 0; i < 5; i++)
+      await createStudioOutput(guest.id, notebookId, presentation, MANY);
+    await expect(
+      createStudioOutput(guest.id, notebookId, presentation, MANY),
+    ).rejects.toThrow(
+      "You can make 5 presentations a day. Sign in with GitHub for more.",
+    );
   });
 
   test("a signed-in user's daily video and infographic quotas are higher", async () => {
@@ -379,6 +426,43 @@ describe("a guest who signs in", () => {
     ).rejects.toBeInstanceOf(LimitError);
   });
 
+  test("their queued jobs move with their notebooks", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const account = await createTestUser();
+    const notebook = await createNotebook(guest.id);
+    const id = await enqueue("noop", { notebookId: notebook.id });
+    await moveGuestData(guest.id, account.id);
+    const [job] = await getDb().select().from(schema.job).where(eq(schema.job.id, id!));
+    expect(job?.ownerId).toBe(account.id);
+  });
+
+  // Gemini auth #3: an answer streaming while its guest signs in made its later calls
+  // nobody's (the guest is deleted): they count to the notebook's new owner.
+  test("an answer's calls after the move count to the account", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const account = await createTestUser();
+    const notebookId = await notebookWithSource(guest.id);
+    const response = await chatResponse(guest.id, notebookId, post("/chat", ask), {
+      ...mocked,
+      admit: { budget: ROOMY },
+      search: async (options) => {
+        // Signs in while the answer is under way: the search's embedding comes after.
+        await moveGuestData(guest.id, account.id);
+        await getDb().delete(schema.user).where(eq(schema.user.id, guest.id));
+        return mocked.search(options);
+      },
+    });
+    await response.text();
+    const rows = await getDb()
+      .select({ userId: schema.usage.userId })
+      .from(schema.usage)
+      .where(eq(schema.usage.feature, "chat"))
+      .orderBy(schema.usage.createdAt);
+    const mine = rows.filter((row) => row.userId === account.id);
+    expect(mine.length).toBeGreaterThan(0);
+    expect(rows.filter((row) => row.userId === null)).toHaveLength(0);
+  });
+
   test("a deleted guest's spending stays in the day's total", async () => {
     const guest = await createTestUser({ isAnonymous: true });
     const [row] = await getDb()
@@ -425,6 +509,38 @@ describe("jobs", () => {
       .from(schema.usage)
       .where(eq(schema.usage.userId, user.id));
     expect(rows.map((row) => row.feature)).toEqual(["test-usage"]);
+  });
+
+  // Security review LIMITS-1: deleting what a job works on while it runs made its later
+  // calls nobody's, which skipped the owner's share.
+  test("what the job works on deleted meanwhile: its calls stay the owner's", async () => {
+    await getDb().delete(schema.job);
+    const guest = await createTestUser({ isAnonymous: true });
+    const notebook = await createNotebook(guest.id);
+    const ai = createAi(mockModels());
+    const definition = defineJob({
+      type: "test-orphan",
+      payload: z.object({ notebookId: z.string() }),
+      async run() {
+        await getDb().delete(schema.notebook).where(eq(schema.notebook.id, notebook.id));
+        await ai.generateText({ model: "fast", prompt: "Hi" });
+      },
+    });
+    await enqueue("test-orphan", { notebookId: notebook.id });
+    const job = await claim();
+    expect(job?.ownerId).toBe(guest.id);
+    const errors: unknown[] = [];
+    const outcome = await runJob(job!, {
+      registry: createRegistry([definition]),
+      signal: new AbortController().signal,
+      onError: (error) => errors.push(error),
+    });
+    expect(outcome).toBe("done");
+    const rows = await getDb()
+      .select()
+      .from(schema.usage)
+      .where(eq(schema.usage.feature, "test-orphan"));
+    expect(rows.map((row) => row.userId)).toEqual([guest.id]);
   });
 
   test("a refusal the handler didn't map fails the job for good, with its message", async () => {
@@ -509,5 +625,46 @@ describe("document conversions", () => {
     expect(reserved[0]!.model).toBe("docler");
     expect(reserved[0]!.estimate).toBeGreaterThan(0);
     expect(reserved[0]!.settled).toEqual({ cost: 3 * 0.0005, units: 3 });
+  });
+
+  // Security review LIMITS-3: a conversion that times out held docler for minutes (and
+  // docler may go on), so it counts as guessed; one docler refuses costs nothing.
+  test("timed out: counts its estimate; failed otherwise: nothing", async () => {
+    const pdf = new Uint8Array(
+      await readFile(
+        new URL("../../../test/fixtures/pages/front-matter.pdf", import.meta.url),
+      ),
+    );
+    const settled: { estimate: number; settlement?: { cost: number } }[] = [];
+    const meter: Meter = {
+      async start(call) {
+        const entry: (typeof settled)[number] = { estimate: call.estimate };
+        settled.push(entry);
+        return {
+          async settle(settlement) {
+            entry.settlement = settlement;
+          },
+        };
+      },
+    };
+    for (const message of [DOCLER_MESSAGES.timeout, DOCLER_MESSAGES.damaged]) {
+      // oxlint-disable-next-line no-await-in-loop -- one conversion after the other
+      const error = await extract(
+        { kind: "file", bytes: pdf, contentType: "application/pdf" },
+        {
+          meter,
+          docler: {
+            async convert() {
+              throw new ExtractionError(message);
+            },
+          },
+        },
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ExtractionError);
+    }
+    expect(settled).toHaveLength(2);
+    expect(settled[0]!.estimate).toBeGreaterThan(0);
+    expect(settled[0]!.settlement).toEqual({ cost: settled[0]!.estimate });
+    expect(settled[1]!.settlement).toEqual({ cost: 0 });
   });
 });

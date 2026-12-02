@@ -19,19 +19,27 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The token reads the repository, nothing more: the jobs run on the owner's server.
+permissions:
+  contents: read
+
 # Self-hosted runner on phil65.cloud (docs/specs: Decisions, CI): no Actions minutes.
 # Contexter's runner sits on the same machine, so nothing here binds a fixed host port.
+# Actions are pinned by commit (a moved tag would run on the server; security review
+# LIMITS-10), the version next to each.
 jobs:
   checks:
     name: Types, lint, format
     runs-on: [self-hosted, laptoplm]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - run: bun install --frozen-lockfile
+      # No install scripts, as in the image: none of the dependencies needs one, and
+      # one would run on the server (the git hooks' `prepare` isn't needed here either).
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The route types (.next/types) that tsconfig.json includes; a fresh checkout has none.
       - run: bunx next typegen
       - run: bun check
@@ -48,9 +56,11 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci
           POSTGRES_DB: laptoplm
-        # A random host port: another job (or Contexter's CI) may hold 5432.
+        # A random host port: another job (or Contexter's CI) may hold 5432. On loopback
+        # only: Docker's rules come before the firewall's, and its password is `ci`
+        # (security review LIMITS-6).
         ports:
-          - 5432
+          - "127.0.0.1::5432"
         # Over TCP and for the database: during initdb a temporary server answers on the
         # Unix socket only (compose.yml says the same).
         options: >-
@@ -59,11 +69,11 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun test
         env:
           # Step level: the `job` context (the random host port) doesn't exist in a
@@ -75,11 +85,11 @@ jobs:
     runs-on: [self-hosted, laptoplm]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # No environment at all: the build must not need secrets (AGENTS.md).
       - run: bun run build
 
@@ -94,21 +104,21 @@ jobs:
           POSTGRES_PASSWORD: ci
           POSTGRES_DB: laptoplm
         ports:
-          - 5432
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d laptoplm"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: playwright
         run: echo "version=$(bunx playwright --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -122,7 +132,7 @@ jobs:
           # Step level, as in the test job. scripts/e2e.ts creates and drops the run's own
           # database on this server and starts the app on a free port.
           DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: playwright-report

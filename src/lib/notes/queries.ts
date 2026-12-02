@@ -15,6 +15,7 @@ import {
   requireNotebook,
 } from "@/lib/notebooks/access";
 import { displayTitle, firstLineTitle } from "@/lib/sources/queries";
+import { takeRate } from "@/lib/usage/limits";
 
 // Notes (the spec's Data model): written by the user, saved from a chat answer, or written
 // by the studio. Each ready note has a `source` row of kind note holding the indexed copy
@@ -111,7 +112,11 @@ const studioInput = z.object({
   title: noteTitle,
 });
 
-export type NoteLimits = { maxNotes?: number };
+export type NoteLimits = {
+  maxNotes?: number;
+  // The per-minute rate of new notes (each is an indexing job); the settings otherwise.
+  requestsPerMinute?: number;
+};
 export type StudioNoteOptions = NoteLimits & { staleAfterMs?: number };
 
 // Text from a model (a chat answer, a studio report) is untrusted: only http(s) and
@@ -200,6 +205,12 @@ async function insertNote(
 ): Promise<schema.Note> {
   const maxNotes = options.maxNotes ?? MAX_NOTES_PER_NOTEBOOK;
   const owned = await requireNotebook(userId, notebookId);
+  // A note with text is indexed (a job, embeddings): new ones count against the user's
+  // per-minute rate, as new sources do (security review, Gemini limits #5). A streaming
+  // studio note was admitted by its report's route.
+  if (values.status !== "streaming") {
+    await takeRate(userId, "notes", { requestsPerMinute: options.requestsPerMinute });
+  }
   return getDb().transaction(async (tx) => {
     // Deleted since the check above.
     if (!(await lockNotebook(tx, owned.id, userId))) throw new NotFoundError();

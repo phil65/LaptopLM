@@ -130,6 +130,9 @@ export const schemas = {
     DOCLER_URL: z.url({ protocol: /^https?$/ }),
     // Its bearer token; a local docler may run without one.
     DOCLER_API_TOKEN: z.string().min(1).optional(),
+    // A PDF's pages docling reads at most (the first ones): OCR takes seconds a page on
+    // the CPU, and docler can't stop a conversion once it runs, also after our timeout.
+    DOCLER_MAX_PAGES: z.coerce.number().int().positive().default(300),
   }),
   browser: z.object({
     // Chromium for the slides (marp-cli, src/lib/presentation/render.ts); without it the
@@ -146,7 +149,8 @@ export const schemas = {
     MAX_URLS_PER_ADD: z.coerce.number().int().positive().default(10),
     // Signed-in users; guests have their own (quotas below).
     MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(50),
-    // Studio outputs queued or running at once, per user (src/lib/studio-outputs).
+    // Studio outputs queued or running at once, per signed-in user (src/lib/studio-outputs);
+    // guests: GUEST_MAX_ACTIVE_STUDIO_OUTPUTS (quotas).
     MAX_ACTIVE_STUDIO_OUTPUTS: z.coerce.number().int().positive().default(20),
   }),
   // The demo's model bill (src/lib/usage): the global daily budget, each user's share of
@@ -154,7 +158,11 @@ export const schemas = {
   // limits). A day is a UTC calendar day for the budget, the last 24 hours for quotas.
   quotas: z.object({
     // In US dollars, for everyone together; 0 turns the AI features off.
-    DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(5),
+    DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(10),
+    // What all guests together may spend of it a day: a guest costs a click to make (five
+    // per IP and hour, more over IPv6), so guests mustn't reach the part kept for
+    // signed-in users (security review LIMITS-2).
+    GUESTS_DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(4),
     // What one user may spend of it a day: one guest can't use up the demo for everyone.
     // A guest's covers their three audio overviews a day (about $0.15 each with the
     // 2027 speech prices) with room for the rest.
@@ -166,15 +174,31 @@ export const schemas = {
     GUEST_MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(10),
     // Guests: MAX_UPLOAD_MB (limits).
     USER_MAX_UPLOAD_MB: z.coerce.number().int().positive().default(50),
+    // The uploaded files a user may keep in all, failed ones included (the disk is
+    // shared with the server's other services).
+    GUEST_MAX_STORAGE_MB: z.coerce.number().int().positive().default(100),
+    USER_MAX_STORAGE_MB: z.coerce.number().int().positive().default(1000),
+    // Studio outputs queued or running at once: the worker does one job at a time.
+    // Signed-in users: MAX_ACTIVE_STUDIO_OUTPUTS (limits).
+    GUEST_MAX_ACTIVE_STUDIO_OUTPUTS: z.coerce.number().int().positive().default(3),
+    // Copies of a notebook a day ("Make a copy"): no model calls, but every chunk with its
+    // embedding written again.
+    GUEST_COPIES_PER_DAY: z.coerce.number().int().nonnegative().default(5),
+    USER_COPIES_PER_DAY: z.coerce.number().int().nonnegative().default(20),
     // Studio outputs a day that cost the most: audio overviews (TTS), video overviews
-    // (two model calls and TTS per slide), infographics (an image each).
+    // (two model calls and TTS per slide), infographics (an image each), presentations
+    // (their files).
     GUEST_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(3),
     USER_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(10),
     GUEST_VIDEO_PER_DAY: z.coerce.number().int().nonnegative().default(2),
     USER_VIDEO_PER_DAY: z.coerce.number().int().nonnegative().default(5),
     GUEST_INFOGRAPHIC_PER_DAY: z.coerce.number().int().nonnegative().default(3),
     USER_INFOGRAPHIC_PER_DAY: z.coerce.number().int().nonnegative().default(10),
-    // Requests to each AI route (chat, studio, adding sources) per minute.
+    // Presentations cost little in model calls but store their slides (images, a PDF
+    // and a PPTX: megabytes each).
+    GUEST_PRESENTATION_PER_DAY: z.coerce.number().int().nonnegative().default(5),
+    USER_PRESENTATION_PER_DAY: z.coerce.number().int().nonnegative().default(20),
+    // Requests to each AI route (chat, studio, adding sources, new notes) per minute.
     GUEST_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
     USER_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(30),
   }),

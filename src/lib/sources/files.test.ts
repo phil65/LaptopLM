@@ -648,6 +648,45 @@ describe("upload", () => {
     });
   });
 
+  // Security review LIMITS-5: all of a user's uploads together, across notebooks.
+  describe("the storage cap", () => {
+    test("parallel uploads to two notebooks can't pass it together", async () => {
+      const cap = PDF.length * 3;
+      const { user, notebook, root, opts } = await setup({ maxStorageBytes: cap });
+      const second = await createNotebook(user.id);
+      const responses = await Promise.all(
+        Array.from({ length: 6 }, (_, index) =>
+          uploadResponse(
+            user.id,
+            index % 2 === 0 ? notebook.id : second.id,
+            upload(PDF, `${index}.pdf`),
+            opts,
+          ),
+        ),
+      );
+      const statuses = responses.map((response) => response.status).toSorted();
+      expect(statuses).toEqual([201, 201, 201, 429, 429, 429]);
+      const refused = responses.find((response) => response.status === 429)!;
+      expect((await refused.json()).message).toBe(
+        `Your uploaded files can take at most 0 MB together. Remove a source first.`,
+      );
+      // The refused ones were stored, then removed again.
+      expect(stored(root)).toHaveLength(3);
+    });
+
+    test("a full one refuses before the body is read", async () => {
+      const { user, notebook, root, opts } = await setup({ maxStorageBytes: PDF.length });
+      expect(
+        (await uploadResponse(user.id, notebook.id, upload(PDF, "a.pdf"), opts)).status,
+      ).toBe(201);
+      const { request, counter } = streamed([encoder.encode(part("b.pdf")), PDF]);
+      const response = await uploadResponse(user.id, notebook.id, request, opts);
+      expect(response.status).toBe(429);
+      expect(counter.pulled).toBe(0);
+      expect(stored(root)).toHaveLength(1);
+    });
+  });
+
   describe("a failed insert leaves no stored file", () => {
     // A trigger that fails the insert for one title only: the real insert fails, in the
     // real transaction, after the file was stored.

@@ -20,7 +20,12 @@ beforeEach(async () => {
   await getDb().delete(schema.usage);
 });
 
-const LIMITS: BudgetLimits = { daily: 1, guestDaily: 0.3, userDaily: 0.6 };
+const LIMITS: BudgetLimits = {
+  daily: 1,
+  guestDaily: 0.3,
+  userDaily: 0.6,
+  guestsDaily: 1,
+};
 
 function call(estimate: number, userId: string | null = null) {
   return { userId, feature: "test", model: "gemini-3.8-flash", estimate };
@@ -80,6 +85,54 @@ describe("reservations", () => {
   test("a user that no longer exists counts as nobody's", async () => {
     const id = await reserve(call(0.1, crypto.randomUUID()), { limits: LIMITS });
     expect((await row(id)).userId).toBeNull();
+  });
+});
+
+// Security review LIMITS-2 / AUTH-3: guests cost a click each to make, so all of them
+// together have a cap below the day's budget, and signed-in users keep the rest.
+describe("all guests together", () => {
+  const POOL: BudgetLimits = {
+    daily: 1,
+    guestDaily: 0.3,
+    userDaily: 0.6,
+    guestsDaily: 0.5,
+  };
+
+  test("guests can't spend past their cap together; signed-in users still can", async () => {
+    const guests = await Promise.all(
+      Array.from({ length: 4 }, () => createTestUser({ isAnonymous: true })),
+    );
+    // Each guest within their own share (0.3), 0.2 each at once: two fit the pool (0.5).
+    const results = await Promise.allSettled(
+      guests.map((guest) => reserve(call(0.2, guest.id), { limits: POOL })),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    const refusal = results.find((result) => result.status === "rejected");
+    expect((refusal as PromiseRejectedResult).reason).toMatchObject({
+      kind: "budget",
+      message: MESSAGES.guestsBudget,
+    });
+    expect((await spentToday(null)).guests).toBeCloseTo(0.4, 10);
+    // Two refused guests, who have spent nothing: one more call of 0.1 fits, then none.
+    const [first, second] = guests.filter((_, i) => results[i]!.status === "rejected");
+    await expect(checkBudget(first!.id, POOL)).resolves.toBeUndefined();
+    await reserve(call(0.1, first!.id), { limits: POOL });
+    await expect(checkBudget(second!.id, POOL)).rejects.toThrow(MESSAGES.guestsBudget);
+    // The rest of the day's budget is the signed-in users'.
+    const user = await createTestUser();
+    const id = await reserve(call(0.5, user.id), { limits: POOL });
+    expect((await row(id)).guest).toBe(false);
+  });
+
+  test("a guest's rows stay guests' when the guest signs in", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const id = await reserve(call(0.25, guest.id), { limits: POOL });
+    expect((await row(id)).guest).toBe(true);
+    await getDb()
+      .update(schema.user)
+      .set({ isAnonymous: false })
+      .where(eq(schema.user.id, guest.id));
+    expect((await spentToday(guest.id)).guests).toBeCloseTo(0.25, 10);
   });
 });
 

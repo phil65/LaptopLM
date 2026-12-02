@@ -4,7 +4,14 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { convertResponse, json, startDoclerMock } from "../../../../test/docler-mock";
-import { MESSAGES, converterFor, createDoclerClient, hasText } from "./docler";
+import {
+  DOCLER_MAX_PAGES,
+  MESSAGES,
+  converterFor,
+  createDoclerClient,
+  hasText,
+  isTimeout,
+} from "./docler";
 import { ExtractionError } from "./meta";
 
 const FIXTURES = fileURLToPath(new URL("../../../../test/fixtures/", import.meta.url));
@@ -30,8 +37,9 @@ beforeEach(() => {
   mock.requests.length = 0;
 });
 
-const client = (overrides: { token?: string; timeoutMs?: number } = {}) =>
-  createDoclerClient({ url: mock.url, token: "secret-token", ...overrides });
+const client = (
+  overrides: { token?: string; timeoutMs?: number; maxPages?: number } = {},
+) => createDoclerClient({ url: mock.url, token: "secret-token", ...overrides });
 
 async function failure(promise: Promise<unknown>): Promise<ExtractionError> {
   try {
@@ -116,7 +124,8 @@ describe("convert", () => {
       {
         path: "/v1/convert",
         authorization: "Bearer secret-token",
-        converter: '{"type":"docling"}',
+        // docling reads the first pages only (security review LIMITS-3).
+        converter: `{"type":"docling","page_range":"1-${DOCLER_MAX_PAGES}"}`,
         images: "none",
         fileName: "source.pdf",
         fileType: "application/pdf",
@@ -138,6 +147,15 @@ describe("convert", () => {
     expect(document.title).toBe("Report");
     expect(mock.requests[0]?.converter).toBe('{"type":"markitdown"}');
     expect(mock.requests[0]?.fileName).toBe("source.docx");
+  });
+
+  test("a PDF's pages are capped as configured; Office files have no page range", async () => {
+    await client({ maxPages: 3 }).convert(pdf, "pdf");
+    await client({ maxPages: 3 }).convert(new Uint8Array([1, 2, 3]), "pptx");
+    expect(mock.requests.map((request) => request.converter)).toEqual([
+      '{"type":"docling","page_range":"1-3"}',
+      '{"type":"markitdown"}',
+    ]);
   });
 
   test("no Authorization header without a token", async () => {
@@ -221,6 +239,8 @@ describe("convert", () => {
     });
     const error = await failure(client({ timeoutMs: 100 }).convert(pdf, "pdf"));
     expect(error.message).toBe(MESSAGES.timeout);
+    expect(isTimeout(error)).toBe(true);
+    expect(isTimeout(new ExtractionError(MESSAGES.damaged))).toBe(false);
   });
 
   test("the caller's cancellation goes up as its own reason", async () => {

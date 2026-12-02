@@ -43,6 +43,12 @@ x-laptoplm: &laptoplm
   # tini as PID 1: forwards signals and reaps child processes (ffmpeg, Chromium).
   init: true
   restart: unless-stopped
+  # They run as a user without privileges (the image's `app`) and need none: no
+  # capabilities, no setuid way back to any, and a bound on processes and threads, so a
+  # runaway Chromium or ffmpeg can't exhaust the host's (shared with other services).
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 1024
 
 services:
   laptoplm-postgres:
@@ -70,6 +76,13 @@ services:
     <<: *image
     command: ["bun", "--preload", "./src/bun-preload.ts", "src/lib/db/migrate.ts"]
     env_file: .env
+    # The database URL is all it reads: the secrets stay out.
+    environment:
+      BETTER_AUTH_SECRET: ""
+      GITHUB_CLIENT_SECRET: ""
+      GEMINI_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+      DOCLER_API_TOKEN: ""
     depends_on:
       laptoplm-postgres:
         condition: service_healthy
@@ -92,6 +105,11 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+    environment:
+      <<: *environment
+      # The converter's token: only the worker talks to docler (as the worker's above).
+      DOCLER_API_TOKEN: ""
+      POSTGRES_PASSWORD: ""
     networks:
       - default
       - rustrak_default
@@ -104,14 +122,34 @@ services:
       <<: *environment
       # The converter on its network (docler_default), unless .env names another.
       DOCLER_URL: ${DOCLER_URL:-http://docler:9090}
+      # Secrets the worker never uses, out of the process that renders model-made slides
+      # in Chromium without its sandbox and runs ffmpeg on uploads (security review
+      # LIMITS-9): empty counts as unset (src/lib/env.ts). It keeps the database URL, the
+      # AI keys, docler's token and the DSN.
+      BETTER_AUTH_SECRET: ""
+      GITHUB_CLIENT_ID: ""
+      GITHUB_CLIENT_SECRET: ""
+      POSTGRES_PASSWORD: ""
     healthcheck:
       # The worker touches the file every 10 s while its loop is alive, also during a long
-      # job (src/worker/index.ts).
+      # job (src/worker/index.ts): unhealthy after 30 s without. Docker restarts a
+      # container that exits, never one that is unhealthy, so after 90 s the check kills
+      # the worker itself (a wedged event loop answers no SIGTERM); tini then exits and
+      # the restart policy takes over (security review LIMITS-8).
       test:
         - CMD
         - bun
         - -e
-        - "const { statSync } = require('node:fs'); process.exit(Date.now() - statSync('/tmp/worker-heartbeat').mtimeMs < 30000 ? 0 : 1)"
+        - >-
+          const fs = require('node:fs');
+          let age;
+          try { age = Date.now() - fs.statSync('/tmp/worker-heartbeat').mtimeMs } catch { process.exit(1) }
+          if (age > 90000) for (const pid of fs.readdirSync('/proc')) {
+            if (!/^[0-9]+$/.test(pid) || Number(pid) === process.pid) continue;
+            let cmd = ''; try { cmd = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8') } catch {}
+            if (cmd.includes('src/worker/index.ts')) process.kill(Number(pid), 'SIGKILL');
+          }
+          process.exit(age < 30000 ? 0 : 1)
       interval: 10s
       timeout: 5s
       start_period: 20s

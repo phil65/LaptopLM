@@ -371,6 +371,36 @@ describe("failures", () => {
     expect(await summaryJobs(notebook.id)).toHaveLength(1);
   });
 
+  // Security review LIMITS-5: an upload that can't be converted kept its file forever.
+  test("an upload that fails on its content loses its file; one refused by a busy service keeps it", async () => {
+    const { notebook } = await setup();
+    const damaged = await fileSource(notebook.id, "Broken.pdf");
+    const busy = await fileSource(notebook.id, "Later.pdf");
+    const keys = [damaged, busy].map((row) => row.fileKey!);
+    expect(
+      await ingest(damaged.id, {
+        extract: async () => {
+          throw new ExtractionError("This document couldn't be converted.");
+        },
+      }),
+    ).toBe("failed");
+    await getDb()
+      .update(schema.job)
+      .set({ maxAttempts: 1 })
+      .where(sql`${schema.job.payload} ->> 'sourceId' = ${busy.id}`);
+    expect(await ingest(busy.id, { extract: converterBusy })).toBe("failed");
+    expect(await sourceRow(damaged.id)).toMatchObject({
+      status: "failed",
+      fileKey: null,
+    });
+    expect(await storage.get(keys[0]!)).toBeNull();
+    expect(await sourceRow(busy.id)).toMatchObject({
+      status: "failed",
+      fileKey: keys[1],
+    });
+    expect(await storage.get(keys[1]!)).not.toBeNull();
+  });
+
   test("a transient one is retried, and fails the source after the last attempt", async () => {
     const { user, notebook } = await setup();
     const added = await addTextSource(user.id, notebook.id, { text: "x" });
@@ -674,16 +704,28 @@ describe("retries and duplicates", () => {
 });
 
 describe("a source removed while its job runs", () => {
-  test("mid-job: nothing written, no error", async () => {
+  test("mid-job: nothing written, no error, no model calls after it", async () => {
     const { user, notebook } = await setup();
     const added = await addTextSource(user.id, notebook.id, { text: article(300) });
+    // Security review LIMITS-1: removed while it's fetched or converted, nothing more is
+    // spent on it (no embeddings, no summary).
+    const calls: string[] = [];
     const outcome = await ingest(added.id, {
       extract: async (input, options) => {
         await removeSource(user.id, added.id, { storage });
         return realExtract(input, options);
       },
+      embed: async (texts) => {
+        calls.push("embed");
+        return texts.map(() => []);
+      },
+      summarize: async () => {
+        calls.push("summarize");
+        return { summary: "", topics: [], questions: [] };
+      },
     });
     expect(outcome).toBe("done");
+    expect(calls).toEqual([]);
     expect(await sourceRow(added.id)).toBeUndefined();
     expect(await chunksOf(added.id)).toEqual([]);
   });

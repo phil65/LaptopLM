@@ -3,8 +3,11 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { eq, inArray, sql } from "drizzle-orm";
 
 import { aroundNextSelect } from "../../../test/races";
+import { createTestUser } from "../../../test/users";
 
 import { getDb, listen, schema } from "@/lib/db";
+import { createNotebook } from "@/lib/notebooks/queries";
+import { addTextSource } from "@/lib/sources/queries";
 
 import {
   backoffMs,
@@ -179,6 +182,66 @@ describe("claim", () => {
       .from(schema.job)
       .where(eq(schema.job.status, "running"));
     expect(running).toHaveLength(30);
+  });
+});
+
+// Security review LIMITS-3: one user's many queued jobs held up everyone else's.
+// A notebook of a new user: what a job's payload names to give it that owner.
+async function owner(): Promise<string> {
+  const user = await createTestUser();
+  return (await createNotebook(user.id)).id;
+}
+
+describe("owners take turns", () => {
+  test("a job's owner comes from what its payload names", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    const source = await addTextSource(user.id, notebook.id, { text: "Some text." });
+    await getDb().delete(schema.job);
+    const ids = [
+      await enqueue("noop", { notebookId: notebook.id }),
+      await enqueue("noop", { sourceId: source.id }),
+      await enqueue("noop", {}),
+    ];
+    const owners = await Promise.all(ids.map(async (id) => (await row(id!)).ownerId));
+    expect(owners).toEqual([user.id, user.id, null]);
+  });
+
+  test("the owner whose last claim is the oldest goes next", async () => {
+    const heavy = await owner();
+    const light = await owner();
+    for (let i = 0; i < 4; i++) await enqueue("noop", { notebookId: heavy, i });
+    await enqueue("noop", { notebookId: light });
+    const order: string[] = [];
+    for (let job = await claim(); job; job = await claim()) {
+      order.push(job.payload["notebookId"] === heavy ? "heavy" : "light");
+    }
+    // FIFO would have been heavy ×4, then light.
+    expect(order).toEqual(["heavy", "light", "heavy", "heavy", "heavy"]);
+  });
+
+  test("a newcomer goes before an owner who just had a turn", async () => {
+    const heavy = await owner();
+    for (let i = 0; i < 3; i++) await enqueue("noop", { notebookId: heavy, i });
+    await claimed();
+    const newcomer = await owner();
+    await enqueue("noop", { notebookId: newcomer });
+    expect((await claimed()).payload["notebookId"]).toBe(newcomer);
+  });
+
+  test("concurrent claimers with several owners never get the same job", async () => {
+    const owners = await Promise.all([owner(), owner(), owner()]);
+    const ids = new Set<string>();
+    for (const notebookId of owners) {
+      for (let i = 0; i < 10; i++) ids.add((await enqueue("noop", { notebookId, i }))!);
+    }
+    const got: string[] = [];
+    async function claimer(): Promise<void> {
+      for (let job = await claim(); job; job = await claim()) got.push(job.id);
+    }
+    await Promise.all(Array.from({ length: 6 }, claimer));
+    expect(got).toHaveLength(30);
+    expect(new Set(got)).toEqual(ids);
   });
 });
 
@@ -471,15 +534,17 @@ describe("pruneDone", () => {
     return created!.id;
   }
 
-  test("deletes done jobs past the retention; the rest stays however old", async () => {
+  test("deletes done jobs past a week, failed ones past a month; the rest stays", async () => {
     const old = await aged("done", 8);
     const recent = await aged("done", 6);
-    const failed = await aged("failed", 30);
-    const queued = await aged("queued", 30);
-    const running = await aged("running", 30);
+    const failed = await aged("failed", 29);
+    const oldFailed = await aged("failed", 31);
+    const queued = await aged("queued", 60);
+    const running = await aged("running", 60);
 
-    expect(await pruneDone()).toBe(1);
+    expect(await pruneDone()).toBe(2);
     expect(await left()).not.toContain(old);
+    expect(await left()).not.toContain(oldFailed);
     expect((await left()).toSorted()).toEqual(
       [recent, failed, queued, running].toSorted(),
     );

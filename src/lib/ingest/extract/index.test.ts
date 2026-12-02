@@ -95,7 +95,7 @@ describe("extract: files", () => {
       options,
     );
     expect(docler.requests).toHaveLength(1);
-    expect(docler.requests[0]?.converter).toBe('{"type":"docling"}');
+    expect(docler.requests[0]?.converter).toBe('{"type":"docling","page_range":"1-300"}');
     // The markers stay for the chunker's page map (task 1.4).
     expect(result.markdown).toContain('<!-- docler:page_break {"next_page":6} -->');
     expect(pageMap(result.markdown).pages.at(-1)?.page).toBe(6);

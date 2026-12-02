@@ -14,7 +14,7 @@ import { admitAiRequest, DAY_MS, quotasFor, takeQuota, userTier } from "./limits
 
 // Quotas over time and the per-minute rate (task 6.2), against real Postgres.
 
-const ROOMY = { daily: 1e6, guestDaily: 1e6, userDaily: 1e6 };
+const ROOMY = { daily: 1e6, guestDaily: 1e6, userDaily: 1e6, guestsDaily: 1e6 };
 
 async function events(userId: string, kind: string): Promise<number> {
   const rows = await getDb()

@@ -1,5 +1,4 @@
 import { requireApiUser, requireSameOrigin } from "@/lib/auth/session";
-import { limitsEnv } from "@/lib/env";
 import { retryOutputResponse } from "@/lib/studio-outputs/http";
 
 type Context = { params: Promise<{ id: string }> };
@@ -11,7 +10,5 @@ export async function POST(request: Request, { params }: Context) {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   const { id } = await params;
-  return retryOutputResponse(user.id, id, {
-    maxActive: limitsEnv().MAX_ACTIVE_STUDIO_OUTPUTS,
-  });
+  return retryOutputResponse(user.id, id);
 }

@@ -18,7 +18,9 @@ import { LimitError, MESSAGES } from "./errors";
 //
 // The day is the UTC calendar day of the row's creation. Each user also has a daily
 // share (guests a smaller one), checked in the same transaction, so one user can't spend
-// the demo's budget for everyone.
+// the demo's budget for everyone; and guests together have a cap below the budget, so
+// guests (who cost a click each to make) can't spend what is kept for signed-in users
+// (security review LIMITS-2, AUTH-3).
 
 const { usage } = schema;
 
@@ -36,6 +38,8 @@ export type BudgetLimits = {
   // USD per user and day, by tier.
   guestDaily: number;
   userDaily: number;
+  // USD for all guests together, per UTC day.
+  guestsDaily: number;
 };
 
 export function budgetLimits(): BudgetLimits {
@@ -44,6 +48,7 @@ export function budgetLimits(): BudgetLimits {
     daily: env.DAILY_BUDGET_USD,
     guestDaily: env.GUEST_DAILY_SPEND_USD,
     userDaily: env.USER_DAILY_SPEND_USD,
+    guestsDaily: env.GUESTS_DAILY_BUDGET_USD,
   };
 }
 
@@ -62,9 +67,9 @@ function sum(filter?: SQL) {
   return expression.mapWith(Number);
 }
 
-export type Spent = { total: number; user: number };
+export type Spent = { total: number; user: number; guests: number };
 
-/** Today's spending, everyone's and the user's (USD; open reservations included). */
+/** Today's spending, everyone's, the user's and all guests' (USD; open reservations included). */
 export async function spentToday(
   userId: string | null,
   db: Pick<Tx, "select"> = getDb(),
@@ -73,10 +78,11 @@ export async function spentToday(
     .select({
       total: sum(),
       user: userId === null ? sql`0`.mapWith(Number) : sum(eq(usage.userId, userId)),
+      guests: sum(eq(usage.guest, true)),
     })
     .from(usage)
     .where(today);
-  return { total: row?.total ?? 0, user: row?.user ?? 0 };
+  return { total: row?.total ?? 0, user: row?.user ?? 0, guests: row?.guests ?? 0 };
 }
 
 // `exempt`: the example notebooks' owner (the operator's seed, src/lib/examples): its
@@ -118,6 +124,9 @@ function refusal(
     cost === 0 ? total >= limit : total + cost > limit;
   if (over(spent.total, limits.daily)) return new LimitError("budget", MESSAGES.budget);
   if (!tier.known || tier.exempt) return undefined;
+  if (tier.guest && over(spent.guests, limits.guestsDaily)) {
+    return new LimitError("budget", MESSAGES.guestsBudget);
+  }
   const share = tier.guest ? limits.guestDaily : limits.userDaily;
   if (over(spent.user, share)) {
     return new LimitError("spend", tier.guest ? MESSAGES.guestSpend : MESSAGES.userSpend);
@@ -164,6 +173,7 @@ export async function reserve(
       .insert(usage)
       .values({
         userId,
+        guest: tier.known && tier.guest,
         feature: call.feature.slice(0, 100),
         model: call.model.slice(0, 200),
         estimate,

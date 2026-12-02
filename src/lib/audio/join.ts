@@ -225,6 +225,18 @@ export function pcmToWav(pcm: Uint8Array, format: PcmFormat): Uint8Array {
   return wav;
 }
 
+// What ffmpeg and ffprobe get of the environment: the worker's holds the API keys and the
+// database URL, which a decoder bug on a crafted file mustn't be able to read (security
+// review, Gemini limits #7).
+export function processEnv(): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: "production",
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    LANG: "C.UTF-8",
+  };
+}
+
 // Runs a program (arguments as an array: no shell) and resolves with its stdout. Abort and
 // timeout kill it; the promise settles only once it has exited, so the caller's cleanup
 // never races a process still writing. The video overview's ffmpeg runs through it too.
@@ -235,7 +247,10 @@ export function runProcess(
 ): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      env: processEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const name = command.split("/").at(-1) ?? command;
     let stdout = "";
     let stderr = "";

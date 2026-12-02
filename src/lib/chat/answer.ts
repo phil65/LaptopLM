@@ -22,6 +22,7 @@ import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { normalizeQuery } from "@/lib/search";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
 import { admitAiRequest, type AdmitOptions } from "@/lib/usage/limits";
+import { notebookOwner } from "@/lib/usage/owner";
 import { withUsage } from "@/lib/usage/scope";
 
 import { resolveCitations } from "./citations";
@@ -237,8 +238,15 @@ export async function chatResponse(
     // cancelled (whether or not the request's signal says so too).
     const cancelled = new AbortController();
     const stop = AbortSignal.any([request.signal, cancelled.signal]);
-    // The answer's model calls count to the user (src/lib/usage/scope.ts).
-    const scope = { feature: "chat", userId, trace: { notebookId: notebook.id } };
+    // The answer's model calls count to the notebook's owner, the user unless they were a
+    // guest who signed in meanwhile (their notebooks moved, the guest is gone), or to the
+    // user if the notebook was deleted (src/lib/usage/scope.ts).
+    const scope = {
+      feature: "chat",
+      userId,
+      owner: () => notebookOwner(notebook.id),
+      trace: { notebookId: notebook.id },
+    };
     const stream = withUsage(scope, () =>
       createUIMessageStream<ChatUIMessage>({
         execute: async ({ writer }) => {

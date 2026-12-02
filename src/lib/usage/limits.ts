@@ -33,14 +33,19 @@ export async function userTier(
 }
 
 // The studio outputs counted per day (at creation; src/lib/studio-outputs/queries.ts).
-export const DAILY_OUTPUTS = ["audio", "video", "infographic"] as const;
+export const DAILY_OUTPUTS = ["audio", "video", "infographic", "presentation"] as const;
 export type DailyOutput = (typeof DAILY_OUTPUTS)[number];
 
 export type Quotas = {
   maxNotebooks: number;
   maxSourcesPerNotebook: number;
   maxUploadBytes: number;
+  // All the user's uploaded files together.
+  maxStorageBytes: number;
+  // Studio outputs queued or running at once.
+  maxActiveOutputs: number;
   perDay: Record<DailyOutput, number>;
+  copiesPerDay: number;
   requestsPerMinute: number;
 };
 
@@ -53,22 +58,30 @@ export function quotasFor(tier: Tier): Quotas {
         maxNotebooks: env.GUEST_MAX_NOTEBOOKS,
         maxSourcesPerNotebook: env.GUEST_MAX_SOURCES_PER_NOTEBOOK,
         maxUploadBytes: limits.MAX_UPLOAD_MB * MB,
+        maxStorageBytes: env.GUEST_MAX_STORAGE_MB * MB,
+        maxActiveOutputs: env.GUEST_MAX_ACTIVE_STUDIO_OUTPUTS,
         perDay: {
           audio: env.GUEST_AUDIO_PER_DAY,
           video: env.GUEST_VIDEO_PER_DAY,
           infographic: env.GUEST_INFOGRAPHIC_PER_DAY,
+          presentation: env.GUEST_PRESENTATION_PER_DAY,
         },
+        copiesPerDay: env.GUEST_COPIES_PER_DAY,
         requestsPerMinute: env.GUEST_REQUESTS_PER_MINUTE,
       }
     : {
         maxNotebooks: env.USER_MAX_NOTEBOOKS,
         maxSourcesPerNotebook: limits.MAX_SOURCES_PER_NOTEBOOK,
         maxUploadBytes: env.USER_MAX_UPLOAD_MB * MB,
+        maxStorageBytes: env.USER_MAX_STORAGE_MB * MB,
+        maxActiveOutputs: limits.MAX_ACTIVE_STUDIO_OUTPUTS,
         perDay: {
           audio: env.USER_AUDIO_PER_DAY,
           video: env.USER_VIDEO_PER_DAY,
           infographic: env.USER_INFOGRAPHIC_PER_DAY,
+          presentation: env.USER_PRESENTATION_PER_DAY,
         },
+        copiesPerDay: env.USER_COPIES_PER_DAY,
         requestsPerMinute: env.USER_REQUESTS_PER_MINUTE,
       };
 }
@@ -148,8 +161,9 @@ export async function takeQuota(
 export const DAY_MS = 24 * 60 * 60_000;
 const MINUTE_MS = 60_000;
 
-// The AI routes, each with its own per-minute count.
-export type AiRoute = "chat" | "studio" | "sources";
+// The AI routes, each with its own per-minute count: new notes too, which are indexed
+// (embeddings, a job each).
+export type AiRoute = "chat" | "studio" | "sources" | "notes";
 
 export type AdmitOptions = {
   tier?: Tier;
@@ -169,6 +183,16 @@ export async function admitAiRequest(
   route: AiRoute,
   options: AdmitOptions = {},
 ): Promise<void> {
+  await takeRate(userId, route, options);
+  await checkBudget(userId, options.budget);
+}
+
+/** The user's per-minute rate on the route only (a LimitError over it). */
+export async function takeRate(
+  userId: string,
+  route: AiRoute,
+  options: Omit<AdmitOptions, "budget"> = {},
+): Promise<void> {
   const tier = options.tier ?? (await userTier(userId));
   const max = options.requestsPerMinute ?? quotasFor(tier).requestsPerMinute;
   await takeQuota(userId, `rate:${route}`, {
@@ -177,5 +201,4 @@ export async function admitAiRequest(
     message: MESSAGES.rate,
     kind: "rate",
   });
-  await checkBudget(userId, options.budget);
 }

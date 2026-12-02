@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { AudioJoinError, joinToMp3, pcmToWav, SAMPLE_RATE } from "./join";
+import { AudioJoinError, joinToMp3, pcmToWav, runProcess, SAMPLE_RATE } from "./join";
 
 const AMPLITUDE = 3000;
 
@@ -131,6 +131,19 @@ function isRunning(pid: number): boolean {
     return false;
   }
 }
+
+// Security review (Gemini limits #7): ffmpeg reads crafted files; the worker's secrets
+// stay out of its environment.
+test("a program run for a job doesn't see the worker's secrets", async () => {
+  process.env.LAPTOPLM_TEST_SECRET = "do-not-leak";
+  try {
+    const env = await runProcess("env", [], { timeoutMs: 5000 });
+    expect(env).not.toContain("do-not-leak");
+    expect(env).toContain("PATH=");
+  } finally {
+    delete process.env.LAPTOPLM_TEST_SECRET;
+  }
+});
 
 describe("pcmToWav", () => {
   test("writes a canonical 44-byte header", () => {

@@ -1,5 +1,4 @@
 import { requireApiUser, requireSameOrigin } from "@/lib/auth/session";
-import { limitsEnv } from "@/lib/env";
 import { createOutputResponse, listOutputsResponse } from "@/lib/studio-outputs/http";
 
 type Context = { params: Promise<{ id: string }> };
@@ -20,7 +19,6 @@ export async function POST(request: Request, { params }: Context) {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   const { id } = await params;
-  return createOutputResponse(user.id, id, request, {
-    maxActive: limitsEnv().MAX_ACTIVE_STUDIO_OUTPUTS,
-  });
+  // The caps are the user's quotas (by tier: src/lib/usage/limits.ts).
+  return createOutputResponse(user.id, id, request);
 }

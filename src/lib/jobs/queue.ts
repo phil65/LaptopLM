@@ -1,9 +1,10 @@
 import "server-only";
 
-import { and, asc, desc, eq, inArray, lt, lte, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import { getDb, isUniqueViolation, schema, type Db } from "@/lib/db";
+import { jobOwner } from "@/lib/usage/owner";
 
 // The job queue on Postgres (the spec's Architecture section): the `job` table, claimed
 // with SKIP LOCKED, leased, and fenced by a token. The worker loop is ./worker.ts.
@@ -26,8 +27,10 @@ const MAX_ERROR_LENGTH = 2000;
 
 // Done jobs are kept this long (what ran when, for the operator), then deleted by the
 // worker's sweep, a batch per run: a backlog shrinks over a few minutes without one long
-// statement. Failed ones stay: they are the evidence of what went wrong.
+// statement. Failed ones stay longer, as the evidence of what went wrong, but not forever:
+// a user can make failing jobs as fast as the rate limits allow.
 export const DONE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+export const FAILED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const PRUNE_BATCH = 500;
 
 export const SUPERSEDED =
@@ -64,11 +67,14 @@ export async function enqueue(
   options: EnqueueOptions = {},
 ): Promise<string | null> {
   const db = options.tx ?? getDb();
+  // In the caller's transaction, which sees the rows it just wrote (a new source).
+  const ownerId = await jobOwner(payload, db);
   const [row] = await db
     .insert(job)
     .values({
       type,
       payload,
+      ownerId,
       dedupeKey: options.dedupeKey,
       runAfter: options.runAfter,
       maxAttempts: options.maxAttempts,
@@ -89,10 +95,18 @@ export async function enqueue(
   return row.inserted ? row.id : null;
 }
 
+// The owner's latest claim, for the fair order below. Jobs without an owner (none today:
+// every payload names a notebook, a source or an output) have none, and go first.
+const ownersLastClaim = sql`(SELECT max(claimed.claimed_at) FROM ${job} AS claimed WHERE claimed.owner_id = ${job.ownerId})`;
+
 // Takes the next due job: running, its attempt counted (so a job that crashes the worker
 // every time still runs out of attempts), leased to a fresh token. One statement, so one
 // short transaction; SKIP LOCKED lets concurrent claimers pass each other's rows instead
 // of waiting or taking the same one.
+//
+// Owners take turns (security review LIMITS-3): the next job is the oldest of the owner
+// whose last claim is the longest ago (never claimed: first), so one user's hundred queued
+// jobs hold up someone else's new source for one job, not a hundred.
 export async function claim(
   options: { leaseMs?: number } = {},
 ): Promise<ClaimedJob | null> {
@@ -102,7 +116,11 @@ export async function claim(
     .select({ id: job.id })
     .from(job)
     .where(and(eq(job.status, "queued"), lte(job.runAfter, sql`now()`)))
-    .orderBy(asc(job.runAfter), asc(job.createdAt))
+    .orderBy(
+      sql`${ownersLastClaim} ASC NULLS FIRST`,
+      asc(job.runAfter),
+      asc(job.createdAt),
+    )
     .limit(1)
     .for("update", { skipLocked: true });
   const [row] = await db
@@ -112,6 +130,7 @@ export async function claim(
       attempts: sql`${job.attempts} + 1`,
       lockedBy: crypto.randomUUID(),
       lockedUntil: after(leaseMs),
+      claimedAt: sql`now()`,
     })
     // A scalar subquery, evaluated once. Under `IN (…)` the planner may run it again per
     // row, and with SKIP LOCKED each run can pick another job: one claim leased several.
@@ -360,22 +379,22 @@ export function payloadField(key: PayloadKey): SQL {
 
 /** Deletes up to `limit` done jobs older than the retention, oldest first; how many. */
 export async function pruneDone(
-  options: { olderThanMs?: number; limit?: number } = {},
+  options: { olderThanMs?: number; failedOlderThanMs?: number; limit?: number } = {},
 ): Promise<number> {
   const olderThanMs = options.olderThanMs ?? DONE_RETENTION_MS;
+  const failedOlderThanMs = options.failedOlderThanMs ?? FAILED_RETENTION_MS;
   const db = getDb();
-  // Nothing changes a done job any more, so no lock to skip: the subquery may run once or
-  // per row, it finds the same rows.
+  const before = (ms: number) =>
+    lt(job.updatedAt, sql`now() - make_interval(secs => ${ms / 1000}::double precision)`);
+  // Nothing changes a done or failed job any more (a retry queues a new one), so no lock
+  // to skip: the subquery may run once or per row, it finds the same rows.
   const old = db
     .select({ id: job.id })
     .from(job)
     .where(
-      and(
-        eq(job.status, "done"),
-        lt(
-          job.updatedAt,
-          sql`now() - make_interval(secs => ${olderThanMs / 1000}::double precision)`,
-        ),
+      or(
+        and(eq(job.status, "done"), before(olderThanMs)),
+        and(eq(job.status, "failed"), before(failedOlderThanMs)),
       ),
     )
     .orderBy(asc(job.updatedAt))

@@ -213,6 +213,7 @@ test("docler: a URL, the token optional", () => {
     parseEnv("docler", schemas.docler, { DOCLER_URL: "http://docler:9090" }),
   ).toEqual({
     DOCLER_URL: "http://docler:9090",
+    DOCLER_MAX_PAGES: 300,
   });
   expect(() => parseEnv("docler", schemas.docler, { DOCLER_URL: "" })).toThrow(
     /DOCLER_URL/,
@@ -240,7 +241,8 @@ test("limits: defaults, positive integers", () => {
 test("quotas: the spec's example values for guests, higher for signed-in users", () => {
   const quotas = parseEnv("quotas", schemas.quotas, {});
   expect(quotas).toMatchObject({
-    DAILY_BUDGET_USD: 5,
+    DAILY_BUDGET_USD: 10,
+    GUESTS_DAILY_BUDGET_USD: 4,
     GUEST_MAX_NOTEBOOKS: 3,
     GUEST_MAX_SOURCES_PER_NOTEBOOK: 10,
     GUEST_AUDIO_PER_DAY: 3,
@@ -256,6 +258,15 @@ test("quotas: the spec's example values for guests, higher for signed-in users",
     USER_INFOGRAPHIC_PER_DAY: 10,
   });
   expect(quotas.USER_DAILY_SPEND_USD).toBeGreaterThan(quotas.GUEST_DAILY_SPEND_USD);
+  // Guests together leave more than half of the day's budget to signed-in users.
+  expect(quotas.GUESTS_DAILY_BUDGET_USD).toBeLessThan(quotas.DAILY_BUDGET_USD / 2);
+  expect(quotas.GUESTS_DAILY_BUDGET_USD).toBeGreaterThan(quotas.GUEST_DAILY_SPEND_USD);
+  expect(quotas.USER_MAX_STORAGE_MB).toBeGreaterThan(quotas.GUEST_MAX_STORAGE_MB);
+  expect(quotas.USER_COPIES_PER_DAY).toBeGreaterThan(quotas.GUEST_COPIES_PER_DAY);
+  expect(quotas.USER_PRESENTATION_PER_DAY).toBeGreaterThan(
+    quotas.GUEST_PRESENTATION_PER_DAY,
+  );
+  expect(quotas.GUEST_MAX_ACTIVE_STUDIO_OUTPUTS).toBe(3);
   expect(quotas.USER_REQUESTS_PER_MINUTE).toBeGreaterThan(
     quotas.GUEST_REQUESTS_PER_MINUTE,
   );
