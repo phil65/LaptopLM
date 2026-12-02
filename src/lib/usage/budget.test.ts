@@ -8,6 +8,9 @@ import { getDb, schema } from "@/lib/db";
 
 import { createTestUser } from "../../../test/users";
 
+import { ensureExampleOwner } from "@/lib/examples/seed";
+import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
+
 import { checkBudget, reserve, settle, spentToday, type BudgetLimits } from "./budget";
 import { LimitError, MESSAGES } from "./errors";
 
@@ -143,5 +146,18 @@ describe("checkBudget", () => {
     await checkBudget(other.id, LIMITS);
     await settle(id, { cost: 1 });
     await expect(checkBudget(other.id, LIMITS)).rejects.toThrow(MESSAGES.budget);
+  });
+});
+
+describe("the example notebooks' owner", () => {
+  test("has no share of its own; the day's budget still holds", async () => {
+    await ensureExampleOwner();
+    // Past a signed-in user's share (0.6), recorded under the owner.
+    const id = await reserve(call(0.9, EXAMPLE_OWNER_ID), { limits: LIMITS });
+    expect((await row(id)).userId).toBe(EXAMPLE_OWNER_ID);
+    await checkBudget(EXAMPLE_OWNER_ID, LIMITS);
+    await expect(
+      reserve(call(0.2, EXAMPLE_OWNER_ID), { limits: LIMITS }),
+    ).rejects.toThrow(MESSAGES.budget);
   });
 });

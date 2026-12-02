@@ -392,6 +392,24 @@ the company the application goes to (Everlast AI), the EU AI Act, and
 "Cloning software in the age of AI", whose sources include LaptopLM's own
 spec, reviews and research: the clone explains how it was cloned.
 
+How it's built (task 6.3): the examples belong to the user `laptoplm-examples`,
+a row without an account (nobody can sign in as it), exempt from quotas and
+from the per-user share of the budget (not from the day's total). Reads admit
+the owner or that user; every write keeps the owner check, so a change to an
+example from anyone else is a 404. `bun run seed:examples`
+(`scripts/seed-examples.ts`, definitions in `src/lib/examples/definitions.ts`)
+creates or updates them through the normal queries and job queue and waits for
+the worker; it is idempotent, `--reset <slug>` rebuilds one, `--studio` adds an
+audio overview and a mind map. PDFs from sites behind a bot check are
+downloaded with a browser's headers and uploaded as files (or taken from
+`--files <dir>`). On the server:
+`docker compose -p laptoplm exec laptoplm-worker bun run seed:examples`.
+A copy is one INSERT ... SELECT: ready sources, chunks with their embeddings,
+ready notes and the summary; no chat, no studio outputs. Its sources name the
+example's stored files rather than copies of them; a file is removed only once
+no source names it any more, so neither deleting a copy nor rebuilding the
+example takes the other's files.
+
 ## Deployment
 
 - Compose project `laptoplm` on phil65.cloud: `app` and `worker` (one image

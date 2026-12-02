@@ -71,12 +71,15 @@ export function OutputView({
   onRetry,
   retrying,
   onGone,
+  readOnly = false,
 }: {
   entry: StudioOutputListEntry;
   onBack: () => void;
   onRetry: (entry: StudioOutputListEntry) => void;
   retrying: boolean;
   onGone: () => void;
+  // An example's: no Retry.
+  readOnly?: boolean;
 }) {
   const look = LOOKS[entry.type];
   return (
@@ -106,16 +109,18 @@ export function OutputView({
             />
             {statusText(entry)}
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="justify-self-start"
-            disabled={retrying}
-            onClick={() => onRetry(entry)}
-          >
-            <RotateCw aria-hidden />
-            Retry
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="justify-self-start"
+              disabled={retrying}
+              onClick={() => onRetry(entry)}
+            >
+              <RotateCw aria-hidden />
+              Retry
+            </Button>
+          )}
         </div>
       )}
     </ViewerFrame>

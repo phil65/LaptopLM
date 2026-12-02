@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
@@ -25,7 +25,20 @@ export function parseNotebookId(id: string): string {
   return result.data;
 }
 
-// Every access to a notebook and what's in it starts here (AGENTS.md).
+// The example notebooks' owner (src/lib/examples): a user row without an account or a
+// password, so nobody can sign in as it. Everyone may read its notebooks; only the seed
+// script, acting as this user, writes them.
+export const EXAMPLE_OWNER_ID = "laptoplm-examples";
+
+// Who may read a notebook: its owner, and everyone an example. Writes never use this:
+// they match the owner alone, so every change to an example from anyone else finds no
+// notebook (a 404), exactly like another user's.
+export function readableBy(userId: string): SQL {
+  return inArray(schema.notebook.ownerId, [userId, EXAMPLE_OWNER_ID]);
+}
+
+// Every access to a notebook and what's in it starts here (AGENTS.md). For changes: the
+// owner's only.
 export async function requireNotebook(
   userId: string,
   id: string,
@@ -41,6 +54,22 @@ export async function requireNotebook(
     );
   if (!row) throw new NotFoundError();
   return row;
+}
+
+/**
+ * For reading only (pages, lists, viewers, files): the user's own notebook or an example.
+ * `readOnly` says it's an example the user doesn't own.
+ */
+export async function requireReadableNotebook(
+  userId: string,
+  id: string,
+): Promise<schema.Notebook & { readOnly: boolean }> {
+  const [row] = await getDb()
+    .select()
+    .from(schema.notebook)
+    .where(and(eq(schema.notebook.id, parseNotebookId(id)), readableBy(userId)));
+  if (!row) throw new NotFoundError();
+  return { ...row, readOnly: row.ownerId !== userId };
 }
 
 // Holds the notebook's row for the rest of the transaction: the source limit, deleting the

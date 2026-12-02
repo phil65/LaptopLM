@@ -11,6 +11,7 @@ import type {
   StudioOutputType,
 } from "@/lib/studio-outputs/options";
 
+import { MakeCopyButton, READ_ONLY_HINT } from "../make-copy-button";
 import { retryLoad, selectionSummary } from "../sources/data";
 import { useWorkspace } from "../sources/workspace";
 import { AudioOptionsDialog } from "./audio-options";
@@ -79,9 +80,10 @@ function without<T>(set: ReadonlySet<T>, item: T): Set<T> {
 }
 
 export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
-  const { notebookId, data: panel, mutate: reloadPanel } = useWorkspace();
+  const { notebookId, readOnly, data: panel, mutate: reloadPanel } = useWorkspace();
   const { ready, selected } = selectionSummary(panel);
-  const enabled = ready > 0 && selected > 0;
+  // An example's outputs are shown, not made (the server refuses it).
+  const enabled = !readOnly && ready > 0 && selected > 0;
 
   // A number, not SWR's function form (as the sources panel's, ../sources/workspace.tsx):
   // a changed number restarts SWR's timer after polling had stopped.
@@ -247,6 +249,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
         onBack={() => setView({ kind: "grid" })}
         onRetry={(entry) => void retry(entry)}
         retrying={retrying.has(opened.id)}
+        readOnly={readOnly}
         // Deleted elsewhere: the list drops it, and the panel goes back to the grid.
         onGone={() => void mutate()}
       />
@@ -268,10 +271,17 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
           onReport={(type) => startReport({ type })}
           onCustomizeReport={setReportDialog}
         />
-        {!enabled && (
-          <p className="text-xs text-muted-foreground">
-            Tick at least one ready source to create studio outputs.
-          </p>
+        {readOnly ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted-foreground">
+            <span>{READ_ONLY_HINT}</span>
+            <MakeCopyButton notebookId={notebookId} variant="outline" />
+          </div>
+        ) : (
+          !enabled && (
+            <p className="text-xs text-muted-foreground">
+              Tick at least one ready source to create studio outputs.
+            </p>
+          )
         )}
         {notice && (
           <div
@@ -336,6 +346,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
               onRename={rename}
               onDelete={remove}
               retrying={retrying}
+              readOnly={readOnly}
             />
           ) : (
             report?.status !== "writing" && (
@@ -346,8 +357,9 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
                   aria-hidden
                 />
                 <p className="text-sm text-muted-foreground">
-                  Studio outputs are saved here. Pick one above to make it from your
-                  ticked sources.
+                  {readOnly
+                    ? "This example has no studio outputs yet."
+                    : "Studio outputs are saved here. Pick one above to make it from your ticked sources."}
                 </p>
               </div>
             )

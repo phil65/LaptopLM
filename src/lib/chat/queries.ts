@@ -3,7 +3,11 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 
 import { getDb, schema } from "@/lib/db";
-import { NotFoundError, parseNotebookId, requireNotebook } from "@/lib/notebooks/access";
+import {
+  NotFoundError,
+  parseNotebookId,
+  requireReadableNotebook,
+} from "@/lib/notebooks/access";
 
 import type { ChatUIMessage } from "./answer";
 
@@ -39,12 +43,15 @@ export function toUIMessage(message: schema.ChatMessage): ChatUIMessage {
   };
 }
 
-/** The notebook's conversation, in the order it was written (`seq`, not timestamps). */
+/**
+ * The notebook's conversation, in the order it was written (`seq`, not timestamps). An
+ * example's is readable too (empty: nobody can chat in one).
+ */
 export async function loadChat(
   userId: string,
   notebookId: string,
 ): Promise<ChatUIMessage[]> {
-  const notebook = await requireNotebook(userId, notebookId);
+  const notebook = await requireReadableNotebook(userId, notebookId);
   const { chatMessage } = schema;
   const rows = await getDb()
     .select()

@@ -105,7 +105,7 @@ export function NotesGroup({
 }
 
 function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
-  const { mutate, saveSelection: select } = useWorkspace();
+  const { mutate, readOnly, saveSelection: select } = useWorkspace();
   const [dialog, setDialog] = useState<NoteDialog | null>(null);
   const [retrying, startRetry] = useTransition();
   const describedBy = useId();
@@ -175,38 +175,43 @@ function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
           {state === "indexing" && ", indexing"}
           {failed && ", failed"}
         </span>
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
-              aria-label={`Actions for ${note.title}`}
-            >
-              <Ellipsis />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {/* The server takes no changes to a studio note before it's written. */}
-            <DropdownMenuItem
-              disabled={note.status !== "ready"}
-              onSelect={() => setDialog("rename")}
-            >
-              <Pencil />
-              Rename
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}>
-              <Trash2 />
-              Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {!readOnly && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
+                aria-label={`Actions for ${note.title}`}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {/* The server takes no changes to a studio note before it's written. */}
+              <DropdownMenuItem
+                disabled={note.status !== "ready"}
+                onSelect={() => setDialog("rename")}
+              >
+                <Pencil />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("delete")}
+              >
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <div className="flex size-9 shrink-0 items-center justify-center">
           <Checkbox
             checked={note.selected === true}
             onCheckedChange={(checked) => toggle(checked === true)}
-            disabled={state !== "ready"}
+            disabled={readOnly || state !== "ready"}
             aria-label={`Use ${note.title}`}
           />
         </div>
@@ -218,7 +223,7 @@ function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
               ? "This note couldn't be written. Delete it and try again."
               : (note.error ?? "This note couldn't be indexed.")}
           </p>
-          {state === "index-failed" && (
+          {state === "index-failed" && !readOnly && (
             <Button
               variant="outline"
               size="xs"
@@ -232,7 +237,7 @@ function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
           )}
         </div>
       )}
-      <NoteDialogs note={note} open={dialog} onOpenChange={setDialog} />
+      {!readOnly && <NoteDialogs note={note} open={dialog} onOpenChange={setDialog} />}
     </li>
   );
 }

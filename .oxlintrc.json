@@ -249,7 +249,11 @@
         "src/lib/studio/**",
         "src/lib/studio-outputs/**",
         "src/lib/usage/**",
-        "src/lib/notebooks/access.ts",
+        "src/lib/notebooks/**",
+        "src/lib/sources/**",
+        "src/lib/notes/**",
+        "src/lib/examples/**",
+        "scripts/seed-examples.ts",
         "src/lib/env.ts",
         "src/lib/observability.ts",
         "src/lib/sniff.ts"

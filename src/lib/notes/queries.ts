@@ -8,7 +8,12 @@ import { getDb, schema } from "@/lib/db";
 import { sanitizeMarkdown } from "@/lib/ingest/extract/markdown";
 import { enqueueIngest } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
-import { lockNotebook, NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import {
+  lockNotebook,
+  NotFoundError,
+  readableBy,
+  requireNotebook,
+} from "@/lib/notebooks/access";
 import { displayTitle, firstLineTitle } from "@/lib/sources/queries";
 
 // Notes (the spec's Data model): written by the user, saved from a chat answer, or written
@@ -125,12 +130,13 @@ function titleFromText(markdown: string): string {
   return markdown.trim() === "" ? "New note" : firstLineTitle(markdown);
 }
 
-// The note, if it is in one of the user's notebooks: missing, malformed and someone else's
-// look the same.
+// The note, if it is in one of the user's notebooks (or, `readable`, in an example):
+// missing, malformed and someone else's look the same.
 async function requireNote(
   userId: string,
   id: string,
   db: Pick<Tx, "select"> = getDb(),
+  readable = false,
 ): Promise<schema.Note> {
   const parsed = noteId.safeParse(id);
   if (!parsed.success) throw new NoteNotFoundError();
@@ -138,7 +144,12 @@ async function requireNote(
     .select({ note })
     .from(note)
     .innerJoin(notebook, eq(notebook.id, note.notebookId))
-    .where(and(eq(note.id, parsed.data), eq(notebook.ownerId, userId)));
+    .where(
+      and(
+        eq(note.id, parsed.data),
+        readable ? readableBy(userId) : eq(notebook.ownerId, userId),
+      ),
+    );
   if (!row) throw new NoteNotFoundError();
   return row.note;
 }
@@ -234,9 +245,9 @@ export type NoteView = schema.Note & {
   selected: boolean | null;
 };
 
-/** One note for the editor, with its text and citations. */
+/** One note for the editor (or an example's for reading), with its text and citations. */
 export async function getNote(userId: string, id: string): Promise<NoteView> {
-  const row = await requireNote(userId, id);
+  const row = await requireNote(userId, id, getDb(), true);
   const [indexed] = row.sourceId
     ? await getDb()
         .select({ status: source.status, error: source.error, selected: source.selected })

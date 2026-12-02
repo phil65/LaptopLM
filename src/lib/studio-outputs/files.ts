@@ -4,17 +4,18 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
-import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import { NotFoundError, requireReadableNotebook } from "@/lib/notebooks/access";
 import { contentDisposition, downloadName, errorResponse } from "@/lib/sources/files";
 import * as defaultStorage from "@/lib/storage";
 import type { ByteRange, Storage } from "@/lib/storage";
 
 // GET /api/studio-outputs/[id]/files/[n] (the spec's Security section, "Access"): a
-// studio output's n-th file, to the owner of its notebook only. Generated from untrusted
-// sources, so served like uploads: the type from the storage key's extension (never
-// HTML), `nosniff`, and the files policy (src/lib/security-headers.ts) on the path.
-// Audio, video and images are `inline`, since <audio>, <video> and <img> play them from
-// here; a PDF or PPTX is a download. Single byte ranges, for seeking in audio and video.
+// studio output's n-th file, to the owner of its notebook only (or anyone, an example's).
+// Generated from untrusted sources, so served like uploads: the type from the storage
+// key's extension (never HTML), `nosniff`, and the files policy
+// (src/lib/security-headers.ts) on the path. Audio, video and images are `inline`, since
+// <audio>, <video> and <img> play them from here; a PDF or PPTX is a download. Single
+// byte ranges, for seeking in audio and video.
 
 // Types a browser plays or shows as media, without scripts: no PDF (its viewer runs
 // scripts), no SVG (none is stored, the storage has no such extension).
@@ -88,7 +89,7 @@ export async function outputFileResponse(
     .where(eq(schema.studioOutput.id, parsed.data));
   if (!row) return notFound();
   try {
-    await requireNotebook(userId, row.notebookId);
+    await requireReadableNotebook(userId, row.notebookId);
   } catch (error) {
     if (error instanceof NotFoundError) return notFound();
     throw error;

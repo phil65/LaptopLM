@@ -94,7 +94,7 @@ export function NoteView({
   created?: boolean;
   onBack: () => void;
 }) {
-  const { data: panel } = useWorkspace();
+  const { data: panel, readOnly } = useWorkspace();
   const listed = panel.notes.find((note) => note.id === id);
   const { data, error, reload } = useNote(id);
   const gone = error instanceof FetchError && error.status === 404;
@@ -110,7 +110,8 @@ export function NoteView({
     if (!editable) reload();
   }, [editable, reload, version]);
 
-  if (data && !gone && data.kind === "manual") {
+  // An example's notes are only read, a hand-written one too.
+  if (data && !gone && data.kind === "manual" && !readOnly) {
     return (
       <NoteEditor
         key={data.id}
@@ -125,7 +126,9 @@ export function NoteView({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <NoteBar onBack={onBack}>
-        {data && !gone && <ReadOnlyMenu note={data} onRenamed={reload} onBack={onBack} />}
+        {data && !gone && !readOnly && (
+          <ReadOnlyMenu note={data} onRenamed={reload} onBack={onBack} />
+        )}
       </NoteBar>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {gone ? (

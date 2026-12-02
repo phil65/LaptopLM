@@ -10,12 +10,13 @@ import { UserMenu } from "@/components/user-menu";
 import { requireUser } from "@/lib/auth/session";
 import { loadChat } from "@/lib/chat/queries";
 import { limitsEnv } from "@/lib/env";
-import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import { NotFoundError, requireReadableNotebook } from "@/lib/notebooks/access";
 import { sourcesPanel } from "@/lib/sources/queries";
 import { listStudioOutputs } from "@/lib/studio-outputs/queries";
 import { quotasFor } from "@/lib/usage/limits";
 
 import { ChatPanel } from "./chat-panel";
+import { ExampleHeader } from "./example-header";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
 import { SourcesPanel } from "./sources/sources-panel";
 import { NotebookWorkspace } from "./sources/workspace";
@@ -53,7 +54,9 @@ async function LoadedWorkspace({ params }: Props) {
   let panel;
   let outputs;
   try {
-    notebook = await requireNotebook(user.id, id);
+    // The user's own, or an example (read-only: the panels hide what changes it, and the
+    // server refuses those changes anyway).
+    notebook = await requireReadableNotebook(user.id, id);
     [panel, outputs] = await Promise.all([
       sourcesPanel(user.id, notebook.id),
       listStudioOutputs(user.id, notebook.id),
@@ -71,6 +74,7 @@ async function LoadedWorkspace({ params }: Props) {
   return (
     <NotebookWorkspace
       notebookId={notebook.id}
+      readOnly={notebook.readOnly}
       initial={panel}
       limits={{ maxUploadMb, maxUrls: limits.MAX_URLS_PER_ADD }}
     >
@@ -79,8 +83,18 @@ async function LoadedWorkspace({ params }: Props) {
         <Workspace
           header={
             <>
-              <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
-              <NotebookTitle id={notebook.id} title={notebook.title} />
+              {notebook.readOnly ? (
+                <ExampleHeader
+                  id={notebook.id}
+                  emoji={notebook.emoji}
+                  title={notebook.title}
+                />
+              ) : (
+                <>
+                  <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
+                  <NotebookTitle id={notebook.id} title={notebook.title} />
+                </>
+              )}
               <div className="ml-auto shrink-0">
                 <UserMenu name={user.name} isGuest={Boolean(user.isAnonymous)} />
               </div>

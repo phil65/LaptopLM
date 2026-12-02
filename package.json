@@ -10,6 +10,7 @@
     "e2e": "bun --no-env-file --preload ./src/bun-preload.ts scripts/e2e.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun --preload ./src/bun-preload.ts src/lib/db/migrate.ts",
+    "seed:examples": "bun --preload ./src/bun-preload.ts scripts/seed-examples.ts",
     "prepare": "sh scripts/install-hooks.sh",
     "lint": "oxlint --deny-warnings src test e2e scripts drizzle.config.ts next.config.ts playwright.config.ts"
   },

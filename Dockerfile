@@ -55,6 +55,10 @@ COPY public ./public
 COPY package.json next.config.ts tsconfig.json ./
 COPY src ./src
 COPY drizzle ./drizzle
+# The example notebooks' seed (`bun run seed:examples`, run in the worker's container) and
+# the documents it adds: only those are in the build context (.dockerignore).
+COPY scripts/seed-examples.ts ./scripts/
+COPY docs ./docs
 USER app
 EXPOSE 3000
 CMD ["bun", "--bun", "next", "start"]

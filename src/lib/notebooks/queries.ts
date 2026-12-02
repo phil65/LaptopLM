@@ -4,12 +4,15 @@ import { and, count, desc, eq, getTableColumns, isNotNull, ne, sql } from "drizz
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
+import { EXAMPLES } from "@/lib/examples/definitions";
+import type { Tx } from "@/lib/jobs/queue";
+import { removeUnreferencedFiles } from "@/lib/sources/queries";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 import { LimitError } from "@/lib/usage/errors";
 import { quotasFor, userTier, withSignInHint } from "@/lib/usage/limits";
 
-import { lockNotebook, NotFoundError, parseNotebookId } from "./access";
+import { EXAMPLE_OWNER_ID, lockNotebook, NotFoundError, parseNotebookId } from "./access";
 
 // One line of text: no control characters (NUL, line breaks, tabs, C1 codes), which
 // Postgres rejects (NUL) or the UI can't show on one line.
@@ -49,6 +52,24 @@ export type NotebookListItem = schema.Notebook & {
 // come from a join grouped by notebook (the primary key, so every notebook column may be
 // selected), not from a query per card.
 export function listNotebooks(userId: string): Promise<NotebookListItem[]> {
+  return listOwnedBy(userId);
+}
+
+/**
+ * The example notebooks, for everyone's home page: in the definitions' order (the
+ * spec's), any others the seed left behind after them.
+ */
+export async function listExampleNotebooks(): Promise<NotebookListItem[]> {
+  const rows = await listOwnedBy(EXAMPLE_OWNER_ID);
+  return rows.toSorted((a, b) => order(a.id) - order(b.id));
+}
+
+function order(id: string): number {
+  const index = EXAMPLES.findIndex((example) => example.id === id);
+  return index === -1 ? EXAMPLES.length : index;
+}
+
+function listOwnedBy(ownerId: string): Promise<NotebookListItem[]> {
   const { notebook, source } = schema;
   return getDb()
     .select({
@@ -64,9 +85,39 @@ export function listNotebooks(userId: string): Promise<NotebookListItem[]> {
         ne(source.kind, "note"),
       ),
     )
-    .where(eq(notebook.ownerId, userId))
+    .where(eq(notebook.ownerId, ownerId))
     .groupBy(notebook.id)
     .orderBy(desc(notebook.updatedAt), desc(notebook.createdAt));
+}
+
+export type NotebookQuotaOptions = { maxNotebooks?: number };
+
+/**
+ * Room for one more notebook of the user's (a new one, or a copy: src/lib/notebooks/
+ * copy.ts), else a LimitError. In the transaction that makes it, and held until its end:
+ * makes of one user take turns, so two at once can't both pass the count.
+ */
+export async function checkNotebookQuota(
+  tx: Tx,
+  userId: string,
+  options: NotebookQuotaOptions = {},
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`notebook-cap:${userId}`}, 0))`,
+  );
+  const tier = await userTier(userId, tx);
+  const max = options.maxNotebooks ?? quotasFor(tier).maxNotebooks;
+  const [owned] = await tx
+    .select({ count: count() })
+    .from(schema.notebook)
+    .where(eq(schema.notebook.ownerId, userId));
+  if ((owned?.count ?? 0) >= max) {
+    const noun = max === 1 ? "notebook" : "notebooks";
+    throw new LimitError(
+      "quota",
+      withSignInHint(`You can have at most ${max} ${noun}. Delete one first.`, tier),
+    );
+  }
 }
 
 /**
@@ -76,27 +127,11 @@ export function listNotebooks(userId: string): Promise<NotebookListItem[]> {
 export async function createNotebook(
   userId: string,
   input: z.input<typeof createInput> = {},
-  options: { maxNotebooks?: number } = {},
+  options: NotebookQuotaOptions = {},
 ): Promise<schema.Notebook> {
   const values = createInput.parse(input);
   return getDb().transaction(async (tx) => {
-    // Creates of one user take turns: two at once can't both pass the count.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`notebook-cap:${userId}`}, 0))`,
-    );
-    const tier = await userTier(userId, tx);
-    const max = options.maxNotebooks ?? quotasFor(tier).maxNotebooks;
-    const [owned] = await tx
-      .select({ count: count() })
-      .from(schema.notebook)
-      .where(eq(schema.notebook.ownerId, userId));
-    if ((owned?.count ?? 0) >= max) {
-      const noun = max === 1 ? "notebook" : "notebooks";
-      throw new LimitError(
-        "quota",
-        withSignInHint(`You can have at most ${max} ${noun}. Delete one first.`, tier),
-      );
-    }
+    await checkNotebookQuota(tx, userId, options);
     const [row] = await tx
       .insert(schema.notebook)
       .values({ ownerId: userId, ...values })
@@ -170,14 +205,18 @@ export async function deleteNotebook(
       .from(schema.studioOutput)
       .where(eq(schema.studioOutput.notebookId, notebookId));
     await tx.delete(schema.notebook).where(eq(schema.notebook.id, notebookId));
-    return [
-      ...files.map((file) => file.fileKey!),
-      ...outputs.flatMap((output) => output.files.map((file) => file.key)),
-    ];
+    return {
+      sources: files.map((file) => file.fileKey!),
+      outputs: outputs.flatMap((output) => output.files.map((file) => file.key)),
+    };
   });
+  // Sources' files only where no other notebook's source names them (a copy shares its
+  // original's files).
+  await removeUnreferencedFiles(storage, fileKeys.sources);
   // After the commit, so a rollback never loses a file its row still names; a file that
-  // can't be removed is only logged (the notebook is gone either way).
-  for (const key of fileKeys) {
+  // can't be removed is only logged (the notebook is gone either way). Studio outputs'
+  // files are never shared.
+  for (const key of fileKeys.outputs) {
     // oxlint-disable-next-line no-await-in-loop -- one file after another, few per notebook
     await storage.remove(key).catch((error: unknown) => {
       console.error("Could not remove a deleted notebook's file:", error);

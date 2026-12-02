@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq, ne } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
@@ -11,6 +11,7 @@ import {
   lockNotebook,
   NotFoundError,
   parseNotebookId,
+  readableBy,
   requireNotebook,
 } from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
@@ -67,12 +68,13 @@ async function limits(userId: string, options: Limits) {
 
 const sourceId = z.uuid();
 
-// The source, if it is in one of the user's notebooks: missing, malformed and someone
-// else's look the same.
+// The source, if it is in one of the user's notebooks (or, `readable`, in an example):
+// missing, malformed and someone else's look the same.
 async function requireSource(
   userId: string,
   id: string,
   db: Pick<Tx, "select"> = getDb(),
+  readable = false,
 ): Promise<schema.Source> {
   const parsed = sourceId.safeParse(id);
   if (!parsed.success) throw new SourceNotFoundError();
@@ -80,7 +82,12 @@ async function requireSource(
     .select({ source })
     .from(source)
     .innerJoin(schema.notebook, eq(schema.notebook.id, source.notebookId))
-    .where(and(eq(source.id, parsed.data), eq(schema.notebook.ownerId, userId)));
+    .where(
+      and(
+        eq(source.id, parsed.data),
+        readable ? readableBy(userId) : eq(schema.notebook.ownerId, userId),
+      ),
+    );
   if (!row) throw new SourceNotFoundError();
   return row.source;
 }
@@ -182,20 +189,27 @@ export async function sourcesPanel(
   // transaction set pending), and the panel would stop polling with no summary coming.
   return getDb().transaction(
     async (tx) => {
-      const [notebook] = await tx
+      const [row] = await tx
         .select({
+          ownerId: schema.notebook.ownerId,
           summary: schema.notebook.summary,
           summaryStatus: schema.notebook.summaryStatus,
           suggestedQuestions: schema.notebook.suggestedQuestions,
         })
         .from(schema.notebook)
-        .where(and(eq(schema.notebook.id, id), eq(schema.notebook.ownerId, userId)));
-      if (!notebook) throw new NotFoundError();
+        // Read only: the user's notebook or an example.
+        .where(and(eq(schema.notebook.id, id), readableBy(userId)));
+      if (!row) throw new NotFoundError();
+      const { ownerId, ...notebook } = row;
       const sources = await selectSources(tx, id);
       const notes = await selectNotes(tx, id);
+      // An example's visitors can't retry or remove a failed source: it's the seed's
+      // business (it reports them), not theirs to see.
+      const shown =
+        ownerId === userId ? sources : sources.filter((item) => item.status !== "failed");
       return {
         notebook,
-        sources: sources.map(({ createdAt: _createdAt, ...item }) => item),
+        sources: shown.map(({ createdAt: _createdAt, ...item }) => item),
         notes,
       };
     },
@@ -205,10 +219,14 @@ export async function sourcesPanel(
 
 export type SourceView = Omit<schema.Source, "fileKey" | "contentHash">;
 
-// One source for its view in the panel. The storage key stays on the server (only the
-// owner-checked file route serves the file).
+// One source for its view in the panel (an example's too). The storage key stays on the
+// server (only the checked file route serves the file).
 export async function getSource(userId: string, id: string): Promise<SourceView> {
-  const { fileKey: _key, contentHash: _hash, ...rest } = await requireSource(userId, id);
+  const {
+    fileKey: _key,
+    contentHash: _hash,
+    ...rest
+  } = await requireSource(userId, id, getDb(), true);
   return rest;
 }
 
@@ -456,16 +474,41 @@ export async function removeSource(
     if (existing.kind !== "note") await summarizeWhenSettled(tx, existing.notebookId);
     return deleted.fileKey;
   });
-  if (fileKey) await removeFile(storage, fileKey);
+  if (fileKey) await removeUnreferencedFiles(storage, [fileKey]);
 }
 
-// After the commit, so a rollback never loses a file its row still names. A file that
-// can't be removed is only logged: the source is gone either way.
-export async function removeFile(storage: Storage, key: string): Promise<void> {
+/**
+ * Removes the files of deleted sources that no source names any more. A copy of a
+ * notebook (src/lib/notebooks/copy.ts) names the same files as the original, so deleting
+ * either must leave the files the other still uses. After the commit that deleted the
+ * rows, so a rollback never loses a file its row still names; of two deletes of the last
+ * two names, the later one sees neither row and removes the file. A file that can't be
+ * removed, or a check that fails, is only logged (a file kept is a leak, not a loss).
+ */
+export async function removeUnreferencedFiles(
+  storage: Storage,
+  keys: readonly string[],
+): Promise<void> {
+  if (keys.length === 0) return;
+  let named: Set<string | null>;
   try {
-    await storage.remove(key);
+    const rows = await getDb()
+      .select({ key: source.fileKey })
+      .from(source)
+      .where(inArray(source.fileKey, [...keys]));
+    named = new Set(rows.map((row) => row.key));
   } catch (error) {
-    console.error("Could not remove a source's file:", error);
+    console.error("Could not check whether a source's file is still used:", error);
+    return;
+  }
+  for (const key of keys) {
+    if (named.has(key)) continue;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one file after another, few at once
+      await storage.remove(key);
+    } catch (error) {
+      console.error("Could not remove a source's file:", error);
+    }
   }
 }
 

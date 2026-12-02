@@ -6,6 +6,9 @@ import { getDb, schema } from "@/lib/db";
 
 import { createTestUser } from "../../../test/users";
 
+import { ensureExampleOwner } from "@/lib/examples/seed";
+import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
+
 import { LimitError, MESSAGES } from "./errors";
 import { admitAiRequest, DAY_MS, quotasFor, takeQuota, userTier } from "./limits";
 
@@ -124,5 +127,19 @@ describe("admitAiRequest", () => {
       budget: { ...ROOMY, daily: 0 },
     }).catch((e) => e);
     expect(error).toMatchObject({ kind: "budget", message: MESSAGES.budget });
+  });
+});
+
+describe("the example notebooks' owner", () => {
+  test("has no rates or daily counts: the seed runs as the operator", async () => {
+    await ensureExampleOwner();
+    const window = { max: 0, windowMs: DAY_MS, message: "No more" };
+    await takeQuota(EXAMPLE_OWNER_ID, "audio", window);
+    await admitAiRequest(EXAMPLE_OWNER_ID, "sources", { requestsPerMinute: 0 });
+    const counted = await getDb()
+      .select()
+      .from(schema.quotaEvent)
+      .where(eq(schema.quotaEvent.userId, EXAMPLE_OWNER_ID));
+    expect(counted).toEqual([]);
   });
 });

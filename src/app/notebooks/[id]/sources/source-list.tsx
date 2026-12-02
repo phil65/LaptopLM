@@ -112,7 +112,7 @@ export function SourceList({
 }
 
 function SelectAll() {
-  const { data, notebookId, saveSelection: select } = useWorkspace();
+  const { data, notebookId, readOnly, saveSelection: select } = useWorkspace();
   const id = useId();
   // Only ready sources and notes are searched, so only they count; "select all" sets every
   // one, so one that becomes ready later follows the choice (data.ts).
@@ -135,7 +135,12 @@ function SelectAll() {
         </Label>
         {/* In a box like the rows' own, so the checkboxes line up. */}
         <div className="flex size-9 items-center justify-center">
-          <Checkbox id={id} checked={checked} onCheckedChange={toggle} />
+          <Checkbox
+            id={id}
+            checked={checked}
+            onCheckedChange={toggle}
+            disabled={readOnly}
+          />
         </div>
       </div>
     </div>
@@ -143,7 +148,7 @@ function SelectAll() {
 }
 
 function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void }) {
-  const { mutate, saveSelection: select } = useWorkspace();
+  const { mutate, readOnly, saveSelection: select } = useWorkspace();
   const [dialog, setDialog] = useState<SourceDialog | null>(null);
   const [retrying, startRetry] = useTransition();
   const describedBy = useId();
@@ -208,40 +213,45 @@ function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void 
           {source.status === "processing" && ", processing"}
           {failed && ", failed"}
         </span>
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
-              aria-label={`Actions for ${source.title}`}
-            >
-              <Ellipsis />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {/* The job may still name it from its page (src/lib/sources/queries.ts,
+        {!readOnly && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
+                aria-label={`Actions for ${source.title}`}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {/* The job may still name it from its page (src/lib/sources/queries.ts,
                 renameSource). */}
-            <DropdownMenuItem disabled={pending} onSelect={() => setDialog("rename")}>
-              <Pencil />
-              Rename
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setDialog("note")}>
-              <NotebookPen />
-              {source.note ? "Edit note" : "Add note"}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => setDialog("remove")}>
-              <Trash2 />
-              Remove
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <DropdownMenuItem disabled={pending} onSelect={() => setDialog("rename")}>
+                <Pencil />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setDialog("note")}>
+                <NotebookPen />
+                {source.note ? "Edit note" : "Add note"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("remove")}
+              >
+                <Trash2 />
+                Remove
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <div className="flex size-9 shrink-0 items-center justify-center">
           <Checkbox
             checked={source.selected}
             onCheckedChange={(checked) => toggle(checked === true)}
-            disabled={source.status !== "ready"}
+            disabled={readOnly || source.status !== "ready"}
             aria-label={`Use ${source.title}`}
           />
         </div>
@@ -251,19 +261,23 @@ function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void 
           <p className="min-w-0 flex-1 text-xs text-destructive">
             {source.error ?? "This source couldn't be read."}
           </p>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={retry}
-            disabled={retrying}
-            aria-label={`Retry ${source.title}`}
-          >
-            <RotateCw />
-            Retry
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={retry}
+              disabled={retrying}
+              aria-label={`Retry ${source.title}`}
+            >
+              <RotateCw />
+              Retry
+            </Button>
+          )}
         </div>
       )}
-      <SourceDialogs source={source} open={dialog} onOpenChange={setDialog} />
+      {!readOnly && (
+        <SourceDialogs source={source} open={dialog} onOpenChange={setDialog} />
+      )}
     </li>
   );
 }

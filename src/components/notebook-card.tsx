@@ -34,11 +34,23 @@ export type NotebookCardData = {
   sourceCount: number;
 };
 
-export function NotebookCard({ notebook }: { notebook: NotebookCardData }) {
+// An example (`example`): read-only for the user, so no menu; marked as an example.
+export function NotebookCard({
+  notebook,
+  example = false,
+}: {
+  notebook: NotebookCardData;
+  example?: boolean;
+}) {
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
 
   return (
     <div className="group relative">
+      {example && (
+        <span className="pointer-events-none absolute top-3 right-3 rounded-full border bg-background px-2 py-0.5 text-xs text-muted-foreground">
+          Example
+        </span>
+      )}
       <Link
         href={`/notebooks/${notebook.id}`}
         className="flex h-44 flex-col rounded-2xl border bg-card p-4 transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -57,39 +69,46 @@ export function NotebookCard({ notebook }: { notebook: NotebookCardData }) {
 
       {/* Outside the link: a button inside an <a> is invalid and would navigate. Not
           modal, so the dialog it opens gets the focus and pointer events cleanly. */}
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="absolute top-2 right-2 rounded-full"
-            aria-label={`Actions for ${notebook.title}`}
-          >
-            <Ellipsis />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => setDialog("rename")}>
-            <Pencil />
-            Rename
-          </DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}>
-            <Trash2 />
-            Delete
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {!example && (
+        <>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="absolute top-2 right-2 rounded-full"
+                aria-label={`Actions for ${notebook.title}`}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setDialog("rename")}>
+                <Pencil />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("delete")}
+              >
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-      <RenameDialog
-        notebook={notebook}
-        open={dialog === "rename"}
-        onOpenChange={(open) => setDialog(open ? "rename" : null)}
-      />
-      <DeleteDialog
-        notebook={notebook}
-        open={dialog === "delete"}
-        onOpenChange={(open) => setDialog(open ? "delete" : null)}
-      />
+          <RenameDialog
+            notebook={notebook}
+            open={dialog === "rename"}
+            onOpenChange={(open) => setDialog(open ? "rename" : null)}
+          />
+          <DeleteDialog
+            notebook={notebook}
+            open={dialog === "delete"}
+            onOpenChange={(open) => setDialog(open ? "delete" : null)}
+          />
+        </>
+      )}
     </div>
   );
 }

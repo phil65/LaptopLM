@@ -6,7 +6,12 @@ import { z } from "zod";
 import { getDb, schema } from "@/lib/db";
 import { cleanText } from "@/lib/ingest/extract/meta";
 import { enqueue, type Tx } from "@/lib/jobs/queue";
-import { lockNotebook, NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import {
+  lockNotebook,
+  NotFoundError,
+  requireNotebook,
+  requireReadableNotebook,
+} from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 import {
@@ -105,9 +110,13 @@ function toView(row: schema.StudioOutput): StudioOutputView {
 
 const outputId = z.uuid();
 
-// The output, if it is in one of the user's notebooks; missing and someone else's look
-// the same.
-async function requireOutput(userId: string, id: string): Promise<schema.StudioOutput> {
+// The output, if it is in one of the user's notebooks (or, `readable`, in an example);
+// missing and someone else's look the same.
+async function requireOutput(
+  userId: string,
+  id: string,
+  readable = false,
+): Promise<schema.StudioOutput> {
   const parsed = outputId.safeParse(id);
   if (!parsed.success) throw new StudioOutputNotFoundError();
   const [row] = await getDb()
@@ -116,7 +125,7 @@ async function requireOutput(userId: string, id: string): Promise<schema.StudioO
     .where(eq(studioOutput.id, parsed.data));
   if (!row) throw new StudioOutputNotFoundError();
   try {
-    await requireNotebook(userId, row.notebookId);
+    await (readable ? requireReadableNotebook : requireNotebook)(userId, row.notebookId);
   } catch (error) {
     if (error instanceof NotFoundError) throw new StudioOutputNotFoundError();
     throw error;
@@ -234,12 +243,12 @@ export async function createStudioOutput(
   });
 }
 
-/** The notebook's outputs, newest first, without their content. */
+/** The notebook's outputs (an example's too), newest first, without their content. */
 export async function listStudioOutputs(
   userId: string,
   notebookId: string,
 ): Promise<StudioOutputListEntry[]> {
-  const owned = await requireNotebook(userId, notebookId);
+  const owned = await requireReadableNotebook(userId, notebookId);
   const { content: _, ...columns } = getTableColumns(studioOutput);
   const rows = await getDb()
     .select(columns)
@@ -261,7 +270,7 @@ export async function getStudioOutput(
   userId: string,
   id: string,
 ): Promise<StudioOutputView> {
-  return toView(await requireOutput(userId, id));
+  return toView(await requireOutput(userId, id, true));
 }
 
 /**

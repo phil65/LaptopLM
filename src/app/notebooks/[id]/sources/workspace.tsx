@@ -46,6 +46,9 @@ export type AddTab = "upload" | "websites" | "text";
 
 type Workspace = {
   notebookId: string;
+  // An example the user doesn't own: everything that changes it is hidden (the server
+  // refuses it anyway); "Make a copy" instead.
+  readOnly: boolean;
   limits: Limits;
   data: PanelData;
   // The list couldn't be loaded (the notebook is gone, the server is down).
@@ -76,11 +79,13 @@ const PARALLEL_UPLOADS = 3;
 
 export function NotebookWorkspace({
   notebookId,
+  readOnly = false,
   initial,
   limits,
   children,
 }: {
   notebookId: string;
+  readOnly?: boolean;
   initial: PanelData;
   limits: Limits;
   children: ReactNode;
@@ -222,6 +227,7 @@ export function NotebookWorkspace({
   const value = useMemo(
     () => ({
       notebookId,
+      readOnly,
       limits,
       data,
       loadError: error as Error | undefined,
@@ -235,6 +241,7 @@ export function NotebookWorkspace({
     }),
     [
       notebookId,
+      readOnly,
       limits,
       data,
       error,

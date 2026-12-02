@@ -15,7 +15,11 @@ import { z } from "zod";
 import { getDb, schema, type Db } from "@/lib/db";
 import { enqueueIngest } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
-import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
+import {
+  NotFoundError,
+  requireNotebook,
+  requireReadableNotebook,
+} from "@/lib/notebooks/access";
 import { fileSource, sniffFile, type SniffedType } from "@/lib/sniff";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
@@ -478,7 +482,7 @@ function notFound(): Response {
 }
 
 // GET /api/files/[sourceId], after the session check: the file of a source in one of the
-// user's notebooks, as a download. Stored files come from anyone, so they are never shown
+// user's notebooks or an example, as a download. Stored files come from anyone, so they are never shown
 // inline under our origin: `attachment`, and `nosniff` so the browser keeps the type.
 export async function fileResponse(
   userId: string,
@@ -501,7 +505,7 @@ export async function fileResponse(
   // none of this route's business.
   if (row?.kind !== "file" || !row.fileKey) return notFound();
   try {
-    await requireNotebook(userId, row.notebookId);
+    await requireReadableNotebook(userId, row.notebookId);
   } catch (error) {
     if (error instanceof NotFoundError) return notFound();
     throw error;

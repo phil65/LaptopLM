@@ -7,16 +7,18 @@
 // is Bun-only (Bun.sql). And the web server, which needs the database's URL, starts
 // before globalSetup runs.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { E2E_EXAMPLE } from "../e2e/example-notebook";
 import { convertResponse, json, startDoclerMock } from "../test/docler-mock";
 
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
 import { runMigrations } from "@/lib/db/migrate";
+import { seedExample, waitUntilSettled } from "@/lib/examples/seed";
 
 // The server to create the database on: DATABASE_URL's (CI's service), else compose.dev.yml's.
 const serverUrl =
@@ -84,6 +86,22 @@ function startWorker(env: Record<string, string>): ChildProcess {
   return child;
 }
 
+// The run's example notebook, through the seed's own code; the worker ingests it.
+async function seedE2eExample(): Promise<void> {
+  await seedExample(E2E_EXAMPLE, {
+    download: () => Promise.reject(new Error("No network in the E2E run")),
+    localFile: () => Promise.resolve(null),
+    repoFile: (path) => readFile(path, "utf8"),
+    log: () => {},
+  });
+  const settled = await waitUntilSettled(E2E_EXAMPLE.id, {
+    timeoutMs: 60_000,
+    pollMs: 200,
+  });
+  if (!settled)
+    throw new Error("The E2E example notebook wasn't ingested within a minute");
+}
+
 // SIGTERM, as compose stops it: it releases its job and exits. Killed if it hangs.
 async function stopWorker(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -134,13 +152,14 @@ try {
   const url = databaseUrl(serverUrl, name);
   process.env.DATABASE_URL = url;
   await runMigrations();
-  await closeDb();
   worker = startWorker({
     DATABASE_URL: url,
     STORAGE_DIR: storageDir,
     AI_MOCK: "1",
     DOCLER_URL: docler.url,
   });
+  await seedE2eExample();
+  await closeDb();
   status = await runPlaywright({
     E2E_DATABASE_URL: url,
     E2E_STORAGE_DIR: storageDir,

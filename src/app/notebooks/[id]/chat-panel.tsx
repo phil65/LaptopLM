@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
 
 import { setChatDraft } from "./chat-draft";
+import { MakeCopyButton, READ_ONLY_HINT } from "./make-copy-button";
 import { onAsk } from "./chat/ask";
 import { ChatInput } from "./chat/chat-input";
 import { Answer, AnswerError, Question, Waiting } from "./chat/conversation";
@@ -59,7 +60,9 @@ function readyCount(data: PanelData): number {
   return sources + notes;
 }
 
-function blockedHint(data: PanelData, count: number): string | null {
+function blockedHint(data: PanelData, count: number, readOnly: boolean): string | null {
+  // An example: the chat route refuses it (it's not the user's notebook).
+  if (readOnly) return READ_ONLY_HINT;
   if (count > 0) return null;
   if (data.sources.length === 0 && data.notes.length === 0) {
     return "Add a source to ask about it.";
@@ -78,7 +81,7 @@ const STORED_COPY_WAITS = [300, 1000, 3000];
 const PINNED_PX = 80;
 
 export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[] }) {
-  const { notebookId, data } = useWorkspace();
+  const { notebookId, readOnly, data } = useWorkspace();
   const { notebook } = data;
   const transport = useMemo(
     () =>
@@ -107,7 +110,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   });
   const busy = status === "submitted" || status === "streaming";
   const count = readyCount(data);
-  const hint = blockedHint(data, count);
+  const hint = blockedHint(data, count, readOnly);
 
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -170,6 +173,10 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   // Asked from elsewhere on the page (./chat/ask.ts): sent, or when it can't be yet (an
   // answer is being written, nothing is ticked) left in the input.
   const asked = useEffectEvent((question: string) => {
+    if (readOnly) {
+      toast.info(READ_ONLY_HINT);
+      return;
+    }
     if (send(question)) return;
     try {
       setChatDraft(notebookId, question);
@@ -189,7 +196,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
     >
       <div className="flex h-11 shrink-0 items-center gap-2 border-b pr-2 pl-5">
         <h2 className="text-sm font-medium">Chat</h2>
-        {messages.length > 0 && (
+        {messages.length > 0 && !readOnly && (
           <ClearChat
             notebookId={notebookId}
             disabled={busy}
@@ -253,14 +260,22 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
           )}
         </div>
       </div>
-      <ChatInput
-        notebookId={notebookId}
-        sourceCount={count}
-        hint={hint}
-        busy={busy}
-        onSend={send}
-        onStop={() => void stopAnswer()}
-      />
+      {readOnly ? (
+        // In place of the prompt box: an example is read, not asked.
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t px-4 py-3 text-center text-sm text-muted-foreground sm:px-6">
+          <span>{READ_ONLY_HINT}</span>
+          <MakeCopyButton notebookId={notebookId} variant="outline" />
+        </div>
+      ) : (
+        <ChatInput
+          notebookId={notebookId}
+          sourceCount={count}
+          hint={hint}
+          busy={busy}
+          onSend={send}
+          onStop={() => void stopAnswer()}
+        />
+      )}
     </section>
   );
 }

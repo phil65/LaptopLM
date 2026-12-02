@@ -62,7 +62,7 @@ export function SourceView({
   target?: PassageTarget | null;
   onBack: () => void;
 }) {
-  const { notebookId, data: panel, mutate: refreshList } = useWorkspace();
+  const { notebookId, readOnly, data: panel, mutate: refreshList } = useWorkspace();
   // The list polls while anything is pending; the view reloads when the list's copy of
   // its source changes (ready, failed, renamed), so it needn't poll itself. One key, not
   // one per state: a key per state would keep what an earlier reload got under a state it
@@ -151,7 +151,7 @@ export function SourceView({
             <span className="truncate">{page}</span>
           </p>
         )}
-        {data && !gone && (
+        {data && !gone && !readOnly && (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -248,10 +248,12 @@ export function SourceView({
                 <p className="min-w-0 flex-1">
                   {data.error ?? "This source couldn't be read."}
                 </p>
-                <Button variant="outline" size="xs" onClick={retry} disabled={retrying}>
-                  <RotateCw />
-                  Retry
-                </Button>
+                {!readOnly && (
+                  <Button variant="outline" size="xs" onClick={retry} disabled={retrying}>
+                    <RotateCw />
+                    Retry
+                  </Button>
+                )}
               </div>
             )}
 
@@ -269,13 +271,20 @@ export function SourceView({
                   <ul aria-label="Topics" className="flex flex-wrap gap-2">
                     {data.topics.map((topic) => (
                       <li key={topic}>
-                        <button
-                          type="button"
-                          onClick={() => askAbout(topic)}
-                          className="rounded-full border bg-background px-3 py-1 text-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                        >
-                          {topic}
-                        </button>
+                        {/* A topic asks the chat about it; an example has no chat. */}
+                        {readOnly ? (
+                          <span className="block rounded-full border bg-background px-3 py-1 text-xs">
+                            {topic}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => askAbout(topic)}
+                            className="rounded-full border bg-background px-3 py-1 text-xs transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                          >
+                            {topic}
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -300,7 +309,7 @@ export function SourceView({
         )}
       </div>
 
-      {data && (
+      {data && !readOnly && (
         <SourceDialogs
           source={data}
           open={dialog}

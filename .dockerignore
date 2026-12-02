@@ -5,6 +5,12 @@
 **/.env*
 **/.data
 docs
+# The repository's own documents the example notebook "Cloning software" is made of
+# (src/lib/examples/definitions.ts; a test checks the two lists agree).
+!docs/specs/2026-12-01-laptoplm-design.md
+!docs/research/2026-12-01-notebooklm.md
+!docs/reviews/2026-12-01-spec.md
+!docs/reviews/2026-12-01-m0-task-0.4.md
 test-results
 playwright-report
 **/*.log

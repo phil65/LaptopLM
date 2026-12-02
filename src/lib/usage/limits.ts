@@ -4,6 +4,7 @@ import { and, asc, count, eq, gt, lt, sql } from "drizzle-orm";
 
 import { getDb, schema, type Db } from "@/lib/db";
 import { limitsEnv, quotasEnv } from "@/lib/env";
+import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
 
 import { checkBudget, type BudgetLimits } from "./budget";
 import { LimitError, MESSAGES } from "./errors";
@@ -91,8 +92,8 @@ const KEEP_MS = 2 * 24 * 60 * 60_000;
 
 /**
  * Counts one `kind` for the user, if fewer than `max` were counted in the window; throws
- * a LimitError otherwise. In `tx` (the work it counts, so a failed one isn't counted) or
- * its own transaction. Under a per-user, per-kind advisory lock: concurrent takes count
+ * a LimitError otherwise (never for the examples' owner). In `tx` (the work it counts,
+ * so a failed one isn't counted) or its own transaction. Under a per-user, per-kind advisory lock: concurrent takes count
  * one after the other.
  */
 export async function takeQuota(
@@ -101,6 +102,9 @@ export async function takeQuota(
   window: QuotaWindow,
   tx?: Tx,
 ): Promise<void> {
+  // The example notebooks' owner is the operator's seed (src/lib/examples), not a user:
+  // no rates and no daily counts, or seeding three notebooks would hit them halfway.
+  if (userId === EXAMPLE_OWNER_ID) return;
   if (!tx) {
     return getDb().transaction((own) => takeQuota(userId, kind, window, own));
   }

@@ -53,6 +53,8 @@ export type OutputActions = {
   onRename: (entry: StudioOutputListEntry, title: string) => Promise<boolean>;
   onDelete: (entry: StudioOutputListEntry) => Promise<boolean>;
   retrying: ReadonlySet<string>;
+  // An example's: opened only, no Retry and no menu.
+  readOnly?: boolean;
 };
 
 export function OutputList({
@@ -79,6 +81,7 @@ function OutputRow({
   onRename,
   onDelete,
   retrying,
+  readOnly = false,
 }: OutputActions & { entry: StudioOutputListEntry; now: Date | null }) {
   const describedBy = useId();
   const [dialog, setDialog] = useState<OpenDialog>(null);
@@ -129,7 +132,7 @@ function OutputRow({
         <span id={describedBy} className="sr-only">
           {failed ? `Failed: ${line}` : line}
         </span>
-        {failed && (
+        {failed && !readOnly && (
           <Button
             variant="ghost"
             size="sm"
@@ -142,29 +145,34 @@ function OutputRow({
             Retry
           </Button>
         )}
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="mr-1 shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
-              aria-label={`Actions for ${entry.title}`}
-            >
-              <Ellipsis />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={active} onSelect={() => setDialog("rename")}>
-              <Pencil />
-              Rename
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}>
-              <Trash2 />
-              Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {!readOnly && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="mr-1 shrink-0 rounded-full opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100"
+                aria-label={`Actions for ${entry.title}`}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={active} onSelect={() => setDialog("rename")}>
+                <Pencil />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog("delete")}
+              >
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
       <RenameDialog
         entry={entry}

@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { requireUser } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/notebooks/access";
+import { copyNotebook } from "@/lib/notebooks/copy";
 import { LimitError } from "@/lib/usage/errors";
 import {
   createNotebook,
@@ -72,6 +73,27 @@ export async function createNotebookAction(): Promise<ActionResult> {
   }
   revalidatePath("/");
   redirect(`/notebooks/${notebook.id}`);
+}
+
+const copyInput = z.object({ id: z.string() });
+
+// "Make a copy" of an example (or of one's own notebook): redirects to the copy.
+export async function copyNotebookAction(input: unknown): Promise<ActionResult> {
+  const user = await requireUser();
+  const parsed = copyInput.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+  let copy;
+  try {
+    copy = await copyNotebook(user.id, parsed.data.id);
+  } catch (error) {
+    // The copy counts against the user's notebooks, as a new one does.
+    if (error instanceof LimitError) return { ok: false, error: error.message };
+    if (!(error instanceof NotFoundError)) throw error;
+    revalidatePath("/");
+    return { ok: false, error: NOT_FOUND, notFound: true };
+  }
+  revalidatePath("/");
+  redirect(`/notebooks/${copy.id}`);
 }
 
 export async function renameNotebookAction(input: unknown): Promise<ActionResult> {

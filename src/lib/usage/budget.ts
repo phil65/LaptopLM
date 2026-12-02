@@ -4,6 +4,7 @@ import { and, eq, gte, sql, type SQL } from "drizzle-orm";
 
 import { getDb, schema, type Db } from "@/lib/db";
 import { quotasEnv } from "@/lib/env";
+import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
 
 import { LimitError, MESSAGES } from "./errors";
 
@@ -78,7 +79,10 @@ export async function spentToday(
   return { total: row?.total ?? 0, user: row?.user ?? 0 };
 }
 
-type Tier = { known: boolean; guest: boolean };
+// `exempt`: the example notebooks' owner (the operator's seed, src/lib/examples): its
+// calls count to the day's total and are recorded under it, but it has no share of its
+// own, so seeding the examples isn't cut off halfway by a user's limit.
+type Tier = { known: boolean; guest: boolean; exempt: boolean };
 
 // In a reservation's transaction the user's row is held (FOR KEY SHARE) until the insert
 // commits: a guest deleted at that moment (signing in) waits, rather than the insert
@@ -88,15 +92,19 @@ async function tierOf(
   userId: string | null,
   hold = false,
 ): Promise<Tier> {
-  if (userId === null) return { known: false, guest: false };
+  if (userId === null) return { known: false, guest: false, exempt: false };
   const query = tx
     .select({ isAnonymous: schema.user.isAnonymous })
     .from(schema.user)
     .where(eq(schema.user.id, userId));
   const [row] = await (hold ? query.for("key share") : query);
   return row
-    ? { known: true, guest: row.isAnonymous === true }
-    : { known: false, guest: false };
+    ? {
+        known: true,
+        guest: row.isAnonymous === true,
+        exempt: userId === EXAMPLE_OWNER_ID,
+      }
+    : { known: false, guest: false, exempt: false };
 }
 
 // The refusal for `spent` plus `cost` more, if any. `cost` 0: whether anything is left.
@@ -109,7 +117,7 @@ function refusal(
   const over = (total: number, limit: number) =>
     cost === 0 ? total >= limit : total + cost > limit;
   if (over(spent.total, limits.daily)) return new LimitError("budget", MESSAGES.budget);
-  if (!tier.known) return undefined;
+  if (!tier.known || tier.exempt) return undefined;
   const share = tier.guest ? limits.guestDaily : limits.userDaily;
   if (over(spent.user, share)) {
     return new LimitError("spend", tier.guest ? MESSAGES.guestSpend : MESSAGES.userSpend);
