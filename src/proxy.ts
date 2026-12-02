@@ -1,6 +1,14 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 
+import {
+  HOST_COOKIE_PREFIX,
+  LEGACY_SESSION_COOKIE,
+  LEGACY_SESSION_COOKIE_UNTIL,
+  SESSION_COOKIE,
+  SESSION_MAX_AGE_SECONDS,
+} from "@/lib/auth/cookies";
+
 // Reachable signed out: the sign-in page, Better Auth's routes (OAuth callbacks), the
 // health check, Next's assets and static files by extension (`public/`). A dotted route
 // like /notebooks/v1.0 stays protected, and so does everything under /api/ and
@@ -42,14 +50,47 @@ export function signedOutAction(
   return "redirect";
 }
 
+// A session cookie under its name from before AUTH-6 (src/lib/auth/cookies.ts) moves to
+// the current one: in this request's headers, for the page or route behind the proxy,
+// and in the browser. Until LEGACY_SESSION_COOKIE_UNTIL; null when there's nothing to do.
+export function moveLegacySessionCookie(
+  request: NextRequest,
+  now: number = Date.now(),
+): NextResponse | null {
+  if (now >= LEGACY_SESSION_COOKIE_UNTIL) return null;
+  const legacy = request.cookies.get(LEGACY_SESSION_COOKIE)?.value;
+  if (!legacy || request.cookies.has(SESSION_COOKIE)) return null;
+  // Appended, the others byte for byte (Better Auth reads only the current name). The
+  // value as Better Auth wrote it: URI-encoded (Next decoded it).
+  const headers = new Headers(request.headers);
+  const cookie = `${SESSION_COOKIE}=${encodeURIComponent(legacy)}`;
+  headers.set("cookie", `${request.headers.get("cookie")}; ${cookie}`);
+  const response = NextResponse.next({ request: { headers } });
+  const attributes = {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+  } as const;
+  response.cookies.set(SESSION_COOKIE, legacy, {
+    ...attributes,
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  });
+  response.cookies.set(LEGACY_SESSION_COOKIE, "", { ...attributes, maxAge: 0 });
+  return response;
+}
+
 // Only whether a session cookie exists (no database here): a stale or forged one gets
 // through, and the page's requireUser() turns it away.
 export function proxy(request: NextRequest) {
-  // Finds the cookie under its plain and its __Secure- (HTTPS) name.
-  const hasCookie = getSessionCookie(request) !== null;
+  // Finds the cookie under its plain (HTTP), its __Host- (HTTPS) and its old __Secure-
+  // name.
+  const hasCookie =
+    getSessionCookie(request) !== null ||
+    getSessionCookie(request, { cookiePrefix: HOST_COOKIE_PREFIX }) !== null;
   switch (signedOutAction(request.method, request.nextUrl.pathname, hasCookie)) {
     case "pass":
-      return NextResponse.next();
+      return moveLegacySessionCookie(request) ?? NextResponse.next();
     case "unauthorized":
       return NextResponse.json({ error: "unauthorized" }, { status: 401 });
     case "redirect": {

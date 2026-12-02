@@ -20,6 +20,9 @@ for (const path of ["/sign-in", "/"]) {
     expect(headers["permissions-policy"]).toBe(
       "camera=(), microphone=(), geolocation=()",
     );
+    expect(headers["cross-origin-opener-policy"]).toBe("same-origin");
+    // Nothing that names the framework (security review M7, OUTPUT-6).
+    expect(headers["x-powered-by"]).toBeUndefined();
   });
 }
 

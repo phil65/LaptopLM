@@ -17,7 +17,7 @@ export const schemas = {
     STORAGE_DIR: z.string().min(1).default("./.data/files"),
   }),
   auth: z.object({
-    // Signs session cookies and encrypts OAuth tokens: `openssl rand -hex 32`.
+    // Signs session cookies and the OAuth state: `openssl rand -hex 32`.
     BETTER_AUTH_SECRET: z.string().min(32),
     // The public origin (OAuth callbacks, trusted origins): https://laptoplm.phil65.cloud.
     BETTER_AUTH_URL: z.url({ protocol: /^https?$/ }),

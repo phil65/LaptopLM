@@ -59,6 +59,9 @@ export function securityHeaders({ dev }: { dev: boolean }): HeaderEntry[] {
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     { key: "X-Content-Type-Options", value: "nosniff" },
     { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+    // A page that opens ours (or that ours opens) gets no handle on it. Free here: GitHub
+    // sign-in is a full-page redirect, not a popup (security review M7, OUTPUT-6).
+    { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
   ];
 }
 

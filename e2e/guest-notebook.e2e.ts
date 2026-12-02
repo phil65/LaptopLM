@@ -13,6 +13,14 @@ function nextActionResponse(page: Page) {
 }
 
 test("a guest creates, renames and deletes a notebook", async ({ page }) => {
+  // Better Auth's route lets only the endpoints the UI uses through (src/lib/auth/guard.ts):
+  // the UI's own calls all get through.
+  const authCalls: string[] = [];
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (!pathname.startsWith("/api/auth/")) return;
+    authCalls.push(`${response.request().method()} ${pathname} ${response.status()}`);
+  });
   await page.goto("/");
   await expect(page).toHaveURL("/sign-in");
   await clickWhenHydrated(page.getByRole("button", { name: "Try as guest" }));
@@ -71,6 +79,22 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await page.goBack();
   await expect(page).toHaveURL("/sign-in");
   await expect(page.getByRole("button", { name: "Try as guest" })).toBeVisible();
+  expect(authCalls).toEqual([
+    "POST /api/auth/sign-in/anonymous 200",
+    "POST /api/auth/sign-out 200",
+  ]);
+});
+
+test("Sign in with GitHub leaves for GitHub with a state", async ({ page }) => {
+  // GitHub itself isn't reached: where the browser is sent is what's checked.
+  await page.route("https://github.com/**", (route) =>
+    route.fulfill({ contentType: "text/plain", body: "GitHub" }),
+  );
+  await page.goto("/sign-in");
+  await clickWhenHydrated(page.getByRole("button", { name: "Sign in with GitHub" }));
+  await expect(page).toHaveURL(
+    /^https:\/\/github\.com\/login\/oauth\/authorize\?.*state=/,
+  );
 });
 
 test("a failed GitHub sign-in comes back with a message", async ({ page }) => {

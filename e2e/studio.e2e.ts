@@ -171,6 +171,7 @@ test("over the cap on outputs in progress, the panel says so", async ({ page }) 
 
 test("an output deleted elsewhere: opening it goes back, and the list drops it (review 3.5)", async ({
   page,
+  baseURL,
 }) => {
   const notebookId = await guestNotebook(page);
   const { studio } = panels(page);
@@ -187,7 +188,10 @@ test("an output deleted elsewhere: opening it goes back, and the list drops it (
   // Deleted in another tab.
   const list = await page.request.get(`/api/notebooks/${notebookId}/studio/outputs`);
   const [output] = (await list.json()) as { id: string }[];
-  const deleted = await page.request.delete(`/api/studio-outputs/${output!.id}`);
+  // With the Origin a browser adds (src/lib/auth/session.ts, requireSameOrigin).
+  const deleted = await page.request.delete(`/api/studio-outputs/${output!.id}`, {
+    headers: { origin: baseURL! },
+  });
   expect(deleted.status()).toBe(204);
 
   await row.getByRole("button", { name: "Mock title", exact: true }).click();

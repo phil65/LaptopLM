@@ -44,18 +44,34 @@ export async function requireApiUser(): Promise<Session["user"] | Response> {
 // a page elsewhere could send one with the cookie in an older or unusual browser. Our
 // origin is BETTER_AUTH_URL's, not the request's Host (a proxy may rewrite it, and the
 // client controls it). Browsers send Origin with every POST; without it Sec-Fetch-Site
-// speaks for the browser. A request with neither isn't from a browser (curl, a script),
-// and so carries no cookie a foreign page could have made it send.
+// speaks for the browser, and without both the Referer (as Better Auth's own check
+// does). A request with none of them is refused when it carries a cookie: that's the
+// browser (or a header-stripping proxy) this check is for, and every such route needs
+// the session cookie anyway (security review M7, Gemini auth #5). Without a cookie it
+// isn't a browser's on a user's behalf (curl, a script); the session check answers it.
 // `const refused = requireSameOrigin(request); if (refused) return refused;`
 export function requireSameOrigin(
   request: Request,
   ownOrigin: string = new URL(authEnv().BETTER_AUTH_URL).origin,
 ): Response | null {
   const origin = request.headers.get("origin");
+  if (origin !== null) return origin === ownOrigin ? null : forbidden();
   const site = request.headers.get("sec-fetch-site");
-  const allowed =
-    origin === null ? site === null || site === "same-origin" : origin === ownOrigin;
-  if (allowed) return null;
+  if (site !== null) return site === "same-origin" ? null : forbidden();
+  const referer = request.headers.get("referer");
+  if (referer !== null) return refererOrigin(referer) === ownOrigin ? null : forbidden();
+  return request.headers.has("cookie") ? forbidden() : null;
+}
+
+function refererOrigin(referer: string): string | null {
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return null;
+  }
+}
+
+function forbidden(): Response {
   return Response.json(
     { error: "forbidden", message: "Cross-origin requests are not allowed" },
     { status: 403 },

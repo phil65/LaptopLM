@@ -3,5 +3,19 @@
 # installed by hand (copy, `caddy validate`, `systemctl reload caddy`), not by deploy.sh.
 laptoplm.phil65.cloud {
 	encode zstd gzip
+	# HTTPS only, also on a first visit typed without the scheme once seen (security
+	# review M7, AUTH-6, OUTPUT-3). No includeSubDomains: the other phil65.cloud hosts
+	# aren't this app's to decide.
+	header Strict-Transport-Security "max-age=31536000"
+	# Bodies capped before the app reads them (AUTH-2, LIMITS-7). Better Auth's endpoints
+	# take a few hundred bytes (the app caps them at 16 KiB too: src/lib/auth/guard.ts).
+	# The largest body elsewhere is an upload: USER_MAX_UPLOAD_MB (50 MiB) plus the
+	# multipart overhead (64 KiB, src/lib/sources/files.ts). Raise it with that setting.
+	request_body /api/auth/* {
+		max_size 16KiB
+	}
+	request_body {
+		max_size 52MiB
+	}
 	reverse_proxy 127.0.0.1:3100
 }

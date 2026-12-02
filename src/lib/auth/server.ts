@@ -11,8 +11,14 @@ import { authEnv, type AuthEnv } from "@/lib/env";
 import { moveGuestData } from "@/lib/notebooks/link";
 
 import { ALREADY_SIGNED_IN } from "./codes";
+import { cookieOptions } from "./cookies";
 
 const HOUR = 60 * 60;
+
+// GitHub's tokens are only needed during the callback (Better Auth reads the profile
+// with them in memory); the app never calls GitHub afterwards, so they aren't stored
+// (security review M7, AUTH I-3). Also when a sign-in updates the account.
+const NO_TOKENS = { accessToken: null, refreshToken: null, idToken: null };
 
 // "Try as guest" from a stale /sign-in tab would replace a signed-in account's session
 // with a new, empty guest. The anonymous plugin refuses guests only; this refuses the
@@ -52,7 +58,16 @@ export function authOptions(env: AuthEnv, db: Db) {
       },
     },
     hooks: { before: refuseGuestOverAccount },
+    databaseHooks: {
+      account: {
+        // Merged into the row Better Auth writes.
+        create: { before: async () => ({ data: NO_TOKENS }) },
+        update: { before: async () => ({ data: NO_TOKENS }) },
+      },
+    },
     advanced: {
+      // `__Host-` session cookies over HTTPS (./cookies.ts).
+      ...cookieOptions(env.BETTER_AUTH_URL),
       ipAddress: {
         // Caddy sets it to the connecting address and drops a client's own value; the app
         // port is reachable only through Caddy. Better Auth trusts a single-address header

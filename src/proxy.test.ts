@@ -109,15 +109,16 @@ describe("proxy", () => {
     expect(await response.json()).toEqual({ error: "unauthorized" });
   });
 
-  test.each(["better-auth.session_token", "__Secure-better-auth.session_token"])(
-    "lets a request with %s through",
-    (name) => {
-      const request = new NextRequest("http://localhost:3000/", {
-        headers: { cookie: `${name}=token` },
-      });
-      const response = proxy(request);
-      expect(response.headers.get("location")).toBeNull();
-      expect(response.headers.get("x-middleware-next")).toBe("1");
-    },
-  );
+  test.each([
+    "better-auth.session_token",
+    "__Host-better-auth.session_token",
+    "__Secure-better-auth.session_token",
+  ])("lets a request with %s through", (name) => {
+    const request = new NextRequest("http://localhost:3000/", {
+      headers: { cookie: `${name}=token` },
+    });
+    const response = proxy(request);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
 });

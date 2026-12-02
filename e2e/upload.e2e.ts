@@ -10,11 +10,16 @@ const PDF = Buffer.from(
 test("a guest uploads a PDF and downloads it; nobody else can", async ({
   page,
   browser,
+  baseURL,
 }) => {
   const notebookId = await guestNotebook(page);
   const uploadUrl = `/api/notebooks/${notebookId}/sources/upload`;
+  // What a browser adds to a POST from our page (Playwright's request doesn't): a request
+  // with the cookie and none of Origin, Sec-Fetch-Site or Referer is refused.
+  const headers = { origin: baseURL! };
 
   const created = await page.request.post(uploadUrl, {
+    headers,
     multipart: {
       file: {
         name: "Plate tectonics – Überblick.pdf",
@@ -36,6 +41,7 @@ test("a guest uploads a PDF and downloads it; nobody else can", async ({
   });
 
   const refused = await page.request.post(uploadUrl, {
+    headers,
     multipart: {
       file: {
         name: "slides.pptx",
@@ -82,6 +88,7 @@ test("a guest uploads a PDF and downloads it; nobody else can", async ({
   // The upload route isn't behind the proxy (src/proxy.ts, STREAMED_BODY): its own
   // session check answers.
   const anonymousUpload = await anonymous.request.post(uploadUrl, {
+    headers,
     multipart: { file: { name: "x.pdf", mimeType: "application/pdf", buffer: PDF } },
   });
   expect(anonymousUpload.status()).toBe(401);
@@ -96,6 +103,7 @@ test("a guest uploads a PDF and downloads it; nobody else can", async ({
   expect(theirs.status()).toBe(404);
   expect(await theirs.json()).toEqual({ error: "not-found", message: "File not found" });
   const theirUpload = await other.request.post(uploadUrl, {
+    headers,
     multipart: { file: { name: "x.pdf", mimeType: "application/pdf", buffer: PDF } },
   });
   expect(theirUpload.status()).toBe(404);
@@ -129,9 +137,11 @@ function largePdf(size: number): Buffer {
 test("uploads above 10 MB reach the route whole", async ({ page, baseURL }) => {
   const notebookId = await guestNotebook(page);
   const uploadUrl = `/api/notebooks/${notebookId}/sources/upload`;
+  const headers = { origin: baseURL! };
 
   const pdf = largePdf(15 * MB);
   const created = await page.request.post(uploadUrl, {
+    headers,
     multipart: { file: { name: "large.pdf", mimeType: "application/pdf", buffer: pdf } },
   });
   expect(created.status()).toBe(201);
@@ -142,6 +152,7 @@ test("uploads above 10 MB reach the route whole", async ({ page, baseURL }) => {
 
   // Above the cap, with a Content-Length: refused before the body is read.
   const tooLarge = await page.request.post(uploadUrl, {
+    headers,
     multipart: {
       file: {
         name: "too-large.pdf",
@@ -171,6 +182,7 @@ test("uploads above 10 MB reach the route whole", async ({ page, baseURL }) => {
   const init: RequestInit & { duplex: "half" } = {
     method: "POST",
     headers: {
+      ...headers,
       "content-type": `multipart/form-data; boundary=${boundary}`,
       cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
     },

@@ -79,6 +79,14 @@ describe("requireSameOrigin", () => {
     ["no Origin, cross-site", { "sec-fetch-site": "cross-site" }],
     // A sibling subdomain is same-site, not same-origin.
     ["no Origin, same-site", { "sec-fetch-site": "same-site" }],
+    // Neither, as from an old browser or through a proxy that strips them, with the
+    // cookie (security review M7, Gemini auth #5): Referer speaks, or nothing does.
+    [
+      "only a Referer from elsewhere",
+      { referer: "https://evil.example/page", cookie: "s=1" },
+    ],
+    ["only a malformed Referer", { referer: "not a url", cookie: "s=1" }],
+    ["no browser headers, with a cookie", { cookie: "s=1" }],
   ])("refuses %s with a 403", async (_, headers) => {
     const result = requireSameOrigin(post(headers), OWN);
     expect(result).toBeInstanceOf(Response);
@@ -92,8 +100,10 @@ describe("requireSameOrigin", () => {
   test.each([
     ["our own origin", { origin: OWN }],
     ["no Origin, same-origin", { "sec-fetch-site": "same-origin" }],
-    // Neither header: not a browser, so no cookie a page elsewhere could have sent.
-    ["no browser headers at all", {}],
+    ["only our own Referer", { referer: `${OWN}/notebooks/x`, cookie: "s=1" }],
+    // No header and no cookie: not a browser on a user's behalf; the session check
+    // answers (401).
+    ["no browser headers and no cookie", {}],
   ])("accepts %s", (_, headers) => {
     expect(requireSameOrigin(post(headers), OWN)).toBeNull();
   });
