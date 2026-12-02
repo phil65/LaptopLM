@@ -2,6 +2,8 @@ import "server-only";
 
 import { BodyTooLargeError, readCappedBody } from "@/lib/http/body";
 
+import { movedSessionCookie } from "./cookies";
+
 // In front of Better Auth's catch-all route (src/app/api/auth/[...all]/route.ts). Better
 // Auth serves every endpoint of its core and plugins there, most of which the app never
 // calls: /update-user would store a name of any length (loaded with every session after
@@ -39,12 +41,24 @@ export function isAllowedAuthRequest(method: string, pathname: string): boolean 
 type Handler = (request: Request) => Promise<Response>;
 
 /** `handler` for the allowed requests only, each with its body read under the cap. */
-export function guardAuthHandler(handler: Handler): Handler {
+export function guardAuthHandler(
+  handler: Handler,
+  // The clock for the old cookie's move (tests).
+  now: () => number = Date.now,
+): Handler {
   return async (request) => {
     if (!isAllowedAuthRequest(request.method, new URL(request.url).pathname)) {
       return Response.json({ error: "not-found" }, { status: 404 });
     }
-    if (request.method === "GET") return handler(request);
+    // A session cookie under its old name (./cookies.ts) is read under the current one:
+    // these routes aren't behind the proxy, which moves it in the browser. Not set here:
+    // Better Auth sets (or, signing out, clears) the current one itself.
+    const moved = movedSessionCookie(request.headers.get("cookie"), now());
+    const headers = new Headers(request.headers);
+    if (moved) headers.set("cookie", moved.header);
+    if (request.method === "GET") {
+      return handler(moved ? new Request(request, { headers }) : request);
+    }
     let body: Uint8Array<ArrayBuffer>;
     try {
       body = await readCappedBody(request, MAX_AUTH_BODY_BYTES);
@@ -56,7 +70,6 @@ export function guardAuthHandler(handler: Handler): Handler {
       );
     }
     // The body is read now; Better Auth gets it from a request of its own.
-    const headers = new Headers(request.headers);
     headers.delete("transfer-encoding");
     headers.set("content-length", String(body.byteLength));
     return handler(

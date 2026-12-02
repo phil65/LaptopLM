@@ -85,6 +85,13 @@
       "when": 1796182944520,
       "tag": "0011_black_juggernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796202005796,
+      "tag": "0012_drop-oauth-tokens",
+      "breakpoints": true
     }
   ]
 }

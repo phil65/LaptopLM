@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   HOST_COOKIE_PREFIX,
   LEGACY_SESSION_COOKIE,
-  LEGACY_SESSION_COOKIE_UNTIL,
+  movedSessionCookie,
   SESSION_COOKIE,
   SESSION_MAX_AGE_SECONDS,
 } from "@/lib/auth/cookies";
@@ -52,19 +52,15 @@ export function signedOutAction(
 
 // A session cookie under its name from before AUTH-6 (src/lib/auth/cookies.ts) moves to
 // the current one: in this request's headers, for the page or route behind the proxy,
-// and in the browser. Until LEGACY_SESSION_COOKIE_UNTIL; null when there's nothing to do.
+// and in the browser. Null when there's nothing to move.
 export function moveLegacySessionCookie(
   request: NextRequest,
   now: number = Date.now(),
 ): NextResponse | null {
-  if (now >= LEGACY_SESSION_COOKIE_UNTIL) return null;
-  const legacy = request.cookies.get(LEGACY_SESSION_COOKIE)?.value;
-  if (!legacy || request.cookies.has(SESSION_COOKIE)) return null;
-  // Appended, the others byte for byte (Better Auth reads only the current name). The
-  // value as Better Auth wrote it: URI-encoded (Next decoded it).
+  const moved = movedSessionCookie(request.headers.get("cookie"), now);
+  if (!moved) return null;
   const headers = new Headers(request.headers);
-  const cookie = `${SESSION_COOKIE}=${encodeURIComponent(legacy)}`;
-  headers.set("cookie", `${request.headers.get("cookie")}; ${cookie}`);
+  headers.set("cookie", moved.header);
   const response = NextResponse.next({ request: { headers } });
   const attributes = {
     httpOnly: true,
@@ -72,12 +68,21 @@ export function moveLegacySessionCookie(
     sameSite: "lax",
     path: "/",
   } as const;
-  response.cookies.set(SESSION_COOKIE, legacy, {
+  // Next encodes the value again.
+  response.cookies.set(SESSION_COOKIE, safeDecode(moved.value), {
     ...attributes,
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
   response.cookies.set(LEGACY_SESSION_COOKIE, "", { ...attributes, maxAge: 0 });
   return response;
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 // Only whether a session cookie exists (no database here): a stale or forged one gets

@@ -6,6 +6,8 @@ import { NextRequest } from "next/server";
 import { getDb, schema } from "@/lib/db";
 import { moveLegacySessionCookie } from "@/proxy";
 
+import { guardAuthHandler } from "./guard";
+
 import {
   LEGACY_SESSION_COOKIE,
   LEGACY_SESSION_COOKIE_UNTIL,
@@ -146,6 +148,30 @@ describe("the move from the old cookie name", () => {
       headers: new Headers({ cookie: browserCookie }),
     });
     expect(again?.user.id).toBe(userId);
+  });
+
+  test("a session cookie under the old name twice moves neither (one came from elsewhere)", async () => {
+    const { value } = await legacyCookie();
+    const request = new NextRequest(`${HTTPS}/`, {
+      headers: {
+        cookie: `${LEGACY_SESSION_COOKIE}=${value}; ${LEGACY_SESSION_COOKIE}=tossed.value`,
+      },
+    });
+    expect(moveLegacySessionCookie(request, LEGACY_SESSION_COOKIE_UNTIL - 1)).toBeNull();
+  });
+
+  test("signing out with only the old cookie (a tab from before the deploy) revokes the session", async () => {
+    const { userId, value } = await legacyCookie();
+    const guarded = guardAuthHandler(auth.handler, () => LEGACY_SESSION_COOKIE_UNTIL - 1);
+    const current = new Headers({ cookie: `${SESSION_COOKIE}=${value}` });
+    expect((await auth.api.getSession({ headers: current }))?.user.id).toBe(userId);
+
+    const response = await guarded(
+      post(HTTPS, "/sign-out", {}, `${LEGACY_SESSION_COOKIE}=${value}`),
+    );
+    expect(response.status).toBe(200);
+    // Revoked in the database: the old cookie, moved again later, signs nobody in.
+    expect(await auth.api.getSession({ headers: current })).toBeNull();
   });
 
   test("nothing moves with the current cookie present, without the old one, or after the date", async () => {
