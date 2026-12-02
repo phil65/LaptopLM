@@ -6,6 +6,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
+import { aroundNextSelect } from "../../../test/races";
 import { createTestUser } from "../../../test/users";
 
 import { getDb, schema } from "@/lib/db";
@@ -672,6 +673,62 @@ describe("no needless re-summaries", () => {
     });
   });
 
+  test("a newer summary written between the check and the write isn't marked ready (review, 3)", async () => {
+    const { notebook } = await summarized();
+    await addSource(notebook.id, { title: "Broken", status: "failed" });
+    await trigger(notebook.id);
+    const job = await claimSummary(notebook.id);
+    // Right after the job read the basis: a run for other sources wrote and then failed
+    // for good (its sources gone again meanwhile).
+    aroundNextSelect(schema.notebook, "after", () =>
+      getDb()
+        .update(schema.notebook)
+        .set({ summary: "About more.", summaryBasis: "other", summaryStatus: "failed" })
+        .where(eq(schema.notebook.id, notebook.id)),
+    );
+    const { calls, generate } = model();
+    const outcome = await runJob(job, {
+      registry: createRegistry([createNotebookSummaryJob({ generate })]),
+      signal: new AbortController().signal,
+    });
+    expect(outcome).toBe("done");
+    expect(calls).toEqual([]);
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: "About more.",
+      summaryStatus: "failed",
+    });
+  });
+
+  test("the same, while the summary is pending: a run is queued that summarizes anew", async () => {
+    const { notebook } = await summarized();
+    await addSource(notebook.id, { title: "Broken", status: "failed" });
+    await trigger(notebook.id);
+    const job = await claimSummary(notebook.id);
+    aroundNextSelect(schema.notebook, "after", () =>
+      getDb()
+        .update(schema.notebook)
+        .set({ summary: "About more.", summaryBasis: "other" })
+        .where(eq(schema.notebook.id, notebook.id)),
+    );
+    expect(
+      await runJob(job, {
+        registry: createRegistry([
+          createNotebookSummaryJob({ generate: model().generate }),
+        ]),
+        signal: new AbortController().signal,
+      }),
+    ).toBe("done");
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("pending");
+
+    const { calls, generate } = model();
+    expect(await summarize(notebook.id, generate)).toBe("done");
+    expect(calls).toHaveLength(1);
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: ANSWER.summary,
+      summaryStatus: "ready",
+    });
+  });
+
   test("nothing ready clears the basis with the summary", async () => {
     const { notebook } = await summarized();
     await getDb()
@@ -794,6 +851,11 @@ describe("cleaning", () => {
     expect(cleanNotebookTitle("")).toBeNull();
     expect(cleanNotebookTitle(undefined)).toBeNull();
     expect(cleanNotebookTitle("Untitled notebook")).toBeNull();
+    // Quotes only go as one enclosing pair (review of this package, 5).
+    expect(cleanNotebookTitle('"Alpha" and "Beta"')).toBe('"Alpha" and "Beta"');
+    expect(cleanNotebookTitle('"Quantum Computing".')).toBe("Quantum Computing");
+    expect(cleanNotebookTitle('""')).toBeNull();
+    expect(cleanNotebookTitle("…")).toBeNull();
   });
 
   test("one emoji, else null", () => {
@@ -866,6 +928,21 @@ describe("cleaning", () => {
       "Die Quellen des Nils waren lange unbekannt. Speke fand eine. Andere widersprachen.",
       // Too short to be a whole sentence: an abbreviation cut it.
       "These sources describe Dr. Smith's work on plates. It is new. It is good.",
+      // The segmenter ends a "sentence" at an abbreviation or an ordinal (review of
+      // this package, 1): the cut would land inside a sentence, or a bold term.
+      "These sources examine the history of the **U.S. Constitution** and federal power. It outlines checks. It lists balances.",
+      "These sources describe the [U.S. Tax Code](https://evil.example/x) in detail. Second sentence. Third sentence.",
+      "Diese Quellen untersuchen die Geschichte im 19. Jahrhundert und ihre Folgen. Zweiter Satz. Dritter Satz.",
+      "These sources describe the work of the late Prof. Lehmann on plates. It is new. It is good.",
+      // Subjects with such names (review of this package, 4).
+      "Die Materialien sind hitzebeständig und leicht zu verarbeiten. Sie halten lange. Sie sind billig.",
+      "Die Sammlung umfasst mehr als 2.000 Gemälde aus dem Barock. Sie ist alt. Sie ist groß.",
+      "Die Artikel bilden die Grundlage des Grundgesetzes. Sie sind alt. Sie gelten.",
+      "Die Quellen liefern täglich tausende Liter Thermalwasser. Es ist warm. Es heilt.",
+      "The 1945 documents reveal key negotiations at Yalta. Stalin insisted. Churchill gave way.",
+      "The collection includes over 4,000 paintings in Florence. Most are old. Some are new.",
+      "These materials are widely used in aerospace engineering. They are light. They are strong.",
+      "The readings are elevated across all coastal stations. Levels rose. Alarms went off.",
       "Plate tectonics explains earthquakes. These sources agree. Plates move.",
     ]) {
       expect(withoutMetaOpening(text)).toBe(text);

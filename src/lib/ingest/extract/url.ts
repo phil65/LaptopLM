@@ -280,19 +280,23 @@ function createTurndown(base: string): TurndownService {
 
 // A page's own navigation that Readability kept with the article, as Turndown wrote it: a
 // paragraph at the very start made of nothing but links with short texts, side by side
-// or between separators (arXiv: "[View PDF](…) [HTML (experimental)](…)"). Conservative:
+// or between pipes (arXiv: "[View PDF](…) [HTML (experimental)](…)"). Conservative:
 // two links at least (one alone may be the article's title or a reference), each text a
 // menu item's (a few words), at most the first three such paragraphs, never all of the
-// text. A link text may hold Turndown's escapes; a target with parentheses doesn't match,
-// and its paragraph stays.
+// text. Not between dots or commas: a byline of linked names looks like that (review of
+// this package, 7). A link text may hold Turndown's escapes; a target with parentheses
+// doesn't match, and its paragraph stays. Only short paragraphs are looked at: a menu row
+// is, and a long one of brackets would make the link pattern quadratic (review, 2).
 const NAV_LINK = /\[((?:\\.|[^\]\\\n])+)\]\((?:[^()\s\\]|\\.)+\)/g;
-const NAV_SEPARATORS = /^[\s|·•]*$/;
+const NAV_SEPARATORS = /^[\s|]*$/;
+const MAX_NAV_BLOCK = 1000;
 const MAX_NAV_TEXT = 40;
 const MAX_NAV_WORDS = 4;
 const MAX_NAV_BLOCKS = 3;
 const BLOCK_END = /\n[ \t]*\n\s*/g;
 
 function isNavigation(block: string): boolean {
+  if (block.length > MAX_NAV_BLOCK) return false;
   const links = Array.from(block.matchAll(NAV_LINK), (match) =>
     match[1]!.replaceAll(/\\(.)/g, "$1").trim(),
   );

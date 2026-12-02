@@ -211,32 +211,53 @@ export function cleanEmoji(value: string): string | null {
 // like "provided", the sources by some name, maybe "together", then a verb that says what
 // they do. The verb keeps a subject that merely has such a name ("The sources of the
 // Nile…", "The documents released in 2016…"). English and German, the sources' usual
-// languages; "the" only with a word that marks the sources as given, or with a noun no
-// subject is likely to be called alone.
-const META_VERBS = String.raw`(?:explor|examin|discuss|describ|cover|provid|present|offer|focus|detail|address|deal|cent(?:er|re)|outlin|highlight|delv|investigat|analy[sz]|trac|compil|consist|compris|span|includ|concern|revolv|introduc|review|survey|look|rang|bring|draw|paint|giv|shed|touch|illuminat|captur|collect|gather|contain|featur|form|tell|show|reveal|demonstrat|emphasi[sz]|underscor|are\b|is\b)\p{L}*`;
-const META_NOUNS = String.raw`(?:sources?|texts?|documents?|materials?|excerpts?|articles?|papers?|readings?|notebook|collection|compilation|selection)`;
-const GIVEN = String.raw`(?:provided|given|selected|uploaded|attached|following|accompanying|above|combined|various|several|two|three|four|five|six|seven|eight|nine|ten|\d+)`;
-const META_EN = new RegExp(
-  String.raw`^(?:(?:taken together|together|collectively|overall),?\s+)?` +
-    String.raw`(?:(?:this|these|all|both)\s+(?:${GIVEN}\s+){0,2}|the\s+(?:${GIVEN}\s+){1,2}|the\s+(?=(?:sources|excerpts|notebook|collection|readings)\b))` +
-    String.raw`(?:(?:collection|set|selection|compilation|body|group)\s+of\s+(?:[\p{L}-]+\s+){0,2}?)?` +
-    String.raw`${META_NOUNS}` +
-    String.raw`(?:,?\s+(?:here|provided|together|collectively|taken together|all|combined|presented|at hand),?)*\s+` +
-    META_VERBS,
-  "iu",
-);
-const META_DE = new RegExp(
+// languages. Strict on purpose (review of this package, 4): "this"/"these" with names a
+// subject rarely has at a text's start ("These materials are…" stays); "the" only with a
+// word that marks the sources as given ("The provided texts…"), or with "sources" or
+// "excerpts" and a verb of describing; German only with "diese", "alle", "beide" or with
+// such a word ("Die vorliegenden Texte…", not "Die Sammlung umfasst…").
+const DESCRIBE = String.raw`(?:explor|examin|discuss|describ|cover|provid|present|offer|focus|detail|address|deal|cent(?:er|re)|outlin|highlight|delv|investigat|analy[sz]|trac|compil|consist|compris|span|includ|concern|revolv|introduc|review|survey|look|rang|bring|draw|paint|giv|shed|touch|illuminat|captur|collect|gather|contain|featur|tell|show|reveal|demonstrat|emphasi[sz]|underscor)\p{L}*`;
+const DESCRIBE_OR_BE = String.raw`(?:${DESCRIBE}|are\b|is\b)`;
+const NOUNS = String.raw`(?:sources?|texts?|documents?|excerpts?|articles?|papers?|readings?|notebook|collection|compilation|selection)`;
+const MARKED = String.raw`(?:provided|given|selected|uploaded|attached|following|accompanying|above)`;
+const COUNTED = String.raw`(?:${MARKED}|combined|various|several|two|three|four|five|six|seven|eight|nine|ten|\d+)`;
+const LEAD = String.raw`^(?:(?:taken together|together|collectively|overall),?\s+)?`;
+const COLLECTION = String.raw`(?:(?:collection|set|selection|compilation|body|group)\s+of\s+(?:[\p{L}-]+\s+){0,2}?)?`;
+const TAIL = String.raw`(?:,?\s+(?:here|provided|together|collectively|taken together|all|combined|presented|at hand),?)*\s+`;
+const META = [
+  String.raw`${LEAD}(?:this|these|all|both)\s+(?:${COUNTED}\s+){0,2}${COLLECTION}${NOUNS}${TAIL}${DESCRIBE_OR_BE}`,
+  String.raw`${LEAD}the\s+(?:${MARKED}\s+){1,2}${COLLECTION}(?:${NOUNS}|materials?)${TAIL}${DESCRIBE_OR_BE}`,
+  String.raw`${LEAD}the\s+(?:sources|excerpts)${TAIL}${DESCRIBE}`,
   String.raw`^(?:(?:zusammen|zusammengenommen|insgesamt),?\s+)?` +
-    String.raw`(?:diese|die|alle|beide)\s+(?:(?:vorliegenden|bereitgestellten|ausgewählten|hochgeladenen|folgenden|angegebenen|genannten)\s+)?` +
+    String.raw`(?:(?:diese|alle|beide)\s+(?:vorliegenden\s+|bereitgestellten\s+|ausgewählten\s+|hochgeladenen\s+|folgenden\s+|angegebenen\s+|genannten\s+)?|die\s+(?:vorliegenden|bereitgestellten|ausgewählten|hochgeladenen|folgenden|angegebenen|genannten)\s+)` +
     String.raw`(?:sammlung\s+(?:von|aus)\s+(?:[\p{L}-]+\s+)?)?` +
-    String.raw`(?:quellen|texte|dokumente|materialien|auszüge|sammlung|artikel)` +
+    String.raw`(?:quellen|texte|dokumente|auszüge|sammlung|artikel)` +
     String.raw`(?:,?\s+(?:hier|zusammen|gemeinsam|insgesamt),?)*\s+` +
     String.raw`(?:behandel|beschreib|untersuch|befass|beleucht|thematisier|erläuter|biet|geb|zeig|diskutier|stell|dokumentier|erklär|dreh|umfass|enthalt|enthält|liefer|konzentrier|widm|bild|sind\b|ist\b|geh)\p{L}*`,
-  "iu",
-);
+].map((pattern) => new RegExp(pattern, "iu"));
+
 // Fewer words than this, and the "sentence" likely ended at an abbreviation ("Dr.").
 const MIN_META_WORDS = 5;
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+// The segmenter ends a "sentence" after any period before a capital ("the U.S.
+// Constitution", "im 19. Jahrhundert", "Prof. Lehmann"): a real end has a word of two
+// lowercase letters at least before it, and no abbreviation (review of this package, 1).
+const SENTENCE_END = /(\p{L}+)[*_"'”’»)]*[.!?]+[*_"'”’»)]*\s*$/u;
+const ABBREVIATIONS = new Set(
+  "prof dr mr mrs ms st jr sr vs etc ca approx bzw vgl usw nr bd jh hrsg inkl ggf evtl".split(
+    " ",
+  ),
+);
+
+function endsSentence(segment: string): boolean {
+  const word = SENTENCE_END.exec(segment)?.[1];
+  if (!word || !/\p{Ll}{2}$/u.test(word) || ABBREVIATIONS.has(word.toLowerCase())) {
+    return false;
+  }
+  // A cut through emphasis or a link would leave half of its syntax behind.
+  const stars = segment.match(/\*/g)?.length ?? 0;
+  return stars % 2 === 0 && !/[[\]`]/.test(segment);
+}
 
 /**
  * The text without its first sentence when that one is about the sources rather than
@@ -247,8 +268,8 @@ export function withoutMetaOpening(text: string): string {
   const [first, ...rest] = Array.from(sentences.segment(text), (part) => part.segment);
   if (first === undefined) return text;
   const plain = first.replaceAll(/[*_]/g, "").trim();
-  if (!META_EN.test(plain) && !META_DE.test(plain)) return text;
-  if (plain.split(/\s+/).length < MIN_META_WORDS) return text;
+  if (!META.some((pattern) => pattern.test(plain))) return text;
+  if (plain.split(/\s+/).length < MIN_META_WORDS || !endsSentence(first)) return text;
   if (rest.filter((part) => part.trim() !== "").length < 2) return text;
   return rest.join("").trim();
 }
@@ -275,8 +296,9 @@ function cleanSummaryMarkdown(value: string): string {
   }
 }
 
-// A title wrapped in quotes as a whole ("…", “…”, «…»): the quotes go, inner ones stay.
-const WRAPPED = /^["'“”‘’«»„](.+)["'“”‘’«»]$/u;
+// A title wrapped in quotes as a whole ("…", “…”, «…»), with none inside: the quotes go.
+// '"Alpha" and "Beta"' isn't wrapped (review of this package, 5).
+const WRAPPED = /^["'“”‘’«»„]([^"'“”‘’«»„]+)["'“”‘’«»]$/u;
 
 /**
  * The model's title as plain text (it's shown as is, never as Markdown): one printable
@@ -293,6 +315,7 @@ export function cleanNotebookTitle(value: string | undefined): string | null {
     .replace(/^#{1,6} +/, "")
     .replace(/^(?:notebook )?title: */i, "")
     .trim();
+  text = text.replace(/\.+$/, "").trim();
   text = (WRAPPED.exec(text)?.[1] ?? text).replace(/\.+$/, "").trim();
   const points = Array.from(text);
   if (points.length > MAX_NOTEBOOK_TITLE) {
@@ -302,7 +325,11 @@ export function cleanNotebookTitle(value: string | undefined): string | null {
       .replace(/[\s,;:.\-–—]+$/u, "")
       .trim();
   }
-  if (text === "" || text.toLowerCase() === schema.DEFAULT_NOTEBOOK_TITLE.toLowerCase()) {
+  // Nothing to read: empty, or only quotes and punctuation.
+  if (
+    !/[\p{L}\p{N}]/u.test(text) ||
+    text.toLowerCase() === schema.DEFAULT_NOTEBOOK_TITLE.toLowerCase()
+  ) {
     return null;
   }
   return text;
@@ -340,17 +367,26 @@ async function write(
   notebookId: string,
   used: SummarySource[],
   values: Written,
-  suggested: { emoji?: string | null; title?: string | null } = {},
+  options: {
+    emoji?: string | null;
+    title?: string | null;
+    // The kept summary's basis, as read before the lock: another run may have written a
+    // summary of other sources since (review of this package, 3).
+    keeps?: string;
+  } = {},
 ): Promise<void> {
-  const { emoji = null, title = null } = suggested;
+  const { emoji = null, title = null, keeps } = options;
   await getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, notebookId))) return;
     const current = await readySources(tx, notebookId);
-    if (JSON.stringify(current) !== JSON.stringify(used)) {
-      const [row] = await tx
-        .select({ status: notebook.summaryStatus })
-        .from(notebook)
-        .where(eq(notebook.id, notebookId));
+    const [row] = await tx
+      .select({ status: notebook.summaryStatus, basis: notebook.summaryBasis })
+      .from(notebook)
+      .where(eq(notebook.id, notebookId));
+    const stale =
+      JSON.stringify(current) !== JSON.stringify(used) ||
+      (keeps !== undefined && row?.basis !== keeps);
+    if (stale) {
       if (row?.status === "pending") await summarizeWhenSettled(tx, notebookId);
       return;
     }
@@ -407,7 +443,7 @@ export function createNotebookSummaryJob(
       // failed, whose newer run was for sources that are gone again).
       const basis = summaryBasis(sources);
       if (current?.summary != null && current.summaryBasis === basis) {
-        await write(notebookId, sources, { summaryStatus: "ready" });
+        await write(notebookId, sources, { summaryStatus: "ready" }, { keeps: basis });
         return;
       }
       const askTitle = current?.title === schema.DEFAULT_NOTEBOOK_TITLE;

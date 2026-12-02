@@ -348,7 +348,7 @@ describe("navigation left at the top", () => {
     expect(
       withoutLeadingNavigation(
         [
-          "[Home](https://a.example/) | [News](https://a.example/n) · [Sport](https://a.example/s)",
+          "[Home](https://a.example/) | [News](https://a.example/n) | [Sport](https://a.example/s)",
           "[Share](https://a.example/sh)  [Print](https://a.example/p)",
           abstract,
         ].join("\n\n"),
@@ -366,10 +366,26 @@ describe("navigation left at the top", () => {
       `[A survey of attention mechanisms in neural networks](https://a.example/1) [More](https://a.example/2)\n\n${abstract}`,
       // Links further down.
       `${abstract}\n\n[View PDF](https://a.example/p) [HTML](https://a.example/h)`,
+      // A byline of linked names between dots or commas (review of this package, 7).
+      `[Alice Smith](https://a.example/alice) · [Bob Jones](https://a.example/bob)\n\n${abstract}`,
+      `[Alice Smith](https://a.example/alice), [Bob Jones](https://a.example/bob)\n\n${abstract}`,
       // Nothing but links: never the whole text.
       "[View PDF](https://a.example/p) [HTML](https://a.example/h)",
     ]) {
       expect(withoutLeadingNavigation(markdown)).toBe(markdown);
+    }
+  });
+
+  test("a long first paragraph is no menu, and is looked at in linear time (review, 2)", () => {
+    for (const block of [
+      "\\[".repeat(100_000),
+      "[a](x".repeat(40_000),
+      "[".repeat(200_000),
+    ]) {
+      const markdown = `${block}\n\n${abstract}`;
+      const started = performance.now();
+      expect(withoutLeadingNavigation(markdown)).toBe(markdown);
+      expect(performance.now() - started).toBeLessThan(100);
     }
   });
 
