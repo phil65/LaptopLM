@@ -22,7 +22,7 @@ import {
   TOO_LONG,
   extract,
   documentTitle,
-  firstHeading,
+  earlyTitle,
   markdownTitle,
   pageCountOf,
 } from "./index";
@@ -549,11 +549,11 @@ describe("helpers", () => {
     expect(pageCountOf('<!-- docler:page_break {"next_page":9999999} -->')).toBeNull();
   });
 
-  test("firstHeading and markdownTitle", () => {
-    expect(firstHeading("Licence text.\n\n## Attention Is All You Need\n\nBody")).toBe(
+  test("earlyTitle and markdownTitle", () => {
+    expect(earlyTitle("Licence text.\n\n## Attention Is All You Need\n\nBody")).toBe(
       "Attention Is All You Need",
     );
-    expect(firstHeading(`${"x".repeat(4000)}\n# Late`)).toBeNull();
+    expect(earlyTitle(`${"x".repeat(4000)}\n# Late`)).toBeNull();
     expect(markdownTitle("\n# Title\ntext")).toBe("Title");
     expect(markdownTitle("text\n# Title")).toBeNull();
   });
