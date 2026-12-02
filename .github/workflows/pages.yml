@@ -20,7 +20,10 @@ jobs:
   deploy:
     runs-on: [self-hosted, laptoplm]
     timeout-minutes: 10
+    # Job permissions replace the workflow's: checkout of a private repository needs
+    # contents: read here too.
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
