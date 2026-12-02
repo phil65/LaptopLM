@@ -15,7 +15,13 @@ import {
   type AudioLanguage,
   type AudioLength,
 } from "./options";
-import { audioScriptSchema, SPEAKERS, type AudioScript, type ScriptLine } from "./script";
+import {
+  audioScriptSchema,
+  SPEAKERS,
+  type AudioScript,
+  type ScriptLine,
+  type Speaker,
+} from "./script";
 
 // The audio overview's script (the spec's Studio section, step 1): the hosts discuss the
 // notebook's sources in the chosen format, length and language. The sources are untrusted
@@ -39,25 +45,36 @@ export type ScriptOptions = {
 // No bounds in the model's schema: one overlong title or style would fail the whole call
 // (NoObjectGeneratedError). The prompt asks for the sizes; finishScript enforces them and
 // only then validates with the stored schema.
-const modelSchema = z.object({
-  title: z.string().describe("a short title for the episode, in the script's language"),
-  lines: z
-    .array(
-      z.object({
-        speaker: z
-          .enum(SPEAKERS)
-          .describe("host explains and leads, guest asks and reacts; The Brief: host"),
-        text: z
-          .string()
-          .describe("only the words spoken: no Markdown, stage directions or citations"),
-        style: z
-          .string()
-          .describe("how it is spoken, a few words like 'curious'; empty for neutral"),
-      }),
-    )
-    .describe("the script's turns in order"),
-});
-export type RawScript = z.output<typeof modelSchema>;
+// The Brief's schema allows only the host, so a model can't write it as a dialogue that
+// would then be read by one voice asking and answering itself.
+function modelSchema(format: AudioFormat): z.ZodType<RawScript> {
+  const speaker =
+    format === "brief"
+      ? z.enum(["host"]).describe("always host: one voice")
+      : z.enum(SPEAKERS).describe("host explains and leads, guest asks and reacts");
+  return z.object({
+    title: z.string().describe("a short title for the episode, in the script's language"),
+    lines: z
+      .array(
+        z.object({
+          speaker,
+          text: z
+            .string()
+            .describe(
+              "only the words spoken: no Markdown, stage directions or citations",
+            ),
+          style: z
+            .string()
+            .describe("how it is spoken, a few words like 'curious'; empty for neutral"),
+        }),
+      )
+      .describe("the script's turns in order"),
+  });
+}
+export type RawScript = {
+  title: string;
+  lines: { speaker: Speaker; text: string; style: string }[];
+};
 
 export type GenerateScript = (
   options: GenerateOptions & { schema: z.ZodType<RawScript> },
@@ -214,27 +231,39 @@ export function focusRequest(
   return cleanText(withoutBoundary(capped, boundary), MAX_CUSTOMIZE_CHARS);
 }
 
-const IMAGE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
-const LINK = /\[([^\]\n]*)\]\([^)\n]*\)/g;
-// Stage directions, sound cues and citation markers: [laughs], [2], [Musik].
+// A link's URL, with one level of parentheses (Wikipedia's "Python_(language)").
+const URL_PART = String.raw`\((?:[^()\s]|\([^()\s]*\))*\)`;
+const IMAGE = new RegExp(String.raw`!\[[^\[\]\n]*\]` + URL_PART, "g");
+// A citation as a link, [1](…) or [[1]](…): nothing of it is spoken.
+const CITATION_LINK = new RegExp(String.raw`\[\[?[\d\s,;–-]+\]?\]` + URL_PART, "g");
+const LINK = new RegExp(String.raw`\[([^\[\]\n]*)\]` + URL_PART, "g");
+// Stage directions, sound cues and citation markers: [laughs], [2], [Musik]. Square
+// brackets are never spoken.
 const BRACKETED = /\[[^\]\n]*\]|【[^】\n]*】/g;
-// (laughs), (pauses briefly), (lacht): one to three lowercase words. An aside in
-// parentheses with a capital, a digit or more words stays.
-const PAREN_DIRECTION =
-  /\(\s*\p{Ll}[\p{Ll}\p{M}'’-]*(?:[\s,]+\p{Ll}[\p{Ll}\p{M}'’-]*){0,2}\s*\)/gu;
-// SSML or HTML a model might write: <break time="1s"/>, <emphasis>.
-const TAG = /<\/?[a-z][^<>\n]{0,80}>/gi;
+// In parentheses a cue is told by its words, (laughs), (kurze Pause), (Lachen): short
+// asides are content, (not the mean), (pro Tag).
+const PARENTHESIZED = /\(([^()\n]{1,60})\)/g;
+const CUE =
+  /(?<!\p{L})(?:laugh|chuckl|giggl|sigh|paus|gasp|cough|sniff|smil|grinning|nods|nodding|whisper|throat|inhal|exhal|music|jingle|sfx|applau|silence|lach|kicher|seufz|räusper|schmunzel|flüster|nickt|grinst|atmet|musik|stille)/iu;
+const MAX_CUE_WORDS = 4;
+// SSML or HTML a model might write: <break time="1s"/>, <emphasis>. Named, so
+// vector<int> or x<y and y>z stay.
+const TAG =
+  /<\/?(?:break|emphasis|prosody|say-as|speak|voice|sub|phoneme|audio|mark|lang|p|s|b|i|u|em|strong|br|span)\b[^<>\n]{0,80}>/gi;
 const LINE_MARKUP = [
+  /^\s*([-*_])(?:\s*\1){2,}\s*$/gm, // rules, before bullets: "- - -" is one
   /^\s{0,3}#{1,6}\s+/gm, // headings
   /^\s{0,3}>\s?/gm, // quotes
   /^\s*[-*+•]\s+/gm, // bullets
-  /^\s*([-*_])(?:\s*\1){2,}\s*$/gm, // rules
 ];
 const NUMBERED = /^\s*\d{1,3}[.)]\s+/gm;
 const SPEAKER_LABEL = /^\s*(?:host|guest|speaker\s*\d?|sprecher(?:in)?\s*\d?)\s*:\s*/i;
 
 function stripMarkdown(text: string): string {
-  let result = text.replaceAll(IMAGE, " ").replaceAll(LINK, "$1");
+  let result = text
+    .replaceAll(IMAGE, " ")
+    .replaceAll(CITATION_LINK, " ")
+    .replaceAll(LINK, "$1");
   for (const pattern of LINE_MARKUP) result = result.replaceAll(pattern, "");
   // Numbered items only as a list: "5. Mai war…" opening a line is a date.
   if ((result.match(NUMBERED) ?? []).length > 1) result = result.replaceAll(NUMBERED, "");
@@ -250,11 +279,13 @@ export function spokenText(text: string): string {
   const stripped = stripMarkdown(text.toWellFormed())
     .replaceAll(TAG, " ")
     .replaceAll(BRACKETED, " ")
-    .replaceAll(PAREN_DIRECTION, " ")
+    .replaceAll(PARENTHESIZED, (aside, inner: string) =>
+      CUE.test(inner) && inner.trim().split(/\s+/).length <= MAX_CUE_WORDS ? " " : aside,
+    )
     .replace(SPEAKER_LABEL, "");
   const clean = cleanText(stripped, MAX_LINE) ?? "";
   // What a removed cue leaves: "Right [laughs], so" → "Right , so".
-  const tidy = clean.replaceAll(/\s+([,.;:!?])/g, "$1").replaceAll(/^[,.;:]\s*/g, "");
+  const tidy = clean.replaceAll(/\s+([,.;:!?])/g, "$1").replace(/^[\s,.;:!?…]+/u, "");
   return /[\p{L}\p{N}]/u.test(tidy) ? tidy : "";
 }
 
@@ -285,7 +316,8 @@ function capLines(
       plan.maxChars - total - line.style.length,
       language,
     );
-    if (text !== "") kept.push({ ...line, text });
+    // A cut can leave a fragment without words ("…"): nothing to speak.
+    if (/[\p{L}\p{N}]/u.test(text)) kept.push({ ...line, text });
     break;
   }
   return kept;
@@ -355,6 +387,7 @@ export async function generateAudioScript(
     focus: focus !== null,
   });
   const prompt = scriptPrompt(context, focus);
+  const schema = modelSchema(format);
 
   for (let attempt = 1; ; attempt++) {
     let raw: RawScript;
@@ -364,11 +397,20 @@ export async function generateAudioScript(
         model: "generate",
         instructions,
         prompt,
-        schema: modelSchema,
+        schema,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         abortSignal: AbortSignal.any([signal, AbortSignal.timeout(SCRIPT_TIMEOUT_MS)]),
       });
     } catch (error) {
+      // A safety refusal refuses the same sources again: the input's fault, not retried.
+      if (
+        !signal.aborted &&
+        NoObjectGeneratedError.isInstance(error) &&
+        error.finishReason === "content-filter"
+      ) {
+        console.warn("The audio script was refused by the content filter", error);
+        throw new JobError(MESSAGES.rejected, { retryable: false, cause: error });
+      }
       if (attempt < ATTEMPTS && invalidAnswer(error) && !signal.aborted) continue;
       throw modelFailure(error, MESSAGES, signal);
     }

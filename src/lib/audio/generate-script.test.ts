@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { APICallError } from "ai";
+import { APICallError, NoObjectGeneratedError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 
 import { createAi } from "@/lib/ai";
@@ -254,6 +254,47 @@ describe("spokenText", () => {
     );
   });
 
+  test("cues by their words, in any case; short asides stay (review 4.1 #1)", () => {
+    expect(spokenText("(Laughs) That's the median (not the mean).")).toBe(
+      "That's the median (not the mean).",
+    );
+    expect(spokenText("(kurze Pause) Genau (Lachen), fünf Milligramm (pro Tag).")).toBe(
+      "Genau, fünf Milligramm (pro Tag).",
+    );
+    expect(spokenText("[Musik] It triggers apoptosis (programmed cell death).")).toBe(
+      "It triggers apoptosis (programmed cell death).",
+    );
+    expect(spokenText("Right (chuckles softly), so (sighs) yes.")).toBe("Right, so yes.");
+  });
+
+  test("citation links go whole, URLs with parentheses too (review 4.1 #2)", () => {
+    expect(spokenText("Sales rose 20% [1](https://example.com).")).toBe(
+      "Sales rose 20%.",
+    );
+    expect(spokenText("The study [[1]](https://example.com), rates rose.")).toBe(
+      "The study, rates rose.",
+    );
+    expect(
+      spokenText(
+        "[Python](https://en.wikipedia.org/wiki/Python_(programming_language)) is",
+      ),
+    ).toBe("Python is");
+  });
+
+  test("only SSML and HTML tags go; rules before bullets; leading punctuation (review 4.1 #4, #6, #7)", () => {
+    expect(spokenText("std::vector<int> stores x<y and y>z")).toBe(
+      "std::vector<int> stores x<y and y>z",
+    );
+    expect(
+      spokenText('<emphasis>Wow</emphasis>, <prosody rate="slow">ok</prosody>'),
+    ).toBe("Wow, ok");
+    expect(spokenText("First point.\n- - -\nSecond point.")).toBe(
+      "First point. Second point.",
+    );
+    expect(spokenText("[laughs], [sighs], well, yes")).toBe("well, yes");
+    expect(spokenText("[pause]... And then it happened.")).toBe("And then it happened.");
+  });
+
   test("nothing spoken left: empty", () => {
     expect(spokenText("[laughs]")).toBe("");
     expect(spokenText("(sighs) …")).toBe("");
@@ -417,6 +458,39 @@ describe("generateAudioScript", () => {
     );
     expect(call.prompt).toBe(scriptPrompt(context, "Für Kinder."));
     expect(call.abortSignal).toBeInstanceOf(AbortSignal);
+  });
+
+  test("the Brief's schema allows only the host (review 4.1 #5)", async () => {
+    const { calls, generate } = scripted(conversation, conversation);
+    await generateAudioScript(options({ format: "brief" }), { generate });
+    await generateAudioScript(options(), { generate });
+    const [brief, deepDive] = calls.map((call) => call.schema);
+    const twoVoices = { title: "T", lines: [line("guest", "Hi.")] };
+    expect(brief!.safeParse(twoVoices).success).toBe(false);
+    expect(deepDive!.safeParse(twoVoices).success).toBe(true);
+  });
+
+  test("a content filter's refusal: not asked again, the input's fault (review 4.1 #3)", async () => {
+    const refusal = new NoObjectGeneratedError({
+      message: "No object generated",
+      response: { id: "r", timestamp: new Date(0), modelId: "m" },
+      usage: {
+        inputTokens: {
+          total: 0,
+          noCache: 0,
+          cacheRead: undefined,
+          cacheWrite: undefined,
+        },
+        outputTokens: { total: 0, text: 0, reasoning: undefined },
+      } as never,
+      finishReason: "content-filter",
+    });
+    const { calls, generate } = scripted(refusal, conversation);
+    const error = await generateAudioScript(options(), { generate }).catch((e) => e);
+    expect(error).toBeInstanceOf(JobError);
+    expect(error.message).toBe(MESSAGES.rejected);
+    expect(error.retryable).toBe(false);
+    expect(calls).toHaveLength(1);
   });
 
   test("an invalid answer is asked for once more", async () => {
