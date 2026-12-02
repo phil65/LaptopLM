@@ -1,7 +1,7 @@
 // What a model call costs, in US dollars (task 6.1). OpenRouter reports each call's cost
 // in its usage metadata, and that is taken when it is there; the table prices everything
-// else (Gemini directly: embeddings and speech; the language models with
-// LANGUAGE_PROVIDER=google) and every call's estimate before it is made.
+// else (Gemini directly: speech, and the language models and embeddings when their
+// provider is google) and every call's estimate before it is made.
 //
 // Prices per million tokens, as published on 2026-12-02: OpenRouter's models API
 // (https://openrouter.ai/api/v1/models) for the language models, Gemini's pricing page
@@ -33,7 +33,8 @@ export const TOKEN_PRICES: Record<string, TokenPrice[]> = {
   // The same on both.
   "gemini-3.5-flash-lite": [{ input: 0.3, output: 2.5 }],
   "gemini-3.1-flash-lite": [{ input: 0.25, output: 1.5 }],
-  // Embeddings: input only.
+  // Embeddings: input only. gemini-embedding-2 costs the same on OpenRouter (its models
+  // API, 2026-12-02).
   "gemini-embedding-2": [{ input: 0.2, output: 0 }],
   "gemini-embedding-001": [{ input: 0.15, output: 0 }],
   // Text in, audio out.

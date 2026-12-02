@@ -19,6 +19,7 @@ import { z } from "zod";
 
 import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
+import type { Meter } from "@/lib/usage/meter";
 
 import { createAi, createModels, openRouterModelId, type Models } from "./index";
 import { InvalidImageError, isImageRefusal } from "./image";
@@ -771,7 +772,7 @@ describe("real models", () => {
     expect(real.language.chat).toMatchObject({ provider: "google.generative-ai" });
   });
 
-  test("OpenRouter: the language models as google/<id>, embeddings still Gemini's", () => {
+  test("OpenRouter: the language models, the embeddings and the image as google/<id>", () => {
     const real = createModels(
       parseEnv("ai", schemas.ai, {
         LANGUAGE_PROVIDER: "openrouter",
@@ -787,9 +788,10 @@ describe("real models", () => {
     expect(real.language.fast).toMatchObject({ modelId: "google/gemini-3.5-flash-lite" });
     // An ID that names its vendor is taken as it is.
     expect(real.language.generate).toMatchObject({ modelId: "anthropic/some-model" });
+    // The embeddings follow the language models' provider.
     expect(real.embedding).toMatchObject({
-      provider: "google.generative-ai",
-      modelId: "gemini-embedding-2",
+      provider: "openrouter",
+      modelId: "google/gemini-embedding-2",
     });
     expect(real.speech).toMatchObject({
       provider: "google.generative-ai.speech",
@@ -819,6 +821,106 @@ describe("real models", () => {
       }),
     );
     expect(viaGoogle.image).toMatchObject({ provider: "google.generative-ai" });
+  });
+
+  test("EMBEDDING_PROVIDER picks the embeddings' provider alone", () => {
+    const keys = { GEMINI_API_KEY: "k", OPENROUTER_API_KEY: "or" };
+    const viaOpenRouter = createModels(
+      parseEnv("ai", schemas.ai, { ...keys, EMBEDDING_PROVIDER: "openrouter" }),
+    );
+    expect(viaOpenRouter.language.chat).toMatchObject({
+      provider: "google.generative-ai",
+    });
+    expect(viaOpenRouter.embedding).toMatchObject({
+      provider: "openrouter",
+      modelId: "google/gemini-embedding-2",
+      maxEmbeddingsPerCall: 100,
+    });
+    const viaGoogle = createModels(
+      parseEnv("ai", schemas.ai, {
+        ...keys,
+        LANGUAGE_PROVIDER: "openrouter",
+        EMBEDDING_PROVIDER: "google",
+      }),
+    );
+    expect(viaGoogle.embedding).toMatchObject({
+      provider: "google.generative-ai",
+      modelId: "gemini-embedding-2",
+    });
+  });
+
+  test("OpenRouter's embedding requests: batches of 100, 768 dimensions, the billed cost", async () => {
+    const requests: { url: string; headers: Headers; body: Record<string, unknown> }[] =
+      [];
+    const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      requests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body,
+      });
+      return Response.json({
+        object: "list",
+        model: "gemini-embedding-2",
+        provider: "Google AI Studio",
+        // A unit vector along the dimension its input names, scaled by 2.
+        data: body.input.map((value, index) => ({
+          object: "embedding",
+          index,
+          embedding: Array.from({ length: 768 }, (_, at) =>
+            at === Number(value) % 768 ? 2 : 0,
+          ),
+        })),
+        usage: {
+          prompt_tokens: body.input.length * 10,
+          total_tokens: body.input.length * 10,
+          cost: 0.001,
+        },
+      });
+    }) as typeof fetch;
+    const settled: { model: string; cost: number; inputTokens?: number }[] = [];
+    const meter: Meter = {
+      async start(call) {
+        return {
+          async settle(settlement) {
+            settled.push({ model: call.model, ...settlement });
+          },
+        };
+      },
+    };
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: fetchStub }), { meter });
+    const texts = Array.from({ length: 250 }, (_, index) => String(index));
+
+    const vectors = await ai.embedDocuments(texts);
+    const query = await ai.embedQuery("7");
+
+    expect(vectors.map((vector) => vector.indexOf(1))).toEqual(texts.map(Number));
+    expect(query[7]).toBe(1);
+    expect(requests.map((request) => (request.body.input as string[]).length)).toEqual([
+      100, 100, 50, 1,
+    ]);
+    for (const request of requests) {
+      expect(request.url).toBe("https://openrouter.ai/api/v1/embeddings");
+      expect(request.headers.get("authorization")).toBe("Bearer or-key");
+      expect(request.headers.get("x-openrouter-title")).toBe("LaptopLM");
+      expect(request.body).toMatchObject({
+        model: "google/gemini-embedding-2",
+        dimensions: 768,
+      });
+      expect(request.body).not.toHaveProperty("user");
+    }
+    // Each request settles with the cost OpenRouter billed, not the table's.
+    expect(settled).toEqual([
+      { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 1000 },
+      { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 1000 },
+      { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 500 },
+      { model: "google/gemini-embedding-2", cost: 0.001, inputTokens: 10 },
+    ]);
   });
 
   test("OpenRouter's image request: the images endpoint, our key, the bytes checked", async () => {

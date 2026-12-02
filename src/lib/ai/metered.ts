@@ -250,6 +250,21 @@ function languageMiddleware(meter: Meter, scope: Scope): LanguageModelMiddleware
   };
 }
 
+type EmbedResult = Awaited<ReturnType<EmbeddingModelV4["doEmbed"]>>;
+
+// OpenRouter's billed cost when it reports one, else the tokens at the table's price
+// (Gemini directly reports no usage for a single embedding: the estimate's count then).
+export function embeddingSettlement(
+  modelId: string,
+  result: Pick<EmbedResult, "usage" | "providerMetadata">,
+  estimatedTokens: number,
+): Settlement {
+  const inputTokens = result.usage?.tokens ?? estimatedTokens;
+  const cost =
+    openRouterCost(result.providerMetadata) ?? tokenCost(modelId, { inputTokens });
+  return { cost, inputTokens };
+}
+
 function embeddingMiddleware(meter: Meter, scope: Scope): EmbeddingModelMiddleware {
   return {
     specificationVersion: "v4",
@@ -263,10 +278,7 @@ function embeddingMiddleware(meter: Meter, scope: Scope): EmbeddingModelMiddlewa
         meter,
         { model: model.modelId, estimate, scope },
         async () => doEmbed(),
-        (result) => {
-          const inputTokens = result.usage?.tokens ?? tokens;
-          return { cost: tokenCost(model.modelId, { inputTokens }), inputTokens };
-        },
+        (result) => embeddingSettlement(model.modelId, result, tokens),
         (error) => failedSettlement(error, estimate),
       );
     },

@@ -122,7 +122,7 @@ describe("ai", () => {
         GEMINI_API_KEY: "key",
       }),
     ).toThrow(/OPENROUTER_API_KEY/);
-    // Embeddings and speech stay on Gemini: its key is required with OpenRouter too.
+    // Speech stays on Gemini: its key is required with OpenRouter too.
     expect(() =>
       parseEnv("ai", schemas.ai, {
         LANGUAGE_PROVIDER: "openrouter",
@@ -157,6 +157,28 @@ describe("ai", () => {
     expect(() =>
       parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key", IMAGE_PROVIDER: "openai" }),
     ).toThrow(/IMAGE_PROVIDER/);
+  });
+
+  test("the embeddings: the language models' provider unless EMBEDDING_PROVIDER says", () => {
+    expect(
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key" }).EMBEDDING_PROVIDER,
+    ).toBeUndefined();
+    expect(() =>
+      parseEnv("ai", schemas.ai, {
+        GEMINI_API_KEY: "key",
+        EMBEDDING_PROVIDER: "openrouter",
+      }),
+    ).toThrow(/OPENROUTER_API_KEY is required when EMBEDDING_PROVIDER=openrouter/);
+    expect(
+      parseEnv("ai", schemas.ai, {
+        GEMINI_API_KEY: "key",
+        EMBEDDING_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "or-key",
+      }).EMBEDDING_PROVIDER,
+    ).toBe("openrouter");
+    expect(() =>
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key", EMBEDDING_PROVIDER: "openai" }),
+    ).toThrow(/EMBEDDING_PROVIDER/);
   });
 
   test("AI_MOCK is refused on the server (APP_ENV=production), not by NODE_ENV", () => {

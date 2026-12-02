@@ -17,6 +17,7 @@ import { withUsage } from "@/lib/usage/scope";
 import { createAi, type Models } from "./index";
 import {
   DEFAULT_OUTPUT_TOKENS,
+  embeddingSettlement,
   estimateInputTokens,
   failedSettlement,
   languageSettlement,
@@ -361,6 +362,27 @@ describe("estimates and settlements", () => {
       1,
     );
     expect(settled).toEqual({ cost: 0.0123, inputTokens: 1000, outputTokens: 200 });
+  });
+
+  test("embeddings: OpenRouter's cost, else the tokens at the table's price", () => {
+    expect(
+      embeddingSettlement(
+        "google/gemini-embedding-2",
+        {
+          usage: { tokens: 790 },
+          providerMetadata: { openrouter: { usage: { cost: 0.000158 } } },
+        },
+        500,
+      ),
+    ).toEqual({ cost: 0.000158, inputTokens: 790 });
+    expect(
+      embeddingSettlement("gemini-embedding-2", { usage: { tokens: 1000 } }, 500),
+    ).toEqual({ cost: (1000 * 0.2) / 1_000_000, inputTokens: 1000 });
+    // No usage (Gemini's single embedding): the estimated tokens.
+    expect(embeddingSettlement("gemini-embedding-2", {}, 500)).toEqual({
+      cost: (500 * 0.2) / 1_000_000,
+      inputTokens: 500,
+    });
   });
 
   test("no usage at all: the estimate", () => {

@@ -48,9 +48,8 @@ export const schemas = {
   }),
   ai: z
     .object({
-      // Required unless AI_MOCK is on, also with OpenRouter (embeddings and speech stay on
-      // Gemini); passed to the provider explicitly, never read from the SDK's own default
-      // variable.
+      // Required unless AI_MOCK is on, also with OpenRouter (speech stays on Gemini);
+      // passed to the provider explicitly, never read from the SDK's own default variable.
       GEMINI_API_KEY: z.string().min(1).optional(),
       // Who serves the language models (chat, generate, fast): Gemini directly, or the
       // same Gemini models through OpenRouter (the free Gemini tier allows 20 requests a
@@ -63,6 +62,10 @@ export const schemas = {
       // Summaries, transcription: fast and cheap.
       MODEL_FAST: z.string().min(1).default("gemini-3.5-flash-lite"),
       MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
+      // Who serves the embeddings: the language models' provider unless set. The same
+      // model either way, so the stored vectors stay valid (measured 2026-12-02); Gemini's
+      // free tier allows 1,000 embedding requests a day, OpenRouter bills per token.
+      EMBEDDING_PROVIDER: z.enum(["google", "openrouter"]).optional(),
       // The audio overview's voices (two speakers, a style per line): Gemini directly.
       MODEL_SPEECH: z.string().min(1).default("gemini-3.8-flash-tts"),
       // The infographic's image model (Gemini's "Nano Banana"), and who serves it: the
@@ -104,17 +107,19 @@ export const schemas = {
           message: "OPENROUTER_API_KEY is required when LANGUAGE_PROVIDER=openrouter",
         });
       }
-      if (
-        !env.AI_MOCK &&
-        env.IMAGE_PROVIDER === "openrouter" &&
-        env.LANGUAGE_PROVIDER !== "openrouter" &&
-        !env.OPENROUTER_API_KEY
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["OPENROUTER_API_KEY"],
-          message: "OPENROUTER_API_KEY is required when IMAGE_PROVIDER=openrouter",
-        });
+      for (const setting of ["IMAGE_PROVIDER", "EMBEDDING_PROVIDER"] as const) {
+        if (
+          !env.AI_MOCK &&
+          env[setting] === "openrouter" &&
+          env.LANGUAGE_PROVIDER !== "openrouter" &&
+          !env.OPENROUTER_API_KEY
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["OPENROUTER_API_KEY"],
+            message: `OPENROUTER_API_KEY is required when ${setting}=openrouter`,
+          });
+        }
       }
     }),
   docler: z.object({

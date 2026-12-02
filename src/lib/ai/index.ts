@@ -27,7 +27,11 @@ import { bindScope, captureScope, currentTrace } from "@/lib/usage/scope";
 import { checkImage, InvalidImageError, type ImageInfo } from "./image";
 import { meterModels } from "./metered";
 import { mockModels } from "./mock";
-import { openRouterImageModel, openRouterModels } from "./openrouter";
+import {
+  openRouterEmbeddingModel,
+  openRouterImageModel,
+  openRouterModels,
+} from "./openrouter";
 import { callTelemetry, speechTelemetry, type TelemetrySettings } from "./telemetry";
 import type { Models, Role } from "./types";
 
@@ -46,9 +50,13 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
   // The keys are passed explicitly: the SDKs would otherwise read their own variables
   // (GOOGLE_GENERATIVE_AI_API_KEY, OPENROUTER_API_KEY) unvalidated.
   const google = createGoogle({ apiKey: env.GEMINI_API_KEY, fetch: options.fetch });
-  // Embeddings (and speech) stay on Gemini with either provider: the stored vectors are
+  // The same embedding model from either provider: the stored vectors are
   // gemini-embedding-2's, a query must be embedded by the same model.
-  const embedding = google.embeddingModel(env.MODEL_EMBEDDING);
+  const embedding =
+    (env.EMBEDDING_PROVIDER ?? env.LANGUAGE_PROVIDER) === "openrouter"
+      ? openRouterEmbeddingModel(env, options)
+      : google.embeddingModel(env.MODEL_EMBEDDING);
+  // Speech stays on Gemini with either provider.
   const speech = google.speech(env.MODEL_SPEECH);
   const image =
     (env.IMAGE_PROVIDER ?? env.LANGUAGE_PROVIDER) === "openrouter"
@@ -198,7 +206,10 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
   const traced = () => callTelemetry(tracing, currentTrace());
   return {
     // Chunks for the index. RETRIEVAL_DOCUMENT and RETRIEVAL_QUERY embed into one space,
-    // tuned for queries finding documents.
+    // tuned for queries finding documents (gemini-embedding-001). gemini-embedding-2
+    // ignores them: its vectors are the same with either task type or none, and
+    // OpenRouter's (which has no field for one) are identical to Gemini's (measured
+    // 2026-12-02, docs/reviews/2026-12-02-embeddings-openrouter.md).
     async embedDocuments(texts: string[], options: Signal = {}): Promise<number[][]> {
       if (texts.length === 0) return [];
       const { embeddings } = await embedMany({

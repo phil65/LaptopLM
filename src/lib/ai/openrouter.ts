@@ -2,12 +2,15 @@ import "server-only";
 
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
+  wrapEmbeddingModel,
   wrapLanguageModel,
+  type EmbeddingModel,
   type ImageModel,
   type LanguageModel,
   type LanguageModelMiddleware,
 } from "ai";
 
+import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import type { AiEnv } from "@/lib/env";
 
 import type { Role } from "./types";
@@ -96,6 +99,33 @@ export function openRouterImageModel(
   options: { fetch?: typeof fetch } = {},
 ): ImageModel {
   return openRouter(env, options).imageModel(openRouterModelId(env.MODEL_IMAGE));
+}
+
+// OpenRouter passes a batch to Gemini's batchEmbedContents, which takes at most 100 inputs
+// (measured: 101 is refused with a 400). The provider names no limit, and embedMany
+// would then send every chunk of an upload in one request.
+export const OPENROUTER_EMBEDDINGS_PER_CALL = 100;
+
+// The embedding model through OpenRouter (EMBEDDING_PROVIDER): gemini-embedding-2 as
+// google/gemini-embedding-2, served by Google (AI Studio or Vertex). The provider ignores
+// the AI SDK's `dimensions` and provider options: the size goes in the request body
+// (`dimensions`, honoured: measured 2026-12-02), and Gemini's task types have no field
+// (gemini-embedding-2 ignores them: src/lib/ai/index.ts). The answer's usage carries the billed cost,
+// which the budget settles with (./metered.ts).
+export function openRouterEmbeddingModel(
+  env: AiEnv,
+  options: { fetch?: typeof fetch } = {},
+): EmbeddingModel {
+  return wrapEmbeddingModel({
+    model: openRouter(env, options).textEmbeddingModel(
+      openRouterModelId(env.MODEL_EMBEDDING),
+      { extraBody: { dimensions: EMBEDDING_DIMENSIONS } },
+    ),
+    middleware: {
+      specificationVersion: "v4",
+      overrideMaxEmbeddingsPerCall: () => OPENROUTER_EMBEDDINGS_PER_CALL,
+    },
+  });
 }
 
 export function openRouterModels(
