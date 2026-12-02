@@ -122,6 +122,43 @@ describe("safeLinkTarget", () => {
   });
 });
 
+describe("sanitizeMarkdown: hostile nesting (security review INPUT-2)", () => {
+  test("deeply nested link brackets are escaped in one linear pass, not parsed for minutes", () => {
+    const pairs = 10_000;
+    const hostile = "[".repeat(pairs) + "a" + "](javascript:x)".repeat(pairs);
+    const begun = performance.now();
+    const result = sanitizeMarkdown(`# Fine\n\n[ok](https://example.org/)\n\n${hostile}`);
+    expect(performance.now() - begun).toBeLessThan(2000);
+    // The hostile paragraph is text; the others keep their links.
+    expect(links(result)).toEqual(["https://example.org/"]);
+    expect(result).toEndWith(hostile.replaceAll(/[\\[\]<]/g, "\\$&"));
+    expect(sanitizeMarkdown(result)).toBe(result);
+  });
+
+  test("so are closing brackets without an opener", () => {
+    const hostile = "a" + "](javascript:x)".repeat(20_000);
+    const begun = performance.now();
+    const result = sanitizeMarkdown(`${hostile}\n\n[ok](https://example.org/)`);
+    expect(performance.now() - begun).toBeLessThan(2000);
+    expect(links(result)).toEqual(["https://example.org/"]);
+  });
+
+  test("a few stray brackets leave a paragraph as it is", () => {
+    const markdown = "Odd ] brackets [sic and [a link](https://example.org/) ]]";
+    expect(sanitizeMarkdown(markdown)).toBe(markdown);
+  });
+
+  test("a paragraph of many links side by side keeps them", () => {
+    const table = Array.from(
+      { length: 2000 },
+      (_, i) => `| [row ${i}](https://example.org/${i}) |`,
+    );
+    const markdown = ["| Link |", "| --- |", ...table].join("\n");
+    expect(sanitizeMarkdown(markdown)).toBe(markdown);
+    expect(links(markdown)).toHaveLength(2000);
+  });
+});
+
 describe("escapeMarkdown", () => {
   test("syntax characters escaped, whitespace collapsed", () => {
     expect(escapeMarkdown(" ![x](y)\n*z* ")).toBe("\\!\\[x\\]\\(y\\) \\*z\\*");

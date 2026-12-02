@@ -330,6 +330,10 @@ function collapsedLength(text: string | null | undefined): number {
 // about 10,000 elements, 30 levels deep.
 export const MAX_ELEMENTS = 100_000;
 export const MAX_DEPTH = 500;
+// linkedom builds every element before checkSize can count them: 10 MB of `<a>` take
+// over a gigabyte (security review INPUT-4). Tags are counted in the text first; an
+// element is two at most, and a page's own `<` in scripts and text leave room.
+export const MAX_TAGS = 4 * MAX_ELEMENTS;
 
 export const TOO_LARGE = "This page is too large or too deeply nested to read.";
 export const UNREADABLE = "This page couldn't be read.";
@@ -346,7 +350,16 @@ function checkSize(document: ReturnType<typeof parseHTML>["document"]): void {
   }
 }
 
+function tooManyTags(html: string): boolean {
+  let count = 0;
+  for (let at = html.indexOf("<"); at !== -1; at = html.indexOf("<", at + 1)) {
+    if (++count > MAX_TAGS) return true;
+  }
+  return false;
+}
+
 function convert(html: string, pageUrl: string): HtmlExtraction {
+  if (tooManyTags(html)) throw new ExtractionError(TOO_LARGE);
   const { document } = parseHTML(html);
   checkSize(document);
   const own = pageMeta(document as unknown as Document);
@@ -403,12 +416,24 @@ export function htmlToMarkdown(html: string, pageUrl: string): HtmlExtraction {
   }
 }
 
-/** A fetched page (HTML) as Markdown; too little text fails as a page that needs JS. */
-export function extractHtml(resource: FetchedResource): HtmlExtraction {
+export type PageConverter = (
+  html: string,
+  pageUrl: string,
+) => HtmlExtraction | Promise<HtmlExtraction>;
+
+/**
+ * A fetched page (HTML) as Markdown; too little text fails as a page that needs JS. The
+ * worker converts in a child process (../isolated.ts, through ./index.ts); htmlToMarkdown
+ * converts in this one.
+ */
+export async function extractHtml(
+  resource: FetchedResource,
+  convertPage: PageConverter = htmlToMarkdown,
+): Promise<HtmlExtraction> {
   const html = decodeText(resource.bytes, resource.headers.get("content-type"), {
     html: true,
   });
-  const result = htmlToMarkdown(html, resource.finalUrl);
+  const result = await convertPage(html, resource.finalUrl);
   if (result.textLength < MIN_TEXT_CHARS) throw new ExtractionError(NEEDS_JAVASCRIPT);
   return result;
 }

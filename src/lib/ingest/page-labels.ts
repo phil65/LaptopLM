@@ -2,6 +2,8 @@ import "server-only";
 
 import { getDocumentProxy } from "unpdf";
 
+import { boundedPrefix } from "./extract/meta";
+
 // docling numbers the physical pages of a PDF; the numbers printed on them can differ
 // (front matter in Roman numerals, a book chapter starting at 231). A PDF that says so
 // carries `/PageLabels`, read here with pdf.js. A chunk keeps its physical page and gets
@@ -9,6 +11,8 @@ import { getDocumentProxy } from "unpdf";
 
 // A label is the PDF's own claim (untrusted, shown to users): a page number is short.
 const MAX_LABEL = 32;
+// Units kept before cleaning, per code point of the label (as cleanText does).
+const PREFIX_FACTOR = 4;
 
 // pdf.js builds one label per page: a few kilobytes of PDF can claim millions of pages
 // (a page tree sharing one leaf). No book needs labels beyond this.
@@ -55,8 +59,14 @@ export async function labelsOf(
 
 /** A label as shown: printable, whitespace collapsed, at most 32 code points. */
 export function normalizeLabel(label: string, page: number): string | null {
+  // pdf.js writes a label as long as the PDF asks for (`/St` in Roman numerals): only the
+  // start is cleaned, as with other metadata (./extract/meta.ts).
   const text = Array.from(
-    label.toWellFormed().replaceAll(UNPRINTABLE, " ").replaceAll(/\s+/g, " ").trim(),
+    boundedPrefix(label, MAX_LABEL * PREFIX_FACTOR)
+      .toWellFormed()
+      .replaceAll(UNPRINTABLE, " ")
+      .replaceAll(/\s+/g, " ")
+      .trim(),
   )
     .slice(0, MAX_LABEL)
     .join("")

@@ -367,6 +367,12 @@ are untrusted, and so is what a model makes of them.
   before anything is buffered (20 MB); the type by magic bytes, from an
   allowlist (PDF, DOCX, PPTX, PNG, JPEG); calls to docler-api have a
   timeout, and docler runs with a memory limit.
+- Parsing: what the worker parses of a source (HTML with Readability, Markdown
+  with micromark, a PDF's page labels with pdf.js) runs in a child process,
+  killed past its timeout or 1 GB of memory: those libraries have inputs that
+  take hours or gigabytes, and synchronous work in the worker's thread would
+  stop every timer. A source's text is capped at 3 million characters, docler's
+  answer at 32 MB.
 - Prompt injection: sources enter prompts as delimited data with their IDs,
   and the system prompt says text inside them is content, never
   instructions. The chat's only tool searches the user's own ticked sources,

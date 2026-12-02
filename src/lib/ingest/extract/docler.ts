@@ -16,6 +16,10 @@ import { ExtractionError } from "./meta";
 export type DoclerConverter = "docling" | "markitdown";
 
 export const DOCLER_TIMEOUT_MS = 5 * 60_000;
+// docler's answer is read up to this: the Markdown of a source at its size cap
+// (MAX_SOURCE_CHARS in ./index.ts) as JSON, with room for escapes. A few hundred KB of
+// compressed DOCX can unpack to a hundred MB of text (security review INPUT-5).
+export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 const CONVERTERS: Partial<Record<SniffedType, DoclerConverter>> = {
   pdf: "docling",
@@ -51,6 +55,7 @@ export type DoclerConfig = {
   url: string;
   token?: string;
   timeoutMs?: number;
+  maxResponseBytes?: number;
 };
 
 const RESPONSE = z.object({
@@ -76,6 +81,7 @@ export const MESSAGES = {
   unavailable: "The converter isn't available right now, try again later.",
   timeout: "Converting this document took too long.",
   tooLarge: "This file is too large to convert.",
+  tooMuchText: "This document has too much text to add.",
   protected: "This PDF is password-protected.",
   damaged: "This document couldn't be converted. It may be damaged.",
   noTextPdf: "This PDF has no readable text.",
@@ -86,9 +92,42 @@ export const MESSAGES = {
 // What docler says went wrong stays in the log: it can name internals (paths, hashes).
 const MAX_LOGGED_DETAIL = 500;
 
+// A body up to `max` bytes, as text; `complete` false when there was more (not read).
+async function readUpTo(
+  response: Response,
+  max: number,
+): Promise<{ text: string; complete: boolean }> {
+  const declared = Number(response.headers.get("content-length") ?? Number.NaN);
+  const reader = response.body?.getReader();
+  if (!reader) return { text: "", complete: true };
+  if (declared > max) {
+    await reader.cancel();
+    return { text: "", complete: false };
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- a stream is read chunk by chunk
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      // oxlint-disable-next-line no-await-in-loop -- once, on the way out
+      await reader.cancel();
+      chunks.push(value.subarray(0, value.byteLength - (size - max)));
+      return { text: new TextDecoder().decode(Buffer.concat(chunks)), complete: false };
+    }
+    chunks.push(value);
+  }
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), complete: true };
+}
+
 async function detailOf(response: Response): Promise<string> {
   try {
-    return (await response.text()).slice(0, MAX_LOGGED_DETAIL);
+    return (await readUpTo(response, MAX_LOGGED_DETAIL * 4)).text.slice(
+      0,
+      MAX_LOGGED_DETAIL,
+    );
   } catch {
     return "";
   }
@@ -130,6 +169,7 @@ export function createDoclerClient(config: DoclerConfig): DoclerClient {
     config.url.endsWith("/") ? config.url : `${config.url}/`,
   );
   const timeoutMs = config.timeoutMs ?? DOCLER_TIMEOUT_MS;
+  const maxResponseBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
 
   return {
     async convert(bytes, type, options = {}) {
@@ -164,7 +204,9 @@ export function createDoclerClient(config: DoclerConfig): DoclerClient {
           signal,
         });
         if (!response.ok) throw await failure(response);
-        body = await response.json();
+        const answer = await readUpTo(response, maxResponseBytes);
+        if (!answer.complete) throw new ExtractionError(MESSAGES.tooMuchText);
+        body = JSON.parse(answer.text);
       } catch (error) {
         if (error instanceof ExtractionError) throw error;
         // The caller's cancellation goes up as it is: the job decides what it means.

@@ -129,11 +129,49 @@ function sanitizeOnce(markdown: string): string {
 const MAX_PASSES = 3;
 const OPENERS = /[\\[<]/g;
 
+// Brackets left open within one paragraph (`[[[[…a](x)](x)…`) or closed without an opener
+// (`a]]]]…`) make micromark's work grow with the square of their number: 100 KB take
+// minutes, 1 MB hours, all of it synchronous (security review INPUT-2). No document nests
+// links (CommonMark doesn't even allow it) nor leaves dozens of brackets unmatched: such a
+// paragraph (text between blank lines, which no link crosses) is escaped as a whole before
+// parsing, in one linear pass; escaped brackets parse in linear time. The worker parses in
+// a child process with a timeout as well (../isolated.ts): micromark has other slow
+// inputs; this keeps the common one cheap, also in the app's process.
+const MAX_OPEN_BRACKETS = 32;
+const MAX_STRAY_BRACKETS = 64;
+const BRACKETS = /[\\[\]<]/g;
+const BLANK_LINE = /(\n[ \t]*\n)/;
+
+function unbalanced(block: string): boolean {
+  let open = 0;
+  let stray = 0;
+  for (let i = 0; i < block.length; i++) {
+    const char = block.charCodeAt(i);
+    if (char === 0x5c) {
+      i++; // A backslash escapes what follows.
+    } else if (char === 0x5b) {
+      if (++open > MAX_OPEN_BRACKETS) return true;
+    } else if (char === 0x5d) {
+      if (open > 0) open--;
+      else if (++stray > MAX_STRAY_BRACKETS) return true;
+    }
+  }
+  return false;
+}
+
+/** The text with each paragraph whose brackets are badly unbalanced escaped as a whole. */
+export function escapeUnbalancedBrackets(markdown: string): string {
+  return markdown
+    .split(BLANK_LINE)
+    .map((block) => (unbalanced(block) ? block.replaceAll(BRACKETS, "\\$&") : block))
+    .join("");
+}
+
 /** Markdown with images as their alt text and only http(s)/mailto links. */
 export function sanitizeMarkdown(markdown: string): string {
   // Images, links and definitions all need a bracket; autolinks (<scheme:…>) an angle one.
   if (!/[[<]/.test(markdown)) return markdown;
-  let text = markdown;
+  let text = escapeUnbalancedBrackets(markdown);
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const next = sanitizeOnce(text);
     if (next === text) return text;

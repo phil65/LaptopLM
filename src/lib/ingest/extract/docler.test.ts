@@ -53,6 +53,41 @@ describe("converterFor", () => {
   });
 });
 
+describe("convert: answers too large to read (security review INPUT-5)", () => {
+  const big = JSON.stringify(convertResponse("A sentence of text. ".repeat(500)));
+
+  test("streamed past the cap: refused without reading the rest", async () => {
+    mock.reply((_request, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      // Chunked, no Content-Length: only the bytes read count.
+      res.write(big.slice(0, 2000));
+      res.end(big.slice(2000));
+    });
+    const error = await failure(
+      createDoclerClient({ url: mock.url, maxResponseBytes: 4096 }).convert(pdf, "pdf"),
+    );
+    expect(error.message).toBe(MESSAGES.tooMuchText);
+    expect(error.retryable).toBe(false);
+  });
+
+  test("declared past the cap: refused before reading", async () => {
+    mock.reply((_request, res) => json(res, 200, JSON.parse(big)));
+    const error = await failure(
+      createDoclerClient({ url: mock.url, maxResponseBytes: 4096 }).convert(pdf, "pdf"),
+    );
+    expect(error.message).toBe(MESSAGES.tooMuchText);
+  });
+
+  test("within the cap: read as before", async () => {
+    mock.reply((_request, res) => json(res, 200, JSON.parse(big)));
+    const document = await createDoclerClient({
+      url: mock.url,
+      maxResponseBytes: big.length,
+    }).convert(pdf, "pdf");
+    expect(document.markdown).toStartWith("A sentence of text.");
+  });
+});
+
 describe("convert", () => {
   test("sends the PDF to docling with the token, a neutral name and no images", async () => {
     const markdown = (

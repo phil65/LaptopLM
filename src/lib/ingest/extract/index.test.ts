@@ -17,13 +17,16 @@ import { createDoclerClient } from "./docler";
 import type { ExtractOptions } from "./index";
 import {
   ExtractionError,
+  MAX_SOURCE_CHARS,
+  TOO_COMPLEX,
+  TOO_LONG,
   extract,
   documentTitle,
   firstHeading,
   markdownTitle,
   pageCountOf,
 } from "./index";
-import { NEEDS_JAVASCRIPT } from "./url";
+import { NEEDS_JAVASCRIPT, TOO_LARGE } from "./url";
 
 const FIXTURES = fileURLToPath(new URL("../../../../test/fixtures/", import.meta.url));
 
@@ -308,6 +311,133 @@ describe("extract: review fixes", () => {
     const title = markdownTitle(huge);
     expect(performance.now() - started).toBeLessThan(50);
     expect(title!.length).toBeLessThanOrEqual(4096);
+  });
+});
+
+// A PDF whose page tree claims `pages` pages (one leaf, shared) and whose /PageLabels ask
+// for Roman numerals from `start`: pdf.js writes `start / 1000` Ms per page.
+function labelBomb(pages: number, start: number): Uint8Array {
+  const objects = [
+    `<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /R /St ${start} >>] >> >>`,
+    `<< /Type /Pages /Count ${pages} /Kids [${"3 0 R ".repeat(pages)}] >>`,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+  ];
+  let out = "%PDF-1.7\n";
+  const offsets: number[] = [];
+  objects.forEach((body, index) => {
+    offsets.push(out.length);
+    out += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
+
+// Counts timer ticks while `run` runs: work in the test's own thread would stop them.
+async function ticking<T>(run: () => Promise<T>): Promise<{ result: T; ticks: number }> {
+  let ticks = 0;
+  const ticker = setInterval(() => ticks++, 20);
+  try {
+    return { result: await run(), ticks };
+  } finally {
+    clearInterval(ticker);
+  }
+}
+
+const failed = (promise: Promise<unknown>) =>
+  promise.then(
+    () => {
+      throw new Error("expected an ExtractionError");
+    },
+    (error: unknown) => error as ExtractionError,
+  );
+
+describe("extract: parsing in child processes (security review INPUT-2 to 5)", () => {
+  test("Markdown that takes micromark's memory fails the source, not the worker", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    // 10 KB of nested quotes: over a gigabyte in micromark within a second.
+    const url = serve("/quotes.md", "text/plain", ">".repeat(10_000) + " [a](x)");
+    const { result: error, ticks } = await ticking(() =>
+      failed(
+        extract(
+          { kind: "url", url },
+          { ...options, isolation: { maxRssBytes: 256 * 1024 * 1024 } },
+        ),
+      ),
+    );
+    expect(error).toBeInstanceOf(ExtractionError);
+    expect(error.message).toBe(TOO_COMPLEX);
+    expect(error.retryable).toBe(false);
+    expect(ticks).toBeGreaterThan(5);
+  });
+
+  test("Markdown that takes micromark long fails at the timeout", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const url = serve("/slow.md", "text/plain", ">".repeat(5000) + " [a](x)");
+    const error = await failed(
+      extract({ kind: "url", url }, { ...options, isolation: { timeoutMs: 200 } }),
+    );
+    expect(error.message).toBe(TOO_COMPLEX);
+  });
+
+  test("a page that keeps Readability busy fails at the timeout", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    // Within the DOM limits: 480 levels around 1,000 paragraphs take Readability 20 s.
+    const html = `<html><body>${"<div>".repeat(480)}${"<p>Some words in a paragraph.</p>".repeat(1000)}${"</div>".repeat(480)}</body></html>`;
+    const url = serve("/deep.html", "text/html", html);
+    const { result: error, ticks } = await ticking(() =>
+      failed(
+        extract({ kind: "url", url }, { ...options, isolation: { timeoutMs: 1000 } }),
+      ),
+    );
+    expect(error.message).toBe(TOO_LARGE);
+    expect(ticks).toBeGreaterThan(10);
+  });
+
+  test(`more than ${MAX_SOURCE_CHARS} characters of text fail as too long`, async () => {
+    const url = serve(
+      "/long.txt",
+      "text/plain",
+      "word ".repeat(MAX_SOURCE_CHARS / 5 + 1),
+    );
+    const error = await failed(extract({ kind: "url", url }, options));
+    expect(error.message).toBe(TOO_LONG);
+  });
+
+  test("page labels that take pdf.js' memory are left out; the PDF converts", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    // 3 KB: pdf.js builds 500 labels of 100,000 Ms each (400 MB).
+    const bytes = labelBomb(500, 100_000_000);
+    const result = await extract(
+      { kind: "file", bytes, contentType: "application/pdf" },
+      { ...options, isolation: { maxRssBytes: 200 * 1024 * 1024 } },
+    );
+    expect(result.pageLabels).toBeUndefined();
+    expect(result.meta.pageCount).toBe(6);
+  });
+
+  test("the labels are stopped when docler fails", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    docler.reply((_request, res) => json(res, 503, { detail: "busy" }));
+    let stopped: AbortSignal | undefined;
+    const error = await failed(
+      extract(
+        { kind: "file", bytes: pdf, contentType: "application/pdf" },
+        {
+          ...options,
+          pageLabels: (_pdf, signal) => {
+            stopped = signal;
+            return stalled();
+          },
+        },
+      ),
+    );
+    expect(error.message).toBe("The converter is busy, try again.");
+    expect(stopped?.aborted).toBe(true);
   });
 });
 

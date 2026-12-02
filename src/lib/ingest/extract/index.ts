@@ -6,13 +6,17 @@ import { dbMeter, metered, type Meter } from "@/lib/usage/meter";
 import { pagesCost } from "@/lib/usage/prices";
 import { captureScope } from "@/lib/usage/scope";
 
-import { readPageLabels } from "../page-labels";
+import {
+  IsolationError,
+  isolatedHtml,
+  isolatedMarkdown,
+  isolatedPageLabels,
+} from "../isolated";
 import type { DoclerClient } from "./docler";
 import { converterFor, docler } from "./docler";
 import type { Generate } from "./image";
 import { isTranscribable, transcribeImage } from "./image";
 import type { Extraction, RawMeta } from "./meta";
-import { sanitizeMarkdown } from "./markdown";
 import {
   ExtractionError,
   MAX_PAGE_COUNT,
@@ -23,7 +27,7 @@ import {
 } from "./meta";
 import { decodeText, normalizeText } from "./text";
 import type { Fetcher } from "./url";
-import { extractHtml, fetchUrl, hostOf } from "./url";
+import { TOO_LARGE, extractHtml, fetchUrl, hostOf } from "./url";
 
 export type { Extraction, ExtractionMeta } from "./meta";
 export { ExtractionError } from "./meta";
@@ -49,14 +53,28 @@ export type ExtractOptions = {
   // Where the conversion's pages are reserved (the daily budget by default).
   meter?: Meter;
   generate?: Generate;
-  pageLabels?: (pdf: Uint8Array) => Promise<(string | null)[] | null>;
+  // Stopped through the signal once the conversion is done or failed.
+  pageLabels?: (
+    pdf: Uint8Array,
+    signal: AbortSignal,
+  ) => Promise<(string | null)[] | null>;
   labelsTimeoutMs?: number;
+  // Limits of the parses in child processes (../isolated.ts' defaults otherwise).
+  isolation?: { timeoutMs?: number; maxRssBytes?: number };
 };
 
 // pdf.js reads the labels while docler converts, which takes longer; a crafted PDF can keep
-// pdf.js waiting after docler is done. (One that keeps it computing blocks the process, which
-// no timer can stop: the page cap in ../page-labels.ts bounds that.)
+// pdf.js waiting after docler is done, or computing and allocating for good (security
+// review INPUT-3): it runs in a child process (../isolated.ts), killed at this timeout, at
+// its memory limit, or when the conversion fails.
 export const LABELS_TIMEOUT_MS = 30_000;
+
+// A source's text, at most (NotebookLM's own limit is 500,000 words, about this many
+// characters): beyond it, sanitizing, chunking and embedding one source would take the
+// worker's memory and minutes of its time (security review INPUT-5).
+export const MAX_SOURCE_CHARS = 3_000_000;
+export const TOO_LONG = "This source has too much text (more than 3 million characters).";
+export const TOO_COMPLEX = "This source is too large or too complex to read.";
 
 // The labels, or null once `ms` have passed; a cancellation rejects with its reason.
 function labelsWithin(
@@ -165,31 +183,46 @@ async function convertBytes(
   // labels are an extra and never fail the source (readPageLabels returns null rather than
   // rejecting; the catch keeps it so): docler's error is the one the user sees, and
   // nothing waits for the labels when docler fails.
-  const readLabels = options.pageLabels ?? readPageLabels;
+  const labelsTimeoutMs = options.labelsTimeoutMs ?? LABELS_TIMEOUT_MS;
+  const readLabels =
+    options.pageLabels ??
+    ((pdf: Uint8Array, signal: AbortSignal) =>
+      isolatedPageLabels(pdf, {
+        timeoutMs: labelsTimeoutMs,
+        maxRssBytes: options.isolation?.maxRssBytes,
+        signal,
+      }));
+  // Ends the labels' child once they are no longer waited for.
+  const labelsDone = new AbortController();
+  const labelsSignal = options.signal
+    ? AbortSignal.any([options.signal, labelsDone.signal])
+    : labelsDone.signal;
   let labels: Promise<(string | null)[] | null> = Promise.resolve(null);
   const client = options.docler ?? docler();
   const estimate = pagesCost(guessPages(bytes.byteLength));
-  const document = await metered(
-    options.meter ?? dbMeter,
-    { model: "docler", estimate, scope: captureScope() },
-    // Both started once the pages are reserved, docler's request in the same tick as
-    // pdf.js (which takes its own copy of the buffer over).
-    () => {
-      if (type === "pdf") labels = readLabels(bytes).catch(() => null);
-      return client.convert(bytes, type, { signal: options.signal });
-    },
-    (converted) => {
-      const units = convertedPages(converted.markdown);
-      return { cost: pagesCost(units), units };
-    },
-    // Refused or failed: docler's own CPU, briefly; nothing worth counting.
-    () => ({ cost: 0 }),
-  );
-  const pageLabels = await labelsWithin(
-    labels,
-    options.labelsTimeoutMs ?? LABELS_TIMEOUT_MS,
-    options.signal,
-  );
+  let document: Awaited<ReturnType<DoclerClient["convert"]>>;
+  let pageLabels: (string | null)[] | null;
+  try {
+    document = await metered(
+      options.meter ?? dbMeter,
+      { model: "docler", estimate, scope: captureScope() },
+      // Both started once the pages are reserved, docler's request in the same tick as
+      // the labels' child (which gets its own copy of the bytes).
+      () => {
+        if (type === "pdf") labels = readLabels(bytes, labelsSignal).catch(() => null);
+        return client.convert(bytes, type, { signal: options.signal });
+      },
+      (converted) => {
+        const units = convertedPages(converted.markdown);
+        return { cost: pagesCost(units), units };
+      },
+      // Refused or failed: docler's own CPU, briefly; nothing worth counting.
+      () => ({ cost: 0 }),
+    );
+    pageLabels = await labelsWithin(labels, labelsTimeoutMs, options.signal);
+  } finally {
+    labelsDone.abort();
+  }
   return {
     markdown: document.markdown,
     meta: {
@@ -208,16 +241,34 @@ async function convertBytes(
   };
 }
 
+// A parse in a child process (../isolated.ts) that ran over its time or memory, or died:
+// the input made it, so the source fails for good, with `message`.
+async function isolatedOr<T>(message: string, parse: () => Promise<T>): Promise<T> {
+  try {
+    return await parse();
+  } catch (error) {
+    if (!(error instanceof IsolationError)) throw error;
+    console.warn("An isolated parse failed", error.message);
+    throw new ExtractionError(message, { cause: error });
+  }
+}
+
 // Everything but the user's own text is untrusted Markdown: a page, a document, a model's
-// transcription of an image. It is sanitized once here, whichever path made it.
-function finish(
+// transcription of an image. It is sanitized once here, whichever path made it, in a
+// child process: micromark has inputs that take it hours (security review INPUT-2).
+async function finish(
   converted: Converted,
   type: SniffedType,
   finalUrl: string | null,
-  options: { own?: boolean } = {},
-): Extraction {
+  options: Pick<ExtractOptions, "signal" | "isolation"> & { own?: boolean } = {},
+): Promise<Extraction> {
   const text = normalizeText(converted.markdown);
-  const markdown = options.own ? text : sanitizeMarkdown(text);
+  if (text.length > MAX_SOURCE_CHARS) throw new ExtractionError(TOO_LONG);
+  const markdown = options.own
+    ? text
+    : await isolatedOr(TOO_COMPLEX, () =>
+        isolatedMarkdown(text, { ...options.isolation, signal: options.signal }),
+      );
   if (markdown === "") {
     throw new ExtractionError(type === "text" ? EMPTY_TEXT : "This source has no text.");
   }
@@ -296,6 +347,7 @@ export async function extract(
         await convertBytes(input.bytes, type, options, input.contentType),
         type,
         null,
+        options,
       );
     }
     case "url": {
@@ -305,11 +357,18 @@ export async function extract(
       });
       const site = hostOf(resource.finalUrl);
       if (resource.type === "html") {
-        const page = extractHtml(resource);
+        // In a child process too: Readability takes minutes on some pages within the DOM
+        // limits (security review INPUT-4).
+        const page = await extractHtml(resource, (html, pageUrl) =>
+          isolatedOr(TOO_LARGE, () =>
+            isolatedHtml(html, pageUrl, { ...options.isolation, signal: options.signal }),
+          ),
+        );
         return finish(
           { markdown: page.markdown, meta: page.meta, extraction: "readability" },
           "html",
           resource.finalUrl,
+          options,
         );
       }
       let converted: Converted;
@@ -327,6 +386,7 @@ export async function extract(
         { ...converted, meta: { site, ...converted.meta } },
         resource.type,
         resource.finalUrl,
+        options,
       );
     }
   }

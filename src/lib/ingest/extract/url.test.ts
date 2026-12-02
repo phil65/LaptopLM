@@ -10,6 +10,7 @@ import { sanitizeMarkdown } from "./markdown";
 import { ExtractionError } from "./meta";
 import {
   MAX_DEPTH,
+  MAX_TAGS,
   MIN_TEXT_CHARS,
   NEEDS_JAVASCRIPT,
   TOO_LARGE,
@@ -36,6 +37,16 @@ function page(
     bytes: new TextEncoder().encode(html),
     type: "html",
   };
+}
+
+async function rejected(run: () => Promise<unknown>): Promise<ExtractionError> {
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof ExtractionError) return error;
+    throw error;
+  }
+  throw new Error("expected an ExtractionError");
 }
 
 function thrown(run: () => unknown): ExtractionError {
@@ -208,6 +219,18 @@ describe("htmlToMarkdown: size and depth (review 3)", () => {
     expect(performance.now() - started).toBeLessThan(5000);
   });
 
+  test("too many tags: refused before linkedom builds them (security review INPUT-4)", () => {
+    const started = performance.now();
+    const error = thrown(() =>
+      htmlToMarkdown(
+        `<html><body>${"<a>".repeat(2 * MAX_TAGS)}</body></html>`,
+        "https://x.example/",
+      ),
+    );
+    expect(error.message).toBe(TOO_LARGE);
+    expect(performance.now() - started).toBeLessThan(300);
+  });
+
   test("at the limit it still converts", () => {
     const { markdown } = htmlToMarkdown(
       `<html><body><article>${"<div>".repeat(MAX_DEPTH - 10)}${PROSE}</article></body></html>`,
@@ -265,14 +288,16 @@ describe("htmlToMarkdown: MathML", () => {
 describe("extractHtml: too little text", () => {
   test("a page a script fills in", async () => {
     const html = await fixture("js-only.html");
-    const error = thrown(() => extractHtml(page(html)));
+    const error = await rejected(() => extractHtml(page(html)));
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
     expect(error.retryable).toBe(false);
   });
 
   test("the AWS WAF bot check (EUR-Lex, the European Parliament: HTTP 202)", async () => {
     const html = await fixture("waf-challenge.html");
-    const error = thrown(() => extractHtml(page(html, "https://eur-lex.example/", 202)));
+    const error = await rejected(() =>
+      extractHtml(page(html, "https://eur-lex.example/", 202)),
+    );
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
   });
 
@@ -285,14 +310,14 @@ describe("extractHtml: too little text", () => {
       "a <select> of many options",
       `<form><select>${Array.from({ length: 200 }, (_, i) => `<option>Country ${i}</option>`).join("")}</select></form>`,
     ],
-  ])("%s isn't article text (review 9)", (_name, filler) => {
+  ])("%s isn't article text (review 9)", async (_name, filler) => {
     const html = `<html><body><article><p>Sign in to continue.</p>${filler}</article></body></html>`;
-    const error = thrown(() => extractHtml(page(html)));
+    const error = await rejected(() => extractHtml(page(html)));
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
   });
 
   test("an article passes", async () => {
-    const result = extractHtml(page(await fixture("article.html")));
+    const result = await extractHtml(page(await fixture("article.html")));
     expect(result.markdown).toContain("Orkney");
   });
 });

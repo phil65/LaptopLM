@@ -102,6 +102,13 @@ describe("normalizeLabel", () => {
     expect(normalizeLabel("x".repeat(31) + " y", 1)).toBe("x".repeat(31));
   });
 
+  test("a huge label (pdf.js writes what /St asks for) is cut before it is cleaned (Gemini input audit #1)", () => {
+    const huge = "M".repeat(20_000_000);
+    const started = performance.now();
+    expect(normalizeLabel(huge, 1)).toBe("M".repeat(32));
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
   test("null when empty or the same as the page number", () => {
     expect(normalizeLabel(" \u0000 ", 1)).toBeNull();
     expect(normalizeLabel(" 7 ", 7)).toBeNull();
