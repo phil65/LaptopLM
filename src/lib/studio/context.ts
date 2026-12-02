@@ -64,6 +64,7 @@ type BlockFields = {
   text: string;
   page: number | null;
   pageLabel: string | null;
+  seconds: number | null;
 };
 
 // The chat's block, so the model reads the studio's passages exactly as the chat's.
@@ -142,7 +143,7 @@ function summaryBlock(
   return {
     block: block(
       n,
-      { ...row, text, page: null, pageLabel: null, sourceId: row.id },
+      { ...row, text, page: null, pageLabel: null, seconds: null, sourceId: row.id },
       boundary,
     ),
     passage: {
@@ -272,7 +273,14 @@ async function readChunks(
     } else {
       const header = block(
         widest,
-        { ...row, sourceId: row.id, text: "", page: null, pageLabel: null },
+        {
+          ...row,
+          sourceId: row.id,
+          text: "",
+          page: null,
+          pageLabel: null,
+          seconds: null,
+        },
         boundary,
       ).length;
       estimate += Number(row.chunkChars) + count * (header + BLOCK_SEPARATOR.length);
@@ -291,6 +299,7 @@ async function readChunks(
       pageLabel: chunk.pageLabel,
       endPage: chunk.endPage,
       endPageLabel: chunk.endPageLabel,
+      seconds: chunk.startSeconds,
     })
     .from(chunk)
     .where(
@@ -326,6 +335,7 @@ async function readChunks(
         sourceTitle: row.title || UNTITLED,
         page: piece.page,
         pageLabel: piece.pageLabel,
+        seconds: piece.seconds,
         passage: piece.text,
       };
       // Across a page break: cited as "pp. 21–22", as in the chat (exploration F5).

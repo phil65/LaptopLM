@@ -1,11 +1,11 @@
 import "server-only";
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import type { HtmlExtraction } from "./extract/url";
 import { ExtractionError } from "./extract/meta";
+import { residentBytes } from "./resident";
 
 // Parsing untrusted documents (a page's HTML, a document's Markdown, a PDF's page labels)
 // is synchronous work in libraries we don't control: micromark, linkedom, Readability and
@@ -58,16 +58,6 @@ export type IsolateOptions = {
 type ChildResult =
   | { ok: true; value: unknown }
   | { ok: false; error: { message: string; extraction: boolean; retryable: boolean } };
-
-function residentBytes(pid: number): number | null {
-  try {
-    const match = /^VmRSS:\s+(\d+) kB/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
-    return match ? Number(match[1]) * 1024 : null;
-  } catch {
-    // Gone already, or no /proc (not Linux): the timeout still bounds it.
-    return null;
-  }
-}
 
 /**
  * Runs one task of ./isolated-child.ts on `payload` (and small JSON `args`), resolving

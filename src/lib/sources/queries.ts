@@ -105,6 +105,7 @@ export type SourceListItem = Pick<
   | "note"
   | "selected"
   | "contentType"
+  | "originalUrl"
   | "createdAt"
 >;
 
@@ -122,6 +123,8 @@ function selectSources(db: Pick<Tx, "select">, notebookId: string) {
       note: source.note,
       selected: source.selected,
       contentType: source.contentType,
+      // The icon: a YouTube link is a video from the start.
+      originalUrl: source.originalUrl,
       createdAt: source.createdAt,
     })
     .from(source)

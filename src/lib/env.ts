@@ -202,6 +202,10 @@ export const schemas = {
     // $0.001) and a model call over its results (about $0.003; measured 2026-12-02).
     GUEST_DISCOVER_PER_DAY: z.coerce.number().int().nonnegative().default(5),
     USER_DISCOVER_PER_DAY: z.coerce.number().int().nonnegative().default(30),
+    // Minutes of audio transcribed a day (uploads and audio behind URLs, task 8.3): a
+    // minute costs about $0.0015 with the fast model, and holds the worker for seconds.
+    GUEST_AUDIO_MINUTES_PER_DAY: z.coerce.number().int().nonnegative().default(30),
+    USER_AUDIO_MINUTES_PER_DAY: z.coerce.number().int().nonnegative().default(180),
     // Requests to each AI route (chat, studio, adding sources, new notes, web searches)
     // per minute.
     GUEST_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(10),

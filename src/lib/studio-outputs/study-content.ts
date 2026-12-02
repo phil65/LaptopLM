@@ -30,6 +30,8 @@ export const studyCitation = z.object({
   sourceTitle: z.string(),
   page: z.number().int().nullable(),
   pageLabel: z.string().nullable(),
+  // A recording's time (seconds); absent in outputs made before there were any.
+  seconds: z.number().int().nonnegative().nullish(),
   passage: z.string(),
 });
 export type StudyCitation = z.infer<typeof studyCitation>;

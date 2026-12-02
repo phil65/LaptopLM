@@ -283,9 +283,11 @@ function request(
   addresses: ResolvedAddress[],
   transport: Transport,
   signal: AbortSignal,
+  post?: GuardedPost,
 ): Promise<IncomingMessage> {
   const host = hostOf(url);
   const secure = url.protocol === "https:";
+  const body = post ? Buffer.from(post.body, "utf8") : null;
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason);
@@ -296,8 +298,16 @@ function request(
         hostname: host,
         port: url.port || undefined,
         path: `${url.pathname}${url.search}`,
-        method: "GET",
-        headers: { ...REQUEST_HEADERS, host: url.host },
+        method: body ? "POST" : "GET",
+        headers: {
+          ...REQUEST_HEADERS,
+          host: url.host,
+          ...(post && {
+            accept: post.contentType,
+            "content-type": post.contentType,
+            "content-length": String(body!.byteLength),
+          }),
+        },
         agent: false,
         lookup: pinnedLookup(addresses),
         // The certificate is checked against the name (SNI too), not the address.
@@ -326,7 +336,7 @@ function request(
           : new FetchRefused("unreachable", undefined, undefined, { cause: error }),
       );
     });
-    req.end();
+    req.end(body ?? undefined);
   });
 }
 
@@ -484,13 +494,20 @@ function toHeaders(raw: IncomingHttpHeaders): Headers {
   return headers;
 }
 
+// A POST of our own making (an API call, YouTube's player: src/lib/ingest/extract/
+// youtube.ts): the body is ours, never the user's, and it goes only to the URL given.
+export type GuardedPost = { body: string; contentType: string };
+
 export type GuardedFetchOptions = {
   // Cancels the fetch (a job that was cancelled or lost its lease); it rejects with the
   // signal's reason.
   signal?: AbortSignal;
+  // A POST instead of a GET. It follows no redirect: a 307 would send the body on to
+  // wherever the answer points, a 303 turn it into a GET of somewhere else.
+  post?: GuardedPost;
 };
 
-// GETs a URL given by a user: http(s) only, public addresses only (every hop), at most
+// GETs (or POSTs to) a URL given by a user: http(s) only, public addresses only (every hop), at most
 // MAX_REDIRECTS redirects, TIMEOUT_MS for everything (redirects and body included), the
 // size cap by the sniffed type. Refusals are FetchRefused, with a message for the user.
 export async function guardedFetch(
@@ -516,11 +533,12 @@ export async function guardedFetch(
       // oxlint-disable-next-line no-await-in-loop -- each hop depends on the one before
       const addresses = await checkedAddresses(url, transport, signal);
       // oxlint-disable-next-line no-await-in-loop -- as above
-      const response = await request(url, addresses, transport, signal);
+      const response = await request(url, addresses, transport, signal, options.post);
       const status = response.statusCode ?? 0;
 
       if (REDIRECT_STATUSES.has(status)) {
         response.destroy();
+        if (options.post) throw new FetchRefused("bad-redirect");
         const location = response.headers.location;
         if (!location) throw new FetchRefused("bad-redirect");
         if (redirects === MAX_REDIRECTS) throw new FetchRefused("too-many-redirects");

@@ -24,8 +24,8 @@ export function SourceRefs({
     <div className={cn("flex flex-wrap items-center gap-1.5 text-xs", className)}>
       <span className="text-muted-foreground">From</span>
       {citations.map((citation) => {
-        const { n, sourceId, sourceTitle, page, pageLabel, passage } = citation;
-        const where = pageDisplay(page, pageLabel);
+        const { n, sourceId, sourceTitle, page, pageLabel, seconds, passage } = citation;
+        const where = pageDisplay(page, pageLabel, citation);
         const label = where ? `${sourceTitle}, ${where}` : sourceTitle;
         return (
           <button
@@ -34,7 +34,7 @@ export function SourceRefs({
             title={label}
             aria-label={`Open ${label} at the passage`}
             className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-medium text-foreground transition-colors outline-none hover:bg-primary hover:text-primary-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-            onClick={() => openSourceAt({ sourceId, passage, page, pageLabel })}
+            onClick={() => openSourceAt({ sourceId, passage, page, pageLabel, seconds })}
           >
             <FileText className="size-3 shrink-0" aria-hidden />
             {/* Capped, not only truncated: a long title would otherwise widen a column

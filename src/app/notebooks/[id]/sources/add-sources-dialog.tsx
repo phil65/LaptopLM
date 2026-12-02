@@ -155,8 +155,8 @@ function UploadTab() {
         <FileUp className="size-8 text-muted-foreground" strokeWidth={1.5} />
         <p className="font-medium">Drop files here</p>
         <p className="text-xs text-muted-foreground">
-          PDF, Word, PowerPoint and images (PNG, JPEG, WebP), up to {limits.maxUploadMb}{" "}
-          MB each.
+          PDF, Word, PowerPoint, images (PNG, JPEG, WebP) and audio (MP3, M4A, WAV, OGG,
+          WebM, at most an hour), up to {limits.maxUploadMb} MB each.
         </p>
         <Button type="button" variant="outline" onClick={() => input.current?.click()}>
           Choose files
@@ -282,7 +282,7 @@ function WebsitesTab() {
         id={`${id}-urls`}
         value={text}
         onChange={(event) => setText(event.target.value)}
-        placeholder={"https://example.com/article\nhttps://example.org/paper"}
+        placeholder={"https://example.com/article\nhttps://www.youtube.com/watch?v=…"}
         rows={5}
         className="max-h-64 font-mono text-xs md:text-xs"
         aria-invalid={lineErrors.length > 0 || error !== null}
@@ -311,6 +311,7 @@ function WebsitesTab() {
         className="grid list-disc gap-1 pl-4 text-xs text-muted-foreground"
       >
         <li>One URL per line, up to {limits.maxUrls} at once.</li>
+        <li>YouTube videos come in as their captions, with times to cite.</li>
         <li>
           Only the page's visible text is imported; paywalled articles aren't supported.
         </li>

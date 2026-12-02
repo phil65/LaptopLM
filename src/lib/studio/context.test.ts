@@ -146,6 +146,7 @@ describe("buildStudioContext, chunks", () => {
         sourceTitle: "Annual report",
         page: 3,
         pageLabel: "iii",
+        seconds: null,
         passage: "Revenue rose to 4.7 million.",
       },
       {
@@ -156,6 +157,7 @@ describe("buildStudioContext, chunks", () => {
         pageLabel: "iv",
         endPage: 5,
         endPageLabel: "v",
+        seconds: null,
         passage: "Ingrid Okonkwo is the new CFO.",
       },
       {
@@ -164,6 +166,7 @@ describe("buildStudioContext, chunks", () => {
         sourceTitle: "Memo",
         page: null,
         pageLabel: null,
+        seconds: null,
         passage: "Office rents went up.",
       },
       {
@@ -172,6 +175,7 @@ describe("buildStudioContext, chunks", () => {
         sourceTitle: "Memo",
         page: null,
         pageLabel: null,
+        seconds: null,
         passage: "Parking goes by seniority.",
       },
     ]);

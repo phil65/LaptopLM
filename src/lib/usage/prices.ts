@@ -64,6 +64,12 @@ export const PAGE_PRICE = 0.0005;
 // Gemini's speech: 25 audio tokens per second of audio (its pricing page).
 export const AUDIO_TOKENS_PER_SECOND = 25;
 
+// Audio in a prompt (an upload's transcription, src/lib/ingest/extract/audio.ts): Gemini
+// counts 32 tokens a second (its token docs). The audio sent is always ours, MP3 at
+// 32 kbit/s, 4,000 bytes a second; the estimate counts its seconds from its bytes.
+export const AUDIO_INPUT_TOKENS_PER_SECOND = 32;
+export const AUDIO_INPUT_BYTES_PER_SECOND = 4000;
+
 // The mock models (AI_MOCK: E2E runs, local work) cost what the models they stand in for
 // would, so the budget behaves in an E2E run as it does on the server.
 const MOCKS: Record<string, string> = {

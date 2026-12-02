@@ -55,6 +55,14 @@ function uploadTemps(): string[] {
   return readdirSync(tmpdir()).filter((name) => name.startsWith("laptoplm-upload-"));
 }
 
+async function audio(name: string): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(
+    await readFile(
+      fileURLToPath(new URL(`../../../test/fixtures/audio/${name}`, import.meta.url)),
+    ),
+  );
+}
+
 async function fixture(name: string): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await readFile(FIXTURES + name));
 }
@@ -243,6 +251,12 @@ describe("upload", () => {
       ],
       // The name says PDF, the bytes say PNG: the bytes win.
       [PNG, "c.pdf", "image/png"],
+      // Audio, transcribed (task 8.3).
+      [await audio("tone.mp3"), "d.mp3", "audio/mpeg"],
+      [await audio("tone.m4a"), "e.m4a", "audio/mp4"],
+      [await audio("tone.wav"), "f.wav", "audio/wav"],
+      [await audio("tone.ogg"), "g.ogg", "audio/ogg"],
+      [await audio("tone.webm"), "h.webm", "audio/webm"],
     ];
     for (const [bytes, name, contentType] of cases) {
       // oxlint-disable-next-line no-await-in-loop -- one upload after another

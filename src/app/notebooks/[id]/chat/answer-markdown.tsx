@@ -105,6 +105,7 @@ export function CitationChip({ citation }: { citation: ChipCitation }) {
               passage,
               page,
               pageLabel,
+              seconds: citation.seconds,
               ...(citation.endPage !== undefined && {
                 endPage: citation.endPage,
                 endPageLabel: citation.endPageLabel,

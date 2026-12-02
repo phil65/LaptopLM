@@ -18,6 +18,7 @@ import {
 } from "./sniff";
 
 const FIXTURES = fileURLToPath(new URL("../../test/fixtures/sniff/", import.meta.url));
+const AUDIO = fileURLToPath(new URL("../../test/fixtures/audio/", import.meta.url));
 
 // document.docx and slides.pptx: written by pandoc; renamed-jar.pptx: a real `jar cf`
 // archive under an Office name.
@@ -102,8 +103,34 @@ describe("sniffHead", () => {
     expect(sniffHead(bytes("text with a NUL", [0], "byte"))).toBeNull();
     // An empty ZIP has no local file header: nothing an Office file could be.
     expect(sniffHead(bytes([0x50, 0x4b, 0x05, 0x06, 0, 0]))).toBeNull();
-    // RIFF without WEBP: a WAV or AVI.
-    expect(sniffHead(bytes("RIFF", [0, 0, 0, 0], "WAVEfmt "))).toBeNull();
+    // RIFF that is neither WebP nor WAV: an AVI.
+    expect(sniffHead(bytes("RIFF", [0, 0, 0, 0], "AVI LIST"))).toBeNull();
+  });
+
+  test.each([
+    ["mp3", "tone.mp3"],
+    ["mp3", "tone-noid3.mp3"],
+    ["m4a", "tone.m4a"],
+    ["wav", "tone.wav"],
+    ["ogg", "tone.ogg"],
+    ["webm", "tone.webm"],
+  ] as const)("audio: %s (%s, written by ffmpeg)", async (type, name) => {
+    const file = await readFile(AUDIO + name);
+    expect(sniffHead(new Uint8Array(file).subarray(0, 1445))).toBe(type);
+    expect(await sniffFile(new Uint8Array(file))).toMatchObject({ ok: true, type });
+  });
+
+  test("what only looks like audio isn't", () => {
+    // Text that starts like a tag, a JPEG and AAC's ADTS frames, Matroska that isn't WebM,
+    // MP4 of a brand outside the list (QuickTime).
+    expect(sniffHead(bytes("ID3 tags are metadata.\n"))).toBe("text");
+    expect(sniffHead(bytes([0xff, 0xd8, 0xff, 0xe0, 0, 16]))).toBe("jpeg");
+    expect(sniffHead(bytes([0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc]))).toBeNull();
+    expect(sniffHead(bytes([0xff, 0xfb, 0xf0, 0x00]))).toBeNull();
+    expect(
+      sniffHead(bytes([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x88], "matroska")),
+    ).toBeNull();
+    expect(sniffHead(bytes([0, 0, 0, 0x14], "ftypqt  ", [0, 0, 0, 0]))).toBeNull();
   });
 
   test("the claimed type plays no part: a PDF is a PDF", () => {

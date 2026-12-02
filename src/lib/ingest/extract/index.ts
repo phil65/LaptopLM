@@ -12,6 +12,9 @@ import {
   isolatedMarkdown,
   isolatedPageLabels,
 } from "../isolated";
+import { AUDIO_EXTRACTION, YOUTUBE_EXTRACTION } from "../transcript";
+import type { AudioOptions } from "./audio";
+import { isAudio, transcribeAudio } from "./audio";
 import type { DoclerClient } from "./docler";
 import { converterFor, DOCLER_MAX_PAGES, docler, isTimeout } from "./docler";
 import type { Generate } from "./image";
@@ -30,6 +33,8 @@ import { decodeText, normalizeText } from "./text";
 import { documentTitle, earlyTitle } from "./title";
 import type { Fetcher } from "./url";
 import { TOO_LARGE, extractHtml, fetchUrl, hostOf } from "./url";
+import { youtubeTranscript } from "./youtube";
+import { youtubeVideoId } from "@/lib/youtube";
 
 export { documentTitle, earlyTitle } from "./title";
 
@@ -38,14 +43,16 @@ export { ExtractionError } from "./meta";
 
 // Extraction for the ingestion job (task 1.6): a source in, its Markdown and metadata out,
 // by the sniffed type. Files: PDF and Office through docler, images through Gemini, text
-// as is. URLs: the guarded fetch, then the same by what came back, with HTML through
-// Readability. Failures the user should see are ExtractionErrors; a cancelled job's signal
+// as is, audio transcribed (./audio.ts). URLs: the guarded fetch, then the same by what
+// came back, with HTML through Readability; a YouTube video's captions instead of its
+// page (./youtube.ts). Failures the user should see are ExtractionErrors; a cancelled job's signal
 // rejects with its own reason.
 
 export type ExtractInput =
   // An upload, its type as sniffed when it was stored (the source's content_type).
   | { kind: "file"; bytes: Uint8Array; contentType: string }
-  | { kind: "url"; url: string }
+  // `language`: the notebook's (its sources' most common), for a video's captions.
+  | { kind: "url"; url: string; language?: string | null }
   // Pasted text and notes.
   | { kind: "text"; text: string };
 
@@ -65,6 +72,8 @@ export type ExtractOptions = {
   labelsTimeoutMs?: number;
   // Limits of the parses in child processes (../isolated.ts' defaults otherwise).
   isolation?: { timeoutMs?: number; maxRssBytes?: number };
+  // The transcription's seams (its model, the minutes' count, the decoders).
+  audio?: Omit<AudioOptions, "signal">;
 };
 
 // pdf.js reads the labels while docler converts, which takes longer; a crafted PDF can keep
@@ -172,6 +181,13 @@ async function convertBytes(
   if (type === "text") {
     const text = decodeText(bytes, contentType);
     return { markdown: text, meta: { title: markdownTitle(text) }, extraction: "text" };
+  }
+  if (isAudio(type)) {
+    const markdown = await transcribeAudio(bytes, type, {
+      ...options.audio,
+      signal: options.signal,
+    });
+    return { markdown, meta: {}, extraction: AUDIO_EXTRACTION };
   }
   if (isTranscribable(type)) {
     const markdown = await transcribeImage(bytes, type, {
@@ -326,6 +342,20 @@ export async function extract(
       );
     }
     case "url": {
+      const videoId = youtubeVideoId(input.url);
+      if (videoId !== null) {
+        const video = await youtubeTranscript(videoId, {
+          signal: options.signal,
+          language: input.language,
+          fetch: options.fetch,
+        });
+        return finish(
+          { markdown: video.markdown, meta: video.meta, extraction: YOUTUBE_EXTRACTION },
+          "text",
+          video.finalUrl,
+          options,
+        );
+      }
       const resource = await fetchUrl(input.url, {
         signal: options.signal,
         fetch: options.fetch,

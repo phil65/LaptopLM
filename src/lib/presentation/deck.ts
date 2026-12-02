@@ -43,6 +43,8 @@ export const deckCitationSchema = z.object({
   sourceTitle: z.string(),
   page: z.number().nullable(),
   pageLabel: z.string().nullable(),
+  // A recording's time (seconds); absent in decks made before there were any.
+  seconds: z.number().int().nonnegative().nullish(),
   passage: z.string(),
 });
 export type DeckCitation = z.infer<typeof deckCitationSchema>;

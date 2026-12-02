@@ -29,6 +29,7 @@ function item(status: SourceItem["status"]): SourceItem {
     note: null,
     selected: true,
     contentType: "text/plain",
+    originalUrl: null,
   };
 }
 
@@ -104,6 +105,9 @@ test("files: refused before the upload by name and size", () => {
   expect(precheckFile({ name: "animation.gif", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "noextension", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "empty.png", size: 0 }, 20)).toBe("The file is empty.");
+  for (const name of ["talk.mp3", "memo.M4A", "a.wav", "b.ogg", "c.opus", "d.webm"]) {
+    expect(precheckFile({ name, size: 10 }, 20)).toBeNull();
+  }
 });
 
 const file = (contentType: string | null) => ({ kind: "file" as const, contentType });
@@ -123,6 +127,22 @@ test("icons: files by their sniffed type, others by kind", () => {
   ).toBe("slides");
   expect(iconKind(file(null))).toBe("text");
   expect(iconKind({ kind: "url", contentType: "text/html" })).toBe("web");
+  expect(iconKind(file("audio/mpeg"))).toBe("audio");
+  expect(iconKind(file("audio/webm"))).toBe("audio");
+  expect(
+    iconKind({
+      kind: "url",
+      contentType: null,
+      originalUrl: "https://youtu.be/dQw4w9WgXcQ",
+    }),
+  ).toBe("youtube");
+  expect(
+    iconKind({
+      kind: "url",
+      contentType: null,
+      originalUrl: "https://example.com/watch?v=1",
+    }),
+  ).toBe("web");
   expect(iconKind({ kind: "note", contentType: null })).toBe("note");
 });
 

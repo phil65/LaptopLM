@@ -293,6 +293,7 @@ describe("the list and the view", () => {
       note: null,
       selected: true,
       contentType: "text/plain",
+      originalUrl: null,
       createdAt: first.createdAt,
     });
     const { row } = await storedFile(notebook.id);

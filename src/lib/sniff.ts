@@ -11,7 +11,21 @@ import { crc32, createInflateRaw } from "node:zlib";
 // and extraction.
 
 export type SniffedType =
-  "pdf" | "docx" | "pptx" | "png" | "jpeg" | "webp" | "gif" | "html" | "text";
+  | "pdf"
+  | "docx"
+  | "pptx"
+  | "png"
+  | "jpeg"
+  | "webp"
+  | "gif"
+  | "html"
+  | "text"
+  // Audio (task 8.3): transcribed, src/lib/ingest/extract/audio.ts.
+  | "mp3"
+  | "m4a"
+  | "wav"
+  | "ogg"
+  | "webm";
 
 // What the first bytes can tell: an Office file is a ZIP until its directory is read.
 export type HeadType = Exclude<SniffedType, "docx" | "pptx"> | "zip";
@@ -26,6 +40,11 @@ export const CONTENT_TYPES: Record<SniffedType, string> = {
   gif: "image/gif",
   html: "text/html",
   text: "text/plain",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  webm: "audio/webm",
 };
 
 // How many bytes sniffHead looks at (the WHATWG MIME sniffing standard's resource header).
@@ -112,6 +131,60 @@ function looksLikeText(head: Uint8Array): boolean {
   );
 }
 
+// An MPEG audio frame header (Layer III, any version but the reserved one, a bitrate and
+// a sample rate that exist): an MP3 without an ID3 tag starts with one. JPEG's FF D8 and
+// AAC's ADTS (layer 0) don't pass.
+function isMp3Frame(head: Uint8Array): boolean {
+  const [sync, flags, rates] = [head[0], head[1], head[2]];
+  if (sync !== 0xff || flags === undefined || rates === undefined) return false;
+  return (
+    (flags & 0xe0) === 0xe0 &&
+    ((flags >> 3) & 0x03) !== 0x01 &&
+    ((flags >> 1) & 0x03) === 0x01 &&
+    rates >> 4 !== 0x0f &&
+    rates >> 4 !== 0x00 &&
+    ((rates >> 2) & 0x03) !== 0x03
+  );
+}
+
+// An ID3v2 tag in front of an MP3's frames: "ID3", then its version (2 to 4) and a
+// revision (a text that starts with "ID3" has a letter or a space there).
+function isId3(head: Uint8Array): boolean {
+  const version = head[3];
+  return (
+    startsWith(head, ascii("ID3")) &&
+    version !== undefined &&
+    version >= 2 &&
+    version <= 4 &&
+    head[4] === 0x00
+  );
+}
+
+// The ISO base media brands of audio files (M4A, M4B) and of the MP4 files phones and
+// browsers record audio into; ffmpeg reads only the audio stream (extract/audio.ts).
+const MP4_BRANDS = new Set([
+  "M4A ",
+  "M4B ",
+  "mp41",
+  "mp42",
+  "isom",
+  "iso2",
+  "iso5",
+  "dash",
+]);
+
+// WebM: an EBML header whose DocType element (ID 0x4282, 4 bytes) says so; Matroska's
+// other files are refused.
+const WEBM_DOCTYPE = [0x42, 0x82, 0x84, ...ascii("webm")];
+
+function isWebm(head: Uint8Array): boolean {
+  if (!startsWith(head, [0x1a, 0x45, 0xdf, 0xa3])) return false;
+  for (let at = 4; at < Math.min(head.length, 64); at++) {
+    if (startsWith(head, WEBM_DOCTYPE, at)) return true;
+  }
+  return false;
+}
+
 // The type from the first bytes (at least SNIFF_BYTES of them, when the file has that
 // many), or null for anything else.
 export function sniffHead(head: Uint8Array): HeadType | null {
@@ -123,6 +196,16 @@ export function sniffHead(head: Uint8Array): HeadType | null {
     return "gif";
   if (startsWith(head, ascii("RIFF")) && startsWith(head, ascii("WEBP"), 8))
     return "webp";
+  if (startsWith(head, ascii("RIFF")) && startsWith(head, ascii("WAVE"), 8)) return "wav";
+  if (startsWith(head, ascii("OggS"))) return "ogg";
+  if (isId3(head) || isMp3Frame(head)) return "mp3";
+  if (
+    startsWith(head, ascii("ftyp"), 4) &&
+    MP4_BRANDS.has(new TextDecoder("latin1").decode(head.subarray(8, 12)))
+  ) {
+    return "m4a";
+  }
+  if (isWebm(head)) return "webm";
   // A local file header: an archive with at least one entry.
   if (startsWith(head, [0x50, 0x4b, 0x03, 0x04])) return "zip";
   if (looksLikeHtml(head)) return "html";

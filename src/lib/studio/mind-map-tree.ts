@@ -33,6 +33,8 @@ export type MindMapCitation = {
   sourceTitle: string;
   page: number | null;
   pageLabel: string | null;
+  // A recording's time (seconds); absent in maps made before there were any.
+  seconds?: number | null;
   passage: string;
 };
 
@@ -61,6 +63,7 @@ const citationSchema = z.object({
   sourceTitle: z.string(),
   page: z.number().int().nullable(),
   pageLabel: z.string().nullable(),
+  seconds: z.number().int().nonnegative().nullish(),
   passage: z.string(),
 });
 

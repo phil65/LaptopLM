@@ -250,3 +250,10 @@ test("pageDisplay: a passage across a page break names both pages (exploration F
   );
   expect(pageDisplay(29, "21", {})).toBe("p. 21 (PDF p. 29)");
 });
+
+test("pageDisplay: a recording's time where a page would be", () => {
+  expect(pageDisplay(null, null, { seconds: 754 })).toBe("12:34");
+  expect(pageDisplay(null, null, { seconds: 0 })).toBe("0:00");
+  expect(pageDisplay(null, null, { seconds: 3725 })).toBe("1:02:05");
+  expect(pageDisplay(null, null, { seconds: null })).toBeNull();
+});

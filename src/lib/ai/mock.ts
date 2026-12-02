@@ -21,6 +21,10 @@ import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { testSiteEnv } from "@/lib/env";
 import { E2E_SITE_HOST } from "@/lib/fetch/guarded";
 import { DISCOVER_OUTPUT_NAME } from "@/lib/sources/discover-contract";
+import {
+  AUDIO_TRANSCRIPT_OUTPUT_NAME,
+  MOCK_AUDIO_SEGMENTS,
+} from "@/lib/ingest/extract/audio-transcript";
 import { DATA_TABLE_OUTPUT_NAME } from "@/lib/studio-outputs/data-table-content";
 import { MIND_MAP_OUTPUT_NAME } from "@/lib/studio/mind-map-tree";
 
@@ -413,6 +417,9 @@ function respond(options: CallOptions, modelId: string): Turn {
   }
   if (format?.type === "json" && format.name === MIND_MAP_OUTPUT_NAME) {
     return { type: "text", text: JSON.stringify(mockMindMap(promptPassages(options))) };
+  }
+  if (format?.type === "json" && format.name === AUDIO_TRANSCRIPT_OUTPUT_NAME) {
+    return { type: "text", text: JSON.stringify({ segments: MOCK_AUDIO_SEGMENTS }) };
   }
   if (format?.type === "json" && format.name === DATA_TABLE_OUTPUT_NAME) {
     const table = mockDataTable(promptPassages(options), promptColumns(options));

@@ -45,10 +45,23 @@ import {
 
 // What the upload accepts: the spec's allowlist. HTML comes in as a URL. Not GIF: Gemini
 // doesn't read it and docler has no converter for it, so it could only ever fail after
-// the upload (security review INPUT, in passing). Text and Markdown files, as NotebookLM
+// the upload (security review INPUT, in passing). Audio is transcribed (task 8.3). Text
+// and Markdown files, as NotebookLM
 // takes them (exploration F13): text has no signature, so only under a text file's name;
 // anything else that merely reads as text (a .csv, a damaged .pdf) isn't one.
-const UPLOAD_TYPES = new Set<SniffedType>(["pdf", "docx", "pptx", "png", "jpeg", "webp"]);
+const UPLOAD_TYPES = new Set<SniffedType>([
+  "pdf",
+  "docx",
+  "pptx",
+  "png",
+  "jpeg",
+  "webp",
+  "mp3",
+  "m4a",
+  "wav",
+  "ogg",
+  "webm",
+]);
 const TEXT_EXTENSIONS = new Set([".txt", ".md", ".markdown"]);
 // Names of the binary types above: a file named so whose bytes are none of them is a
 // damaged one, not an unknown type.
@@ -60,9 +73,16 @@ const CLAIMED_TYPES: Record<string, string> = {
   ".jpg": "JPEG image",
   ".jpeg": "JPEG image",
   ".webp": "WebP image",
+  ".mp3": "MP3 file",
+  ".m4a": "M4A file",
+  ".wav": "WAV file",
+  ".ogg": "OGG file",
+  ".oga": "OGG file",
+  ".opus": "OGG file",
+  ".webm": "WebM file",
 };
 export const UPLOAD_TYPES_MESSAGE =
-  "Upload a PDF, a Word or PowerPoint file, a text or Markdown file, or an image (PNG, JPEG, WebP).";
+  "Upload a PDF, a Word or PowerPoint file, a text or Markdown file, an image (PNG, JPEG, WebP) or audio (MP3, M4A, WAV, OGG, WebM).";
 
 function extensionOf(filename: string): string {
   const dot = filename.lastIndexOf(".");
@@ -216,6 +236,10 @@ const EXTENSIONS: Partial<Record<string, string>> = {
   "image/gif": "gif",
   "text/plain": "txt",
   "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/wav": "wav",
+  "audio/ogg": "ogg",
+  "audio/webm": "webm",
   "video/mp4": "mp4",
 };
 

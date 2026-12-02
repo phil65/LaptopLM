@@ -255,6 +255,49 @@ describe("guardedFetch", () => {
     expect(nowhere.reason).toBe("bad-redirect");
   });
 
+  test("posts a body of our own, with its type", async () => {
+    let received = "";
+    const api = route("/api", (req, res) => {
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => (received += chunk));
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ method: req.method }));
+      });
+    });
+    hits.length = 0;
+    const result = await guardedFetch(
+      api,
+      { post: { body: '{"videoId":"é"}', contentType: "application/json" } },
+      transport(),
+    );
+    expect(JSON.parse(new TextDecoder().decode(result.bytes))).toEqual({
+      method: "POST",
+    });
+    expect(received).toBe('{"videoId":"é"}');
+    expect(hits[0]?.headers["content-type"]).toBe("application/json");
+    expect(hits[0]?.headers["content-length"]).toBe("16");
+  });
+
+  test("a POST follows no redirect", async () => {
+    const target = route("/target", (_req, res) =>
+      res.writeHead(200).end("x".repeat(600)),
+    );
+    const moved = route("/moved", (_req, res) =>
+      res.writeHead(307, { location: target }).end(),
+    );
+    hits.length = 0;
+    const error = await refusal(
+      guardedFetch(
+        moved,
+        { post: { body: "{}", contentType: "application/json" } },
+        transport(),
+      ),
+    );
+    expect(error.reason).toBe("bad-redirect");
+    expect(hits.map((hit) => hit.path)).toEqual(["/moved"]);
+  });
+
   test("allows 5 redirects and refuses the 6th", async () => {
     route("/hop", (req, res) => {
       const left = Number(new URL(req.url ?? "", "http://x").searchParams.get("left"));

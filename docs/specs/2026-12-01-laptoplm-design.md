@@ -155,7 +155,9 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   label where the PDF has one (`/PageLabels`): citations say "p. 17 (PDF
   p. 23)", or "PDF p. 23" without a label. Also the page the chunk ends on:
   a chat citation of a chunk across a page break says "pp. 17–18 (PDF pp.
-  23–24)".
+  23–24)". A recording's chunks have a start time instead
+  (`start_seconds`): citations say "12:34", and a YouTube video's opens the
+  video there (`watch?v=…&t=754s`).
 - `note`: notebook, `kind` (manual, saved_answer, studio), studio type,
   title, Markdown, citations (JSONB). Each note has a `source` row of kind
   `note`, so a ticked note is searched like any source; it starts unticked
@@ -198,6 +200,22 @@ A job per source:
      the worker renders it once in headless Chromium (there for Marp anyway)
      and extracts again; the same address rules apply to every request the
      page makes.
+   - YouTube links (task 8.2, `src/lib/ingest/extract/youtube.ts`): the
+     video's captions instead of its page, through the guarded fetch, no
+     cookies: YouTube's player API as the Android app (whose caption tracks
+     need no proof-of-origin token), then the chosen track as JSON cues. The
+     uploader's captions before automatic ones, in the notebook's language
+     (its sources' most common) if the video has it, else the video's own.
+     Title and channel from the video. An empty track (YouTube's token wall)
+     or its bot check fails the source with "We couldn't read this video's
+     captions."
+   - Audio uploads (task 8.3, `src/lib/ingest/extract/audio.ts`): MP3, M4A,
+     WAV, OGG, WebM, at most an hour (ffprobe, then the decoded length);
+     ffmpeg decodes to MP3 pieces of ten minutes, the fast model transcribes
+     them three at a time (Gemini through OpenRouter takes audio; about
+     $0.0015 a minute with gemini-3.5-flash-lite, measured).
+   - A recording's transcript keeps its times in the text: paragraphs of up
+     to a minute, each opened by "[m:ss]" (`src/lib/ingest/transcript.ts`).
    - Text and notes: as is.
 2. Chunk: about 800 tokens with overlap; each chunk keeps its character
    offsets and page number (an interval map of the page breaks, ported from
@@ -402,8 +420,12 @@ are untrusted, and so is what a model makes of them.
   port) is refused with `APP_ENV=production`, like `AI_MOCK`.
 - Uploads: the size is checked from `Content-Length` and while streaming,
   before anything is buffered (20 MB); the type by magic bytes, from an
-  allowlist (PDF, DOCX, PPTX, PNG, JPEG); calls to docler-api have a
-  timeout, and docler runs with a memory limit.
+  allowlist (PDF, DOCX, PPTX, PNG, JPEG, WebP, MP3, M4A, WAV, OGG, WebM);
+  calls to docler-api have a timeout, and docler runs with a memory limit.
+  ffprobe and ffmpeg read audio with the demuxer of its sniffed type (never
+  probed), files only (`-protocol_whitelist file`), with a timeout, a memory
+  limit and without the worker's environment; guests transcribe at most 30
+  minutes of audio a day (signed-in users 180).
 - Parsing: what the worker parses of a source (HTML with Readability, Markdown
   with micromark, a PDF's page labels with pdf.js) runs in a child process,
   killed past its timeout or 1 GB of memory: those libraries have inputs that

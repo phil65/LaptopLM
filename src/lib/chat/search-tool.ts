@@ -22,19 +22,27 @@ export const PASSAGES_PER_SEARCH = 8;
 
 export type DisplayPassage = Pick<
   ChatCitation,
-  "n" | "sourceId" | "sourceTitle" | "page" | "pageLabel" | "endPage" | "endPageLabel"
+  | "n"
+  | "sourceId"
+  | "sourceTitle"
+  | "page"
+  | "pageLabel"
+  | "endPage"
+  | "endPageLabel"
+  | "seconds"
 >;
 
 // A passage across a page break names its last page too; one of one page stays as it was
 // (no keys: stored citations of one page don't change).
-function withPageEnd<T extends Pick<ChatCitation, "endPage" | "endPageLabel">>(
-  passage: T,
-  hit: Pick<SearchHit, "endPage" | "endPageLabel">,
-): T {
+// A recording's passage names its time the same way (task 8.2, 8.3).
+function withPageEnd<
+  T extends Pick<ChatCitation, "endPage" | "endPageLabel" | "seconds">,
+>(passage: T, hit: Pick<SearchHit, "endPage" | "endPageLabel" | "seconds">): T {
   if (hit.endPage !== null) {
     passage.endPage = hit.endPage;
     passage.endPageLabel = hit.endPageLabel;
   }
+  if (hit.seconds !== null) passage.seconds = hit.seconds;
   return passage;
 }
 

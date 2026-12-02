@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, lt, sql } from "drizzle-orm";
 
 import { getDb, schema, type Db } from "@/lib/db";
 import { limitsEnv, quotasEnv } from "@/lib/env";
@@ -45,6 +45,8 @@ export type Quotas = {
   // Studio outputs queued or running at once.
   maxActiveOutputs: number;
   perDay: Record<DailyOutput, number>;
+  // Minutes of audio transcribed (src/lib/ingest/extract/audio.ts).
+  audioMinutesPerDay: number;
   copiesPerDay: number;
   // Web searches for new sources (src/lib/sources/discover.ts).
   discoverPerDay: number;
@@ -68,6 +70,7 @@ export function quotasFor(tier: Tier): Quotas {
           infographic: env.GUEST_INFOGRAPHIC_PER_DAY,
           presentation: env.GUEST_PRESENTATION_PER_DAY,
         },
+        audioMinutesPerDay: env.GUEST_AUDIO_MINUTES_PER_DAY,
         copiesPerDay: env.GUEST_COPIES_PER_DAY,
         discoverPerDay: env.GUEST_DISCOVER_PER_DAY,
         requestsPerMinute: env.GUEST_REQUESTS_PER_MINUTE,
@@ -84,6 +87,7 @@ export function quotasFor(tier: Tier): Quotas {
           infographic: env.USER_INFOGRAPHIC_PER_DAY,
           presentation: env.USER_PRESENTATION_PER_DAY,
         },
+        audioMinutesPerDay: env.USER_AUDIO_MINUTES_PER_DAY,
         copiesPerDay: env.USER_COPIES_PER_DAY,
         discoverPerDay: env.USER_DISCOVER_PER_DAY,
         requestsPerMinute: env.USER_REQUESTS_PER_MINUTE,
@@ -108,23 +112,28 @@ export type QuotaWindow = {
 const KEEP_MS = 2 * 24 * 60 * 60_000;
 
 /**
- * Counts one `kind` for the user, if fewer than `max` were counted in the window; throws
- * a LimitError otherwise (never for the examples' owner). Returns the count's row (null
- * for the examples' owner), for releaseQuota. In `tx` (the work it counts,
- * so a failed one isn't counted) or its own transaction. Under a per-user, per-kind advisory lock: concurrent takes count
- * one after the other.
+ * Counts `units` (one by default) of `kind` for the user, if they still fit under `max`
+ * in the window; throws a LimitError otherwise (never for the examples' owner). Returns
+ * the count's rows (null for the examples' owner), for releaseQuota. In `tx` (the work it
+ * counts, so a failed one isn't counted) or its own transaction. Under a per-user,
+ * per-kind advisory lock: concurrent takes count one after the other. A unit is a row
+ * (an audio file's minutes are one each).
  */
 export async function takeQuota(
   userId: string,
   kind: string,
   window: QuotaWindow,
   tx?: Tx,
-): Promise<string | null> {
+  units = 1,
+): Promise<string[] | null> {
   // The example notebooks' owner is the operator's seed (src/lib/examples), not a user:
   // no rates and no daily counts, or seeding three notebooks would hit them halfway.
   if (userId === EXAMPLE_OWNER_ID) return null;
+  if (!Number.isInteger(units) || units < 1) {
+    throw new RangeError(`units must be a positive integer, got ${units}`);
+  }
   if (!tx) {
-    return getDb().transaction((own) => takeQuota(userId, kind, window, own));
+    return getDb().transaction((own) => takeQuota(userId, kind, window, own, units));
   }
   const { quotaEvent } = schema;
   await tx.execute(
@@ -136,7 +145,7 @@ export async function takeQuota(
     .select({ count: count() })
     .from(quotaEvent)
     .where(and(mine, gt(quotaEvent.createdAt, since)));
-  if ((row?.count ?? 0) >= window.max) {
+  if ((row?.count ?? 0) + units > window.max) {
     // When the oldest one in the window leaves it.
     const [oldest] = await tx
       .select({
@@ -160,16 +169,19 @@ export async function takeQuota(
         lt(quotaEvent.createdAt, sql`now() - ${`${KEEP_MS} milliseconds`}::interval`),
       ),
     );
-  const [inserted] = await tx.insert(quotaEvent).values({ userId, kind }).returning({
-    id: quotaEvent.id,
-  });
-  return inserted?.id ?? null;
+  const inserted = await tx
+    .insert(quotaEvent)
+    .values(Array.from({ length: units }, () => ({ userId, kind })))
+    .returning({ id: quotaEvent.id });
+  return inserted.map((event) => event.id);
 }
 
-/** Takes back a count that was taken for work that never happened (takeQuota's row). */
-export async function releaseQuota(id: string | null): Promise<void> {
-  if (id === null) return;
-  await getDb().delete(schema.quotaEvent).where(eq(schema.quotaEvent.id, id));
+/** Takes back a count that was taken for work that never happened (takeQuota's rows). */
+export async function releaseQuota(ids: readonly string[] | null): Promise<void> {
+  if (ids === null || ids.length === 0) return;
+  await getDb()
+    .delete(schema.quotaEvent)
+    .where(inArray(schema.quotaEvent.id, [...ids]));
 }
 
 export const DAY_MS = 24 * 60 * 60_000;
@@ -214,5 +226,47 @@ export async function takeRate(
     windowMs: MINUTE_MS,
     message: MESSAGES.rate,
     kind: "rate",
+  });
+}
+
+/**
+ * Counts an audio file's minutes (whole, rounded up, a second's slack for the encoder's
+ * padding) against the user's daily minutes of transcription, before its pieces go to
+ * the model; a LimitError when they don't fit, or when the user is gone (a guest who
+ * signed in meanwhile: their rows moved, the user locked as the budget locks it, so a
+ * count can't land on a user being deleted). Returns the rows, for releaseQuota when the
+ * transcription fails.
+ */
+export async function takeAudioMinutes(
+  userId: string,
+  seconds: number,
+  options: { max?: number } = {},
+): Promise<string[] | null> {
+  const minutes = Math.max(1, Math.ceil((seconds - 1) / 60));
+  return getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .select({ isAnonymous: schema.user.isAnonymous })
+      .from(schema.user)
+      .where(eq(schema.user.id, userId))
+      .for("key share");
+    if (!row && userId !== EXAMPLE_OWNER_ID) {
+      throw new LimitError("quota", MESSAGES.gone);
+    }
+    const tier: Tier = row && row.isAnonymous !== true ? "user" : "guest";
+    const max = options.max ?? quotasFor(tier).audioMinutesPerDay;
+    return takeQuota(
+      userId,
+      "audio-minutes",
+      {
+        max,
+        windowMs: DAY_MS,
+        message: withSignInHint(
+          `This recording is ${minutes} ${minutes === 1 ? "minute" : "minutes"} long, more than what's left of the ${max} minutes of audio you can add a day.`,
+          tier,
+        ),
+      },
+      tx,
+      minutes,
+    );
   });
 }

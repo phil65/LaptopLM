@@ -42,6 +42,7 @@ import {
 import { notebookSummaryJob } from "./notebook-summary";
 import { enqueueIngest, INGEST, NOTEBOOK_SUMMARY } from "./queue";
 import { summarize } from "./summarize";
+import { mockYouTubeFetch } from "./extract/youtube-mock";
 
 const ai = createAi(mockModels());
 const storageRoot = mkdtempSync(join(tmpdir(), "laptoplm-ingest-test-"));
@@ -346,6 +347,110 @@ describe("the ready path", () => {
       }),
     });
     expect((await sourceRow(untitled!.id))!.title).toBe("example.org/docs/page");
+  });
+});
+
+describe("recordings (task 8.2, 8.3)", () => {
+  test("a YouTube link: its captions, title and channel; chunks start at their times", async () => {
+    const { user, notebook } = await setup();
+    const [video] = await addUrlSources(user.id, notebook.id, [
+      "https://youtu.be/abcdefghijk?t=42",
+    ]);
+    expect(
+      await ingest(video!.id, {
+        extract: (input, options) =>
+          realExtract(input, { ...options, fetch: mockYouTubeFetch }),
+      }),
+    ).toBe("done");
+    expect(await sourceRow(video!.id)).toMatchObject({
+      status: "ready",
+      title: "Mock lecture abcdefghijk",
+      author: "Mock Channel",
+      site: "YouTube",
+      language: "en",
+      finalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      extractionPath: "youtube:captions",
+    });
+    const row = (await sourceRow(video!.id))!;
+    expect(row.markdown).toStartWith("[0:00] Welcome to this short lecture");
+    const chunks = await chunksOf(video!.id);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks[0]).toMatchObject({ page: null, pageLabel: null, startSeconds: 0 });
+  });
+
+  test("a long transcript: each chunk at the time its text (overlap too) starts", async () => {
+    const { notebook } = await setup();
+    const source = await fileSource(notebook.id, "Seminar.mp3");
+    const markdown = Array.from(
+      { length: 20 },
+      (_, index) =>
+        `[${index}:00] ${`Minute ${index} of the seminar. `.repeat(30).trim()}`,
+    ).join("\n\n");
+    await ingest(source.id, {
+      extract: extracted(markdown, { extraction: "audio:transcript" }),
+    });
+    const chunks = await chunksOf(source.id);
+    expect(chunks.length).toBeGreaterThan(3);
+    expect(chunks.every((row) => row.page === null && row.startSeconds !== null)).toBe(
+      true,
+    );
+    const times = chunks.map((row) => row.startSeconds!);
+    expect(times[0]).toBe(0);
+    expect(times.at(-1)).toBeGreaterThan(600);
+    expect(times).toEqual(times.toSorted((a, b) => a - b));
+    // The times stay in the text, as the reader sees them.
+    const stored = (await sourceRow(source.id))!.markdown!;
+    expect(stored).toContain("[19:00] Minute 19");
+    // Each chunk's time is the paragraph its text starts in, overlap included.
+    for (const row of chunks) {
+      const marks = [...stored.matchAll(/^\[(\d+):00\] /gm)];
+      const minute = marks.findLast((mark) => mark.index <= row.startOffset)![1];
+      expect(row.startSeconds).toBe(Number(minute) * 60);
+    }
+  });
+
+  test("times mean something only in a transcript", async () => {
+    const { user, notebook } = await setup();
+    const pasted = await addTextSource(user.id, notebook.id, {
+      text: `[1:00] ${article(300)}\n\n[2:00] ${article(300)}`,
+    });
+    expect(await ingest(pasted.id)).toBe("done");
+    expect((await chunksOf(pasted.id)).every((row) => row.startSeconds === null)).toBe(
+      true,
+    );
+  });
+
+  test("a video's captions in the notebook's language: its sources' most common", async () => {
+    const { user, notebook } = await setup();
+    const db = getDb();
+    for (const language of ["de-DE", "de", "en"]) {
+      await db.insert(schema.source).values({
+        notebookId: notebook.id,
+        kind: "text",
+        status: "ready",
+        language,
+        markdown: crypto.randomUUID(),
+      });
+    }
+    const [video] = await addUrlSources(user.id, notebook.id, [
+      "https://www.youtube.com/watch?v=abcdefghijk",
+    ]);
+    const [page] = await addUrlSources(user.id, notebook.id, ["https://example.com/x"]);
+    const inputs: unknown[] = [];
+    const record = async (input: unknown) => {
+      inputs.push(input);
+      return extracted(article(300))();
+    };
+    await ingest(video!.id, { extract: record });
+    await ingest(page!.id, { extract: record });
+    expect(inputs).toEqual([
+      {
+        kind: "url",
+        url: "https://www.youtube.com/watch?v=abcdefghijk",
+        language: "de",
+      },
+      { kind: "url", url: "https://example.com/x", language: null },
+    ]);
   });
 });
 

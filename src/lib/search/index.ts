@@ -30,6 +30,8 @@ export type SearchHit = {
   // Where the chunk ends, when that's a later page than `page` (else null).
   endPage: number | null;
   endPageLabel: string | null;
+  // A recording's time where the chunk starts (seconds), null for everything else.
+  seconds: number | null;
   // The RRF score: higher is better, comparable only within one search.
   score: number;
 };
@@ -211,6 +213,7 @@ export async function searchChunks(
       pageLabel: chunk.pageLabel,
       endPage: chunk.endPage,
       endPageLabel: chunk.endPageLabel,
+      seconds: chunk.startSeconds,
     })
     .from(chunk)
     .innerJoin(source, eq(source.id, chunk.sourceId))

@@ -10,7 +10,14 @@ import { ensureExampleOwner } from "@/lib/examples/seed";
 import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
 
 import { LimitError, MESSAGES } from "./errors";
-import { admitAiRequest, DAY_MS, quotasFor, takeQuota, userTier } from "./limits";
+import {
+  admitAiRequest,
+  DAY_MS,
+  quotasFor,
+  takeAudioMinutes,
+  takeQuota,
+  userTier,
+} from "./limits";
 
 // Quotas over time and the per-minute rate (task 6.2), against real Postgres.
 
@@ -107,6 +114,47 @@ describe("takeQuota", () => {
       }),
     ).rejects.toThrow("the output couldn't be made");
     expect(await events(user.id, "audio")).toBe(0);
+  });
+});
+
+describe("units", () => {
+  const window = { max: 10, windowMs: DAY_MS, message: "Ten a day." };
+
+  test("several at once count as many, and only when all of them fit", async () => {
+    const user = await createTestUser();
+    await takeQuota(user.id, "minutes", window, undefined, 7);
+    expect(await events(user.id, "minutes")).toBe(7);
+    const error = await takeQuota(user.id, "minutes", window, undefined, 4).catch(
+      (e) => e,
+    );
+    expect(error).toBeInstanceOf(LimitError);
+    expect(await events(user.id, "minutes")).toBe(7);
+    await takeQuota(user.id, "minutes", window, undefined, 3);
+    expect(await events(user.id, "minutes")).toBe(10);
+  });
+
+  test("a count that isn't a positive integer is a bug", async () => {
+    const user = await createTestUser();
+    for (const units of [0, -1, 1.5]) {
+      await expect(
+        takeQuota(user.id, "minutes", window, undefined, units),
+      ).rejects.toThrow(RangeError);
+    }
+  });
+
+  test("audio minutes: rounded up, guests told how to get more", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    expect(quotasFor("guest").audioMinutesPerDay).toBe(30);
+    expect(quotasFor("user").audioMinutesPerDay).toBeGreaterThan(30);
+    await takeAudioMinutes(guest.id, 25 * 60 + 1);
+    expect(await events(guest.id, "audio-minutes")).toBe(26);
+    const error = await takeAudioMinutes(guest.id, 5 * 60 - 30).catch((e) => e);
+    expect(error).toBeInstanceOf(LimitError);
+    expect(error.message).toBe(
+      `This recording is 5 minutes long, more than what's left of the 30 minutes of audio you can add a day. ${MESSAGES.signIn}.`,
+    );
+    await takeAudioMinutes(guest.id, 10);
+    expect(await events(guest.id, "audio-minutes")).toBe(27);
   });
 });
 

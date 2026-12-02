@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 
+import { validSeconds } from "@/lib/timestamps";
+
 // Opening a source at a passage, from outside the sources panel (a citation chip in the
 // chat): the panel opens the source's view, which highlights the passage. Not URL state:
 // the citation carries its own passage text, so a source re-indexed or removed since
@@ -20,6 +22,8 @@ export type PassageTarget = {
   /** Where the passage ends, when that's a later page (a "pp. 21–22" citation). */
   endPage?: number;
   endPageLabel?: string | null;
+  /** Where the passage starts in a recording (a video's captions, audio), in seconds. */
+  seconds?: number | null;
 };
 
 export const OPEN_SOURCE_EVENT = "laptoplm:open-source";
@@ -27,10 +31,8 @@ export const OPEN_SOURCE_EVENT = "laptoplm:open-source";
 // Whatever dispatched the event, only a well-formed target opens anything.
 function asTarget(detail: unknown): PassageTarget | null {
   if (typeof detail !== "object" || detail === null) return null;
-  const { sourceId, passage, pageLabel, page, endPage, endPageLabel } = detail as Record<
-    string,
-    unknown
-  >;
+  const { sourceId, passage, pageLabel, page, endPage, endPageLabel, seconds } =
+    detail as Record<string, unknown>;
   if (typeof sourceId !== "string" || typeof passage !== "string") return null;
   const target: PassageTarget = {
     sourceId,
@@ -38,6 +40,8 @@ function asTarget(detail: unknown): PassageTarget | null {
     pageLabel: typeof pageLabel === "string" ? pageLabel : null,
     page: typeof page === "number" && Number.isInteger(page) ? page : null,
   };
+  const time = validSeconds(seconds);
+  if (time !== null) target.seconds = time;
   if (typeof endPage === "number" && Number.isInteger(endPage)) {
     target.endPage = endPage;
     target.endPageLabel = typeof endPageLabel === "string" ? endPageLabel : null;

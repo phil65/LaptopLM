@@ -16,7 +16,12 @@ import {
 
 import type { ResolvedScope } from "@/lib/usage/scope";
 import { metered, type Meter } from "@/lib/usage/meter";
-import { AUDIO_TOKENS_PER_SECOND, tokenCost } from "@/lib/usage/prices";
+import {
+  AUDIO_INPUT_BYTES_PER_SECOND,
+  AUDIO_INPUT_TOKENS_PER_SECOND,
+  AUDIO_TOKENS_PER_SECOND,
+  tokenCost,
+} from "@/lib/usage/prices";
 import type { Settlement } from "@/lib/usage/budget";
 
 import { IMAGE_PRICE_USD } from "./image";
@@ -80,7 +85,16 @@ type FilePart = Extract<
   { type: "file" }
 >;
 
-// A file that isn't an image (none is sent today): its bytes or text as characters.
+// A file's bytes (base64 counts three bytes per four characters).
+function fileBytes(data: FilePart["data"]): number {
+  if (data.type !== "data") return 0;
+  if (typeof data.data !== "string") return data.data.byteLength;
+  const padding = data.data.endsWith("==") ? 2 : data.data.endsWith("=") ? 1 : 0;
+  return Math.floor(((data.data.length - padding) * 3) / 4);
+}
+
+// A file that isn't an image or audio (none is sent today): its bytes or text as
+// characters.
 function fileChars(data: FilePart["data"]): number {
   switch (data.type) {
     case "data":
@@ -93,10 +107,12 @@ function fileChars(data: FilePart["data"]): number {
 }
 
 // The prompt's input tokens, roughly: its text, tool calls and results as JSON, a fixed
-// count per image (a file's bytes, base64 or not, say nothing about its tokens).
+// count per image (a file's bytes, base64 or not, say nothing about its tokens), audio by
+// its length.
 export function estimateInputTokens(params: CallOptions): number {
   let chars = jsonLength(params.tools) + jsonLength(params.responseFormat);
   let images = 0;
+  let audio = 0;
   for (const message of params.prompt) {
     if (typeof message.content === "string") {
       chars += message.content.length;
@@ -105,7 +121,10 @@ export function estimateInputTokens(params: CallOptions): number {
     for (const part of message.content) {
       if (part.type === "file") {
         if (part.mediaType.startsWith("image/")) images++;
-        else chars += fileChars(part.data);
+        else if (part.mediaType.startsWith("audio/")) {
+          const seconds = fileBytes(part.data) / AUDIO_INPUT_BYTES_PER_SECOND;
+          audio += Math.ceil(seconds * AUDIO_INPUT_TOKENS_PER_SECOND);
+        } else chars += fileChars(part.data);
       } else if (part.type === "text" || part.type === "reasoning") {
         chars += part.text.length;
       } else {
@@ -113,7 +132,7 @@ export function estimateInputTokens(params: CallOptions): number {
       }
     }
   }
-  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
+  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS + audio;
 }
 
 // OpenRouter's web plugin (searchWeb in ./index.ts): Parallel's fee, $0.001 a request for

@@ -31,6 +31,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
 import { canRetry } from "@/lib/sources/errors";
+import { youtubeVideoId, youtubeWatchUrl } from "@/lib/youtube";
 
 import { setChatDraft } from "../chat-draft";
 import {
@@ -131,6 +132,11 @@ export function SourceView({
   }, [target, settled, markdown]);
   const missing = target !== null && located?.target === target && !located.found;
   const page = target ? pageDisplay(target.page, target.pageLabel, target) : null;
+  // A cited moment of a YouTube video opens the video there (no player here).
+  const videoId =
+    data?.kind === "url" ? youtubeVideoId(data.originalUrl ?? data.finalUrl ?? "") : null;
+  const watchAt =
+    videoId && target?.seconds != null ? youtubeWatchUrl(videoId, target.seconds) : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -149,7 +155,20 @@ export function SourceView({
           <p className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
             <Quote className="size-3.5 shrink-0" aria-hidden />
             <span className="sr-only">Cited passage, </span>
-            <span className="truncate">{page}</span>
+            {watchAt ? (
+              <a
+                href={watchAt}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex min-w-0 items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+              >
+                <span className="truncate">{page}</span>
+                <span className="sr-only"> (watch on YouTube)</span>
+                <ExternalLink className="size-3 shrink-0" aria-hidden />
+              </a>
+            ) : (
+              <span className="truncate">{page}</span>
+            )}
           </p>
         )}
         {data && !gone && !readOnly && (
@@ -378,7 +397,12 @@ function Metadata({ source }: { source: SourceDetail }) {
       ),
     });
   }
-  if (source.author) items.push({ label: "Author", value: source.author });
+  if (source.author) {
+    items.push({
+      label: kind === "youtube" ? "Channel" : "Author",
+      value: source.author,
+    });
+  }
   if (source.publishedDate) {
     items.push({ label: "Published", value: formatDay(source.publishedDate) });
   }

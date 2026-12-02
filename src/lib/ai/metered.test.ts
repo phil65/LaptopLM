@@ -306,6 +306,19 @@ describe("the scope: whose call and what for", () => {
   });
 });
 
+function audio(data: Uint8Array | string): number {
+  return estimateInputTokens({
+    prompt: [
+      {
+        role: "user",
+        content: [
+          { type: "file", mediaType: "audio/mpeg", data: { type: "data", data } },
+        ],
+      },
+    ],
+  });
+}
+
 describe("estimates and settlements", () => {
   test("an image: IMAGE_PRICE_USD each", async () => {
     const { calls, meter } = recorder();
@@ -337,6 +350,12 @@ describe("estimates and settlements", () => {
       ],
     });
     expect(image).toBe(1500);
+  });
+
+  test("input: audio by its length, as our 32 kbit/s MP3 (base64 too)", () => {
+    // Ten minutes: 2.4 MB, 32 tokens a second (not 800,000 tokens of "characters").
+    expect(audio(new Uint8Array(600 * 4000))).toBe(19_200);
+    expect(audio(Buffer.from(new Uint8Array(4000)).toString("base64"))).toBe(32);
   });
 
   test("a call without maxOutputTokens is estimated at DEFAULT_OUTPUT_TOKENS", async () => {

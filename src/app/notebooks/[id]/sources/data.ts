@@ -1,4 +1,5 @@
 import type { NoteView } from "@/lib/notes/queries";
+import { youtubeVideoId } from "@/lib/youtube";
 import type { SourcesPanel, SourceView } from "@/lib/sources/queries";
 
 // What the sources panel and the chat column share on the client: the polled data's
@@ -189,7 +190,8 @@ export function urlLines(text: string): UrlLine[] {
 
 // What uploads take (the server decides by the bytes: src/lib/sources/files.ts); the
 // picker and the drop zone only filter what's obviously something else.
-export const UPLOAD_ACCEPT = ".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown";
+export const UPLOAD_ACCEPT =
+  ".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.mp3,.m4a,.wav,.ogg,.oga,.opus,.webm";
 const UPLOAD_EXTENSIONS = new Set(UPLOAD_ACCEPT.split(","));
 
 /** A message for a file the server would refuse anyway, or null to send it. */
@@ -200,7 +202,7 @@ export function precheckFile(
   const dot = file.name.lastIndexOf(".");
   const extension = dot === -1 ? "" : file.name.slice(dot).toLowerCase();
   if (!UPLOAD_EXTENSIONS.has(extension)) {
-    return "Upload a PDF, Word or PowerPoint file, a text or Markdown file, or an image (PNG, JPEG, WebP).";
+    return "Upload a PDF, Word or PowerPoint file, a text or Markdown file, an image (PNG, JPEG, WebP) or audio (MP3, M4A, WAV, OGG, WebM).";
   }
   if (file.size > maxUploadMb * 1024 * 1024) {
     return `Files can be at most ${maxUploadMb} MB.`;
@@ -210,13 +212,17 @@ export function precheckFile(
 }
 
 export type SourceIconKind =
-  "pdf" | "word" | "slides" | "image" | "web" | "text" | "note";
+  "pdf" | "word" | "slides" | "image" | "audio" | "web" | "youtube" | "text" | "note";
+
+export type IconSource = Pick<SourceItem, "kind" | "contentType"> & {
+  originalUrl?: string | null;
+};
 
 /** Which icon a row gets: files by their sniffed type, the rest by kind. */
-export function iconKind(item: Pick<SourceItem, "kind" | "contentType">): SourceIconKind {
+export function iconKind(item: IconSource): SourceIconKind {
   switch (item.kind) {
     case "url":
-      return "web";
+      return item.originalUrl && youtubeVideoId(item.originalUrl) ? "youtube" : "web";
     case "text":
       return "text";
     case "note":
@@ -225,6 +231,7 @@ export function iconKind(item: Pick<SourceItem, "kind" | "contentType">): Source
       const type = item.contentType ?? "";
       if (type === "application/pdf") return "pdf";
       if (type.startsWith("image/")) return "image";
+      if (type.startsWith("audio/")) return "audio";
       if (type.includes("presentationml")) return "slides";
       if (type.includes("wordprocessingml")) return "word";
       return "text";
@@ -237,7 +244,9 @@ export const TYPE_LABELS: Record<SourceIconKind, string> = {
   word: "Word document",
   slides: "PowerPoint",
   image: "Image",
+  audio: "Audio",
   web: "Web page",
+  youtube: "YouTube video",
   text: "Text",
   note: "Note",
 };

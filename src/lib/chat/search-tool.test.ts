@@ -26,6 +26,7 @@ function hit(id: string, overrides: Partial<SearchHit> = {}): SearchHit {
     pageLabel: null,
     endPage: null,
     endPageLabel: null,
+    seconds: null,
     score: 1,
     ...overrides,
   };
@@ -96,7 +97,13 @@ describe("the search tool", () => {
       status: "ok",
       count: 2,
       passages: [
-        { n: 1, sourceId: "source-a", sourceTitle: "Title a", page: 23, pageLabel: "17" },
+        {
+          n: 1,
+          sourceId: "source-a",
+          sourceTitle: "Title a",
+          page: 23,
+          pageLabel: "17",
+        },
         {
           n: 2,
           sourceId: "source-b",
@@ -128,6 +135,12 @@ describe("the search tool", () => {
     expect([...tool.passages.values()]).toEqual([
       expect.objectContaining({ n: 1, page: 29, endPage: 30, endPageLabel: "22" }),
     ]);
+  });
+
+  test("a recording's passage carries its time, others none", async () => {
+    const tool = session(async () => [hit("a", { seconds: 754 }), hit("b")]);
+    const output = await tool.run("tides");
+    expect(output.passages.map((passage) => passage.seconds)).toEqual([754, undefined]);
   });
 
   test("the model gets the contract's text: the numbers, then the delimited passages", async () => {

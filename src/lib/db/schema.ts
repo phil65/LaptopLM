@@ -293,6 +293,9 @@ export const chunk = pgTable(
     // for chunks from before it was stored (read as ending on `page`).
     endPage: integer("end_page"),
     endPageLabel: text("end_page_label"),
+    // Where the chunk's own text starts in a recording (a YouTube video's captions, an
+    // audio file's transcript), in whole seconds; null for everything else.
+    startSeconds: integer("start_seconds"),
   },
   (table) => [
     // A retry replaces a source's chunks; the constraint makes a duplicate impossible.
@@ -327,6 +330,8 @@ export type ChatCitation = {
   // those of one page, have none.
   endPage?: number;
   endPageLabel?: string | null;
+  // A recording's time (chunk.startSeconds); absent in citations stored before it.
+  seconds?: number | null;
   passage: string;
 };
 

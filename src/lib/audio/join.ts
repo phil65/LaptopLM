@@ -5,6 +5,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { residentBytes } from "@/lib/ingest/resident";
+
 // Gemini 3.8's TTS answers with WAV files of 16-bit mono PCM at 24 kHz (measured
 // 2026-12-02); the MP3 keeps rate and channels.
 export const SAMPLE_RATE = 24_000;
@@ -22,6 +24,7 @@ const DEFAULT_MAX_DURATION_SECONDS = 3600;
 // What an error message keeps of a process's stderr (its last lines say what failed).
 const STDERR_TAIL = 2000;
 const MAX_STDOUT = 64 * 1024;
+const RSS_POLL_MS = 50;
 
 export class AudioJoinError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -240,10 +243,18 @@ export function processEnv(): NodeJS.ProcessEnv {
 // Runs a program (arguments as an array: no shell) and resolves with its stdout. Abort and
 // timeout kill it; the promise settles only once it has exited, so the caller's cleanup
 // never races a process still writing. The video overview's ffmpeg runs through it too.
+//
+// With `maxRssBytes` (decoders on untrusted files: src/lib/ingest/extract/audio.ts) the
+// process is killed once its resident memory goes over it, polled as for the isolated
+// parses (src/lib/ingest/isolated.ts).
 export function runProcess(
   command: string,
   args: string[],
-  { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs: number },
+  {
+    signal,
+    timeoutMs,
+    maxRssBytes,
+  }: { signal?: AbortSignal; timeoutMs: number; maxRssBytes?: number },
 ): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -275,8 +286,18 @@ export function runProcess(
       () => stop(new AudioJoinError(`${name} timed out after ${timeoutMs} ms`)),
       timeoutMs,
     );
+    const poll =
+      maxRssBytes === undefined
+        ? undefined
+        : setInterval(() => {
+            const rss = child.pid === undefined ? null : residentBytes(child.pid);
+            if (rss !== null && rss > maxRssBytes) {
+              stop(new AudioJoinError(`${name} used over ${maxRssBytes} bytes`));
+            }
+          }, RSS_POLL_MS);
     const done = () => {
       clearTimeout(timer);
+      clearInterval(poll);
       signal?.removeEventListener("abort", onAbort);
     };
 

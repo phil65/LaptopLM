@@ -16,6 +16,7 @@ test("the panel gets each target while it listens, a new object each time", () =
     passage: "## Key findings",
     page: 23,
     pageLabel: "17",
+    seconds: 754,
   };
   openSourceAt(target, events);
   openSourceAt(target, events);
@@ -37,7 +38,7 @@ test("a malformed event opens nothing; optional fields are null", () => {
   }
   events.dispatchEvent(
     new CustomEvent(OPEN_SOURCE_EVENT, {
-      detail: { sourceId: "s1", passage: "x", page: 1.5, pageLabel: 17 },
+      detail: { sourceId: "s1", passage: "x", page: 1.5, pageLabel: 17, seconds: -1 },
     }),
   );
   expect(got).toEqual([{ sourceId: "s1", passage: "x", page: null, pageLabel: null }]);

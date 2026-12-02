@@ -51,13 +51,13 @@ export default function DataTableViewer({ output }: { output: StudioOutputView }
 }
 
 function citationLabel(citation: StudyCitation): string {
-  const where = pageDisplay(citation.page, citation.pageLabel);
+  const where = pageDisplay(citation.page, citation.pageLabel, citation);
   return where ? `${citation.sourceTitle}, ${where}` : citation.sourceTitle;
 }
 
 function open(citation: StudyCitation) {
-  const { sourceId, passage, page, pageLabel } = citation;
-  openSourceAt({ sourceId, passage, page, pageLabel });
+  const { sourceId, passage, page, pageLabel, seconds } = citation;
+  openSourceAt({ sourceId, passage, page, pageLabel, seconds });
 }
 
 function download(content: DataTableContent, order: readonly number[], title: string) {

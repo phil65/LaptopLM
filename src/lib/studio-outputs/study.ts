@@ -179,8 +179,8 @@ export function citationsOf(
     (a, b) => a - b,
   );
   return numbers.map((n) => {
-    const { sourceId, sourceTitle, page, pageLabel, passage } = passages.get(n)!;
-    return { n, sourceId, sourceTitle, page, pageLabel, passage };
+    const { sourceId, sourceTitle, page, pageLabel, seconds, passage } = passages.get(n)!;
+    return { n, sourceId, sourceTitle, page, pageLabel, seconds, passage };
   });
 }
 

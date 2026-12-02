@@ -13,6 +13,7 @@ import type {
   StudioOutputFileView,
   StudioOutputView,
 } from "@/lib/studio-outputs/queries";
+import { pageDisplay } from "../../sources/passage";
 
 // The presentation (task 5.4): its slides as the PNGs the job rendered, one at a time
 // (a click on the slide, the arrow keys, Home and End on any of the viewer's controls;
@@ -55,7 +56,12 @@ function deckOf(content: unknown): PresentationContent | null {
   return parsed.success ? parsed.data : null;
 }
 
-function pageText(page: number | null, label: string | null): string {
+function pageText(
+  page: number | null,
+  label: string | null,
+  seconds: number | null | undefined,
+): string {
+  if (seconds != null) return pageDisplay(null, null, { seconds }) ?? "";
   if (label) return `p. ${label}`;
   return page === null ? "" : `p. ${page}`;
 }
@@ -138,7 +144,7 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
       (deck?.citations ?? [])
         .filter((citation) => slide?.citations.includes(citation.n))
         .map((citation) => {
-          const page = pageText(citation.page, citation.pageLabel);
+          const page = pageText(citation.page, citation.pageLabel, citation.seconds);
           return page ? `${citation.sourceTitle}, ${page}` : citation.sourceTitle;
         }),
     ),

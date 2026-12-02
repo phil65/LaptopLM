@@ -28,7 +28,10 @@ import { hostOf } from "./extract/url";
 import { modelFailure, UNAVAILABLE } from "./model-failure";
 import { INGEST, summarizeWhenSettled } from "./queue";
 import { labelFor } from "./page-labels";
-import { pageMap } from "./pages";
+import { youtubeVideoId } from "@/lib/youtube";
+
+import { pageAt, pageMap } from "./pages";
+import { TIMED_EXTRACTIONS, timeMarks } from "./transcript";
 import {
   summarize as defaultSummarize,
   type SourceSummary,
@@ -169,6 +172,34 @@ export function titleFor(
   }
 }
 
+// The notebook's language, for a video's captions: the most common primary language of
+// its other sources that are ready (notes and pasted text say none). Null without any.
+export async function notebookLanguage(
+  db: Db,
+  row: Pick<Source, "id" | "notebookId">,
+): Promise<string | null> {
+  const rows = await db
+    .select({ language: source.language })
+    .from(source)
+    .where(
+      and(
+        eq(source.notebookId, row.notebookId),
+        ne(source.id, row.id),
+        eq(source.status, "ready"),
+      ),
+    );
+  const counts = new Map<string, number>();
+  for (const { language } of rows) {
+    const primary = language?.toLowerCase().split("-", 1)[0];
+    if (primary) counts.set(primary, (counts.get(primary) ?? 0) + 1);
+  }
+  let best: string | null = null;
+  for (const [language, count] of counts) {
+    if (best === null || count > counts.get(best)!) best = language;
+  }
+  return best;
+}
+
 async function inputOf(row: Source, storage: Storage): Promise<ExtractInput> {
   switch (row.kind) {
     case "file": {
@@ -179,7 +210,15 @@ async function inputOf(row: Source, storage: Storage): Promise<ExtractInput> {
     }
     case "url":
       if (!row.originalUrl) throw new ExtractionError(MESSAGES.missingUrl);
-      return { kind: "url", url: row.originalUrl };
+      return {
+        kind: "url",
+        url: row.originalUrl,
+        // Only a video's captions come in languages to choose from.
+        language:
+          youtubeVideoId(row.originalUrl) === null
+            ? null
+            : await notebookLanguage(getDb(), row),
+      };
     case "text":
     case "note":
       return { kind: "text", text: row.markdown ?? "" };
@@ -340,10 +379,15 @@ export function createIngestJob(deps: IngestDeps = {}) {
       const markdown = extraction.markdown.replaceAll("\0", "");
       // Page markers are docling's (PDFs). Anywhere else (a page, a note, pasted text, a
       // DOCX) the same text is the source's own: kept, and no page numbers made of it.
+      // A transcript's times (a video's, an audio file's) stay in its text and are read
+      // back as marks where pages would be. A chunk's time is where its text starts,
+      // overlap included (unlike a page, which is where its own text starts): a video
+      // opened there plays the whole passage, a little early rather than too late.
+      const timed = TIMED_EXTRACTIONS.has(extraction.meta.extraction);
       const { text, pages } =
         extraction.meta.extraction === PAGED_EXTRACTION
           ? pageMap(markdown)
-          : { text: markdown, pages: [] };
+          : { text: markdown, pages: timed ? timeMarks(markdown) : [] };
       const hash = contentHash(text);
       // Early, so a duplicate isn't embedded first; the check that counts is the one in
       // the transaction below.
@@ -425,10 +469,13 @@ export function createIngestJob(deps: IngestDeps = {}) {
           embedding: embeddings[position]!,
           startOffset: piece.start,
           endOffset: piece.end,
-          page: piece.page,
-          pageLabel: labelFor(extraction.pageLabels ?? null, piece.page),
-          endPage: piece.endPage,
-          endPageLabel: labelFor(extraction.pageLabels ?? null, piece.endPage),
+          page: timed ? null : piece.page,
+          pageLabel: timed ? null : labelFor(extraction.pageLabels ?? null, piece.page),
+          endPage: timed ? null : piece.endPage,
+          endPageLabel: timed
+            ? null
+            : labelFor(extraction.pageLabels ?? null, piece.endPage),
+          startSeconds: timed ? pageAt(pages, piece.start) : null,
         }));
         for (let start = 0; start < rows.length; start += INSERT_BATCH) {
           // oxlint-disable-next-line no-await-in-loop -- one statement after another in the transaction
