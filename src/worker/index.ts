@@ -17,6 +17,7 @@ import { placeholderStudioJobs } from "@/lib/studio-outputs/placeholder-job";
 import { quizJob } from "@/lib/studio-outputs/quiz";
 import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
 import { sentryOptions } from "@/lib/observability";
+import { videoJob } from "@/lib/video/job";
 
 // Each studio output type's job goes into this list; the types without one yet get a
 // placeholder (src/lib/studio-outputs/placeholder-job.ts).
@@ -30,6 +31,7 @@ const defined = [
   mindMapJob,
   infographicJob(),
   presentationJob,
+  videoJob(),
 ];
 const jobs = createRegistry([...defined, ...placeholderStudioJobs(defined)]);
 

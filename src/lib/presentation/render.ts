@@ -97,6 +97,8 @@ export type RenderOptions = {
   timeoutMs?: number;
   // Called before each run (the job's progress).
   onStep?: (step: RenderStep) => Promise<void>;
+  // The PNGs' size against Marp's 1280 × 720 slide (IMAGE_SCALE when not given).
+  imageScale?: number;
 };
 
 export type RenderedDeck = { slides: Uint8Array[]; pdf: Uint8Array; pptx: Uint8Array };
@@ -195,10 +197,7 @@ const CONFIG = {
 };
 
 const FORMATS: Record<RenderStep, { args: string[]; output: string }> = {
-  slides: {
-    args: ["--images", "png", "--image-scale", String(IMAGE_SCALE)],
-    output: "deck.png",
-  },
+  slides: { args: ["--images", "png"], output: "deck.png" },
   pdf: { args: ["--pdf"], output: "deck.pdf" },
   pptx: { args: ["--pptx"], output: "deck.pptx" },
 };
@@ -209,12 +208,54 @@ function marpCliPath(): string {
   return marpCli;
 }
 
+type Run = (step: RenderStep) => Promise<void>;
+
 /** Renders the Marp Markdown to one PNG per slide, a PDF and a PPTX. */
-export async function renderDeck(
+export function renderDeck(
   markdown: string,
   options: RenderOptions,
 ): Promise<RenderedDeck> {
-  const { slideCount, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  return withMarp(markdown, options, async (run, out) => {
+    await run("slides");
+    const slides = await readSlides(out, options.slideCount);
+    await run("pdf");
+    const pdf = await readOutput(join(out, "deck.pdf"), "%PDF-", MAX_DOCUMENT_BYTES);
+    await run("pptx");
+    const pptx = await readOutput(
+      join(out, "deck.pptx"),
+      "PK\x03\x04",
+      MAX_DOCUMENT_BYTES,
+    );
+    return { slides, pdf, pptx };
+  });
+}
+
+/** Renders the Marp Markdown to one PNG per slide only (the video overview's frames). */
+export function renderSlideImages(
+  markdown: string,
+  options: RenderOptions,
+): Promise<Uint8Array[]> {
+  return withMarp(markdown, options, async (run, out) => {
+    await run("slides");
+    return readSlides(out, options.slideCount);
+  });
+}
+
+// marp-cli's runs for one Markdown, in one temporary directory that goes afterwards.
+async function withMarp<T>(
+  markdown: string,
+  options: RenderOptions,
+  produce: (run: Run, out: string) => Promise<T>,
+): Promise<T> {
+  const {
+    slideCount,
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    imageScale = IMAGE_SCALE,
+  } = options;
+  if (!(imageScale >= 0.5 && imageScale <= 3)) {
+    throw new RangeError("imageScale must be from 0.5 to 3");
+  }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new RangeError(`timeoutMs must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
   }
@@ -261,9 +302,10 @@ export async function renderDeck(
       ...(noSandbox ? { CHROME_NO_SANDBOX: "1" } : {}),
     };
 
-    const run = async (step: RenderStep) => {
+    const run: Run = async (step) => {
       await options.onStep?.(step);
       const format = FORMATS[step];
+      const scale = step === "slides" ? ["--image-scale", String(imageScale)] : [];
       await runMarp(
         [
           marpCliPath(),
@@ -277,6 +319,7 @@ export async function renderDeck(
           "--browser-timeout",
           String(BROWSER_TIMEOUT_S),
           ...format.args,
+          ...scale,
           "--output",
           join(out, format.output),
           input,
@@ -291,17 +334,7 @@ export async function renderDeck(
       );
     };
 
-    await run("slides");
-    const slides = await readSlides(out, slideCount);
-    await run("pdf");
-    const pdf = await readOutput(join(out, "deck.pdf"), "%PDF-", MAX_DOCUMENT_BYTES);
-    await run("pptx");
-    const pptx = await readOutput(
-      join(out, "deck.pptx"),
-      "PK\x03\x04",
-      MAX_DOCUMENT_BYTES,
-    );
-    return { slides, pdf, pptx };
+    return await produce(run, out);
   } finally {
     // A browser marp-cli didn't close (it failed, or was killed) would write on. Then the
     // directory goes; if that fails, the render's own outcome still stands.

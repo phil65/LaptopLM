@@ -98,7 +98,7 @@ export async function joinToMp3(
     const inputs = paths.flatMap((path) => ["-f", "wav", "-i", path]);
     const output = join(dir, "out.mp3");
     const labels = parts.map((_, i) => `[${i}:a]`).join("");
-    await run(
+    await runProcess(
       ffmpeg,
       [
         "-hide_banner",
@@ -146,7 +146,7 @@ async function probeDuration(
   path: string,
   options: { signal?: AbortSignal; timeoutMs: number },
 ): Promise<number> {
-  const stdout = await run(
+  const stdout = await runProcess(
     ffprobe,
     [
       "-hide_banner",
@@ -227,8 +227,8 @@ export function pcmToWav(pcm: Uint8Array, format: PcmFormat): Uint8Array {
 
 // Runs a program (arguments as an array: no shell) and resolves with its stdout. Abort and
 // timeout kill it; the promise settles only once it has exited, so the caller's cleanup
-// never races a process still writing.
-function run(
+// never races a process still writing. The video overview's ffmpeg runs through it too.
+export function runProcess(
   command: string,
   args: string[],
   { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs: number },

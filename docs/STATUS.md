@@ -108,6 +108,9 @@ guest sign-ins are limited to 5 per IP and hour, and repeated smoke runs hit it.
 - The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
   ever set up again.
+- The CI runner host needs Chromium for the slides (presentation and video tests
+  render with marp-cli; without it they skip): `chromium-headless-shell`, installed
+  with apt on phil65.cloud on 2026-12-02 (the image has the same package).
 - Gemini key is free tier (gemini-3.8-flash: 20 requests/day). Language models
   go through OpenRouter (`LANGUAGE_PROVIDER=openrouter`, owner's choice, built
   and set on the server); embeddings and TTS stay on Gemini directly, so TTS

@@ -24,6 +24,7 @@ export const VIEWERS: Partial<Record<StudioOutputType, ComponentType<ViewerProps
   flashcards: dynamic(() => import("./flashcards")),
   infographic: dynamic(() => import("./infographic")),
   presentation: dynamic(() => import("./presentation")),
+  video: dynamic(() => import("./video")),
 };
 
 /** The output's viewer: its type's, or the fallback. */
