@@ -87,6 +87,12 @@ test("an audio overview is made, plays on while the studio is browsed, and stops
   await view.getByRole("button", { name: "Play" }).click();
   await expect(player).toBeVisible();
   await expect(player).toContainText("Mock title");
+  // The bar covers no column: the frame ends above it (issue #4).
+  const bar = (await player.boundingBox())!;
+  for (const name of ["Sources", "Chat", "Studio"]) {
+    const column = (await page.getByRole("region", { name }).boundingBox())!;
+    expect(column.y + column.height).toBeLessThanOrEqual(bar.y);
+  }
   // By CSS: the region's role is gone once the bar is hidden, the element stays.
   const audio = page.locator('section[aria-label="Audio player"] audio');
   await expect

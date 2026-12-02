@@ -36,7 +36,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body className="flex min-h-full flex-col">
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           <TooltipProvider>{children}</TooltipProvider>
-          <Toaster />
+          {/* Top center: at the bottom right a toast covered the chat's Send button
+              (issue #4); the header's middle holds nothing a toast's few seconds block. */}
+          <Toaster position="top-center" />
         </ThemeProvider>
       </body>
     </html>
