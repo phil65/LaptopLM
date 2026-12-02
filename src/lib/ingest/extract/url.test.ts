@@ -339,7 +339,11 @@ const refuse = (error: FetchRefused) => () => Promise.reject(error);
 
 describe("fetchUrl", () => {
   test.each([
-    [new FetchRefused("blocked-address"), "This address can't be fetched.", false],
+    [
+      new FetchRefused("blocked-address"),
+      "Local and private addresses aren't allowed.",
+      false,
+    ],
     [new FetchRefused("unresolvable"), "This site couldn't be found.", false],
     [new FetchRefused("timeout"), "The site took too long to answer.", true],
     [new FetchRefused("unreachable"), "This site couldn't be reached.", true],

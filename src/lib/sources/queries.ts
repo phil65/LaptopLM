@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
 import { limitsEnv } from "@/lib/env";
+import { isLocalHost } from "@/lib/fetch/address";
 import { enqueueIngest, summarizeWhenSettled } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
 import {
@@ -25,6 +26,7 @@ import {
   type Tier,
 } from "@/lib/usage/limits";
 
+import { PRIVATE_ADDRESS } from "./errors";
 import { INVISIBLE } from "./files";
 
 // The sources panel's queries (task 1.8 calls them from server actions). Each starts with
@@ -247,7 +249,13 @@ const httpUrl = z
     if (!URL.canParse(url)) return true;
     const parsed = new URL(url);
     return parsed.username === "" && parsed.password === "";
-  }, "A URL can't contain a user name or password");
+  }, "A URL can't contain a user name or password")
+  // Said at once: the fetch would refuse it anyway (a name that resolves there is
+  // refused by the fetch, with the same words).
+  .refine(
+    (url) => !(URL.canParse(url) && isLocalHost(new URL(url).hostname)),
+    PRIVATE_ADDRESS,
+  );
 
 const MAX_TITLE = 200;
 const MAX_NOTE = 1000;

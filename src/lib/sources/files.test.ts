@@ -21,6 +21,7 @@ import {
   downloadName,
   fileResponse,
   titleFromFilename,
+  UPLOAD_TYPES_MESSAGE,
   uploadResponse,
   type UploadOptions,
 } from "./files";
@@ -432,6 +433,52 @@ describe("upload", () => {
           opts,
         );
         expect(response.status).toBe(415);
+      }
+      expect(stored(root)).toEqual([]);
+    });
+  });
+
+  describe("text files and damaged ones (exploration F13)", () => {
+    test("a .txt or .md file is a text source", async () => {
+      for (const name of ["notes.txt", "README.md"]) {
+        // oxlint-disable-next-line no-await-in-loop -- one upload after another
+        const { source } = await uploaded(
+          name,
+          encoder.encode("# Notes\n\nPlain words."),
+        );
+        expect(source).toMatchObject({ kind: "file", contentType: "text/plain" });
+      }
+    });
+
+    test("a damaged PDF says so; text under another name is refused", async () => {
+      const { user, notebook, root, opts } = await setup();
+      const cases: [Uint8Array<ArrayBuffer>, string, string][] = [
+        [
+          new Uint8Array([0x50, 0x2c, 0x82, 0x40, 0x02, 0x80, 0xfb, 0xd5]),
+          "paper.pdf",
+          "This file isn't a readable PDF. It may be damaged.",
+        ],
+        // Text named as a PDF: no PDF, and not a text file either.
+        [
+          encoder.encode("just some text"),
+          "x.pdf",
+          "This file isn't a readable PDF. It may be damaged.",
+        ],
+        [encoder.encode("a,b\n1,2"), "data.csv", UPLOAD_TYPES_MESSAGE],
+      ];
+      for (const [bytes, name, message] of cases) {
+        // oxlint-disable-next-line no-await-in-loop -- one upload after another
+        const response = await uploadResponse(
+          user.id,
+          notebook.id,
+          upload(bytes, name),
+          opts,
+        );
+        // oxlint-disable-next-line no-await-in-loop -- one upload after another
+        expect(await errorOf(response)).toEqual({
+          status: 415,
+          body: { error: "unsupported-type", message },
+        });
       }
       expect(stored(root)).toEqual([]);
     });

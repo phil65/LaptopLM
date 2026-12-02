@@ -4,6 +4,17 @@ import type { ZodError } from "zod";
 // form: per URL line, per field, or one for the whole request. Apart from the actions
 // ("use server" files export only async functions) so it's tested on its own.
 
+// A URL to a local or private address (localhost, 10.x, a name resolving there): refused
+// when added, or by the guarded fetch (src/lib/fetch/guarded.ts) if its name resolves
+// there. Which range it hit stays unsaid. It never works, so the panel offers no Retry
+// (exploration F13).
+export const PRIVATE_ADDRESS = "Local and private addresses aren't allowed.";
+
+/** Whether a failed source's Retry could ever work. */
+export function canRetry(error: string | null): boolean {
+  return error !== PRIVATE_ADDRESS;
+}
+
 export type LineError = { index: number; message: string };
 
 /**

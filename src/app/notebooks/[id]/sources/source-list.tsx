@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/empty-state";
 import { callAction } from "@/lib/call-action";
+import { canRetry } from "@/lib/sources/errors";
 import { cn } from "@/lib/utils";
 
 import {
@@ -277,7 +278,8 @@ function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void 
           <p className="min-w-0 flex-1 text-xs text-destructive">
             {source.error ?? "This source couldn't be read."}
           </p>
-          {!readOnly && (
+          {/* A private address never works: no Retry (exploration F13). */}
+          {!readOnly && canRetry(source.error) && (
             <Button
               variant="outline"
               size="xs"

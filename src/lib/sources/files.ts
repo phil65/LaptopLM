@@ -20,7 +20,7 @@ import {
   requireNotebook,
   requireReadableNotebook,
 } from "@/lib/notebooks/access";
-import { fileSource, sniffFile, type SniffedType } from "@/lib/sniff";
+import { fileSource, sniffFile, type SniffedType, type SniffResult } from "@/lib/sniff";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
@@ -37,10 +37,60 @@ import {
 // "Access"). The route handlers only check the session and hand the request over, so
 // everything here is tested without a Next.js request.
 
-// What the upload accepts: the spec's allowlist. HTML and text come in as URLs or pasted
-// text, not as files. Not GIF: Gemini doesn't read it and docler has no converter for it,
-// so it could only ever fail after the upload (security review INPUT, in passing).
+// What the upload accepts: the spec's allowlist. HTML comes in as a URL. Not GIF: Gemini
+// doesn't read it and docler has no converter for it, so it could only ever fail after
+// the upload (security review INPUT, in passing). Text and Markdown files, as NotebookLM
+// takes them (exploration F13): text has no signature, so only under a text file's name;
+// anything else that merely reads as text (a .csv, a damaged .pdf) isn't one.
 const UPLOAD_TYPES = new Set<SniffedType>(["pdf", "docx", "pptx", "png", "jpeg", "webp"]);
+const TEXT_EXTENSIONS = new Set([".txt", ".md", ".markdown"]);
+// Names of the binary types above: a file named so whose bytes are none of them is a
+// damaged one, not an unknown type.
+const CLAIMED_TYPES: Record<string, string> = {
+  ".pdf": "PDF",
+  ".docx": "Word file",
+  ".pptx": "PowerPoint file",
+  ".png": "PNG image",
+  ".jpg": "JPEG image",
+  ".jpeg": "JPEG image",
+  ".webp": "WebP image",
+};
+export const UPLOAD_TYPES_MESSAGE =
+  "Upload a PDF, a Word or PowerPoint file, a text or Markdown file, or an image (PNG, JPEG, WebP).";
+
+function extensionOf(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  return dot === -1 ? "" : filename.slice(dot).toLowerCase();
+}
+
+/**
+ * Whether an upload's sniffed bytes are taken, given its name: the stored content type,
+ * or the message the user sees.
+ */
+export function uploadType(
+  result: SniffResult,
+  filename: string,
+): { ok: true; contentType: string } | { ok: false; message: string } {
+  const extension = extensionOf(filename);
+  if (result.ok) {
+    if (UPLOAD_TYPES.has(result.type))
+      return { ok: true, contentType: result.contentType };
+    // Markdown too is read as text (its Markdown is kept): one type for extraction.
+    if (result.type === "text" && TEXT_EXTENSIONS.has(extension)) {
+      return { ok: true, contentType: result.contentType };
+    }
+  } else if (result.reason !== "unknown-type") {
+    // It says why (a zip bomb unpacks to too much, a .jar isn't Office).
+    return { ok: false, message: result.message };
+  }
+  const claimed = CLAIMED_TYPES[extension];
+  return {
+    ok: false,
+    message: claimed
+      ? `This file isn't a readable ${claimed}. It may be damaged.`
+      : UPLOAD_TYPES_MESSAGE,
+  };
+}
 
 // The multipart framing around the one file: the boundaries, the part's headers, a short
 // preamble or epilogue. A body above the cap plus this can't hold a file within the cap,
@@ -152,6 +202,7 @@ const EXTENSIONS: Partial<Record<string, string>> = {
   "image/jpeg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
+  "text/plain": "txt",
   "audio/mpeg": "mp3",
   "video/mp4": "mp4",
 };
@@ -337,19 +388,15 @@ async function receive(
   return { path, filename, size };
 }
 
-async function sniffUpload(path: string): Promise<{ contentType: string }> {
+async function sniffUpload(
+  path: string,
+  filename: string,
+): Promise<{ contentType: string }> {
   const handle = await open(path, "r");
   try {
-    const result = await sniffFile(await fileSource(handle));
-    // The message says why (a zip bomb unpacks to too much, a .jar isn't Office).
-    if (!result.ok) throw new UploadError("unsupported-type", result.message);
-    if (!UPLOAD_TYPES.has(result.type)) {
-      throw new UploadError(
-        "unsupported-type",
-        "Upload a PDF, a Word or PowerPoint file, or an image (PNG, JPEG, WebP).",
-      );
-    }
-    return { contentType: result.contentType };
+    const taken = uploadType(await sniffFile(await fileSource(handle)), filename);
+    if (!taken.ok) throw new UploadError("unsupported-type", taken.message);
+    return { contentType: taken.contentType };
   } finally {
     await handle.close();
   }
@@ -430,7 +477,7 @@ export async function createFileSource(
       }
       throw error;
     });
-    const { contentType } = await sniffUpload(received.path);
+    const { contentType } = await sniffUpload(received.path, received.filename);
     // A Blob backed by the file: copied to storage, not read into memory.
     const stored = await storage.put(await openAsBlob(received.path), { contentType });
     try {

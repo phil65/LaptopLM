@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
+import { canRetry } from "@/lib/sources/errors";
 
 import { setChatDraft } from "../chat-draft";
 import {
@@ -248,7 +249,7 @@ export function SourceView({
                 <p className="min-w-0 flex-1">
                   {data.error ?? "This source couldn't be read."}
                 </p>
-                {!readOnly && (
+                {!readOnly && canRetry(data.error) && (
                   <Button variant="outline" size="xs" onClick={retry} disabled={retrying}>
                     <RotateCw />
                     Retry

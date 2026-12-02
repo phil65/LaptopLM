@@ -100,21 +100,32 @@ test("errors per URL line and per file; a PDF is converted; a dropped file uploa
     dialog.getByText("Line 3: Enter a URL starting with http(s)://"),
   ).toBeVisible();
   await expect(dialog.getByText(/^Line 1/)).toHaveCount(0);
+  // A local address is refused as it's added, not fetched and failed (exploration F13).
+  await dialog.getByLabel("Website URLs").fill("http://localhost:3000/admin");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(
+    dialog.getByText("Line 1: Local and private addresses aren't allowed."),
+  ).toBeVisible();
 
   await dialog.getByRole("tab", { name: "Upload" }).click();
   await dialog.getByLabel("Choose files to upload").setInputFiles([
     { name: "Field report.pdf", mimeType: "application/pdf", buffer: PDF },
+    // A text file is taken as text (exploration F13), a CSV isn't.
     { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("plain text") },
-    // A PDF by name only: the server sniffs the bytes and refuses it.
+    { name: "data.csv", mimeType: "text/csv", buffer: Buffer.from("a,b\n1,2") },
+    // A PDF by name only: the server sniffs the bytes and refuses it as damaged.
     { name: "fake.pdf", mimeType: "application/pdf", buffer: Buffer.from("not a pdf") },
   ]);
   const uploads = dialog.getByRole("list", { name: "Uploads" });
   const uploaded = uploads.getByRole("listitem");
   await expect(uploaded.filter({ hasText: "Field report.pdf" })).toContainText("Added");
-  await expect(uploaded.filter({ hasText: "notes.txt" })).toContainText(
+  await expect(uploaded.filter({ hasText: "notes.txt" })).toContainText("Added");
+  await expect(uploaded.filter({ hasText: "data.csv" })).toContainText(
     "Upload a PDF, Word or PowerPoint file",
   );
-  await expect(uploaded.filter({ hasText: "fake.pdf" }).getByRole("alert")).toBeVisible();
+  await expect(uploaded.filter({ hasText: "fake.pdf" }).getByRole("alert")).toHaveText(
+    /This file isn't a readable PDF\. It may be damaged\./,
+  );
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
@@ -126,6 +137,8 @@ test("errors per URL line and per file; a PDF is converted; a dropped file uploa
   await expect(sources.getByRole("listitem").filter({ hasText: "fake.pdf" })).toHaveCount(
     0,
   );
+  const text = sources.getByRole("listitem").filter({ hasText: "notes.txt" });
+  await expect(text.getByRole("checkbox", { name: /^Use notes/ })).toBeEnabled(INGESTED);
   await row.getByRole("button", { name: "Field report.pdf", exact: true }).click();
   const view = sources.getByRole("article", { name: "Field report.pdf" });
   await expect(view.getByRole("region", { name: "Full text" })).toContainText(
@@ -169,18 +182,18 @@ test("a failed source shows why and retries; rename, note, select, remove", asyn
   await guestNotebook(page);
   const { sources } = panels(page);
 
-  // Valid as a URL, refused by the guarded fetch (loopback): the job fails it.
+  // Valid as a URL, but `.invalid` never resolves (RFC 6761): the job fails it.
   await sources.getByRole("button", { name: "Add sources" }).click();
   const dialog = page.getByRole("dialog", { name: "Add sources" });
   await dialog.getByRole("tab", { name: "Websites" }).click();
-  await dialog.getByLabel("Website URLs").fill("http://127.0.0.1:9/private");
+  await dialog.getByLabel("Website URLs").fill("http://unknown.invalid/private");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await expect(dialog).toBeHidden();
-  const failed = sources.getByRole("listitem").filter({ hasText: "127.0.0.1" });
-  await expect(failed.getByText("This address can't be fetched.")).toBeVisible(INGESTED);
+  const failed = sources.getByRole("listitem").filter({ hasText: "unknown.invalid" });
+  await expect(failed.getByText("This site couldn't be found.")).toBeVisible(INGESTED);
   await failed.getByRole("button", { name: /^Retry/ }).click();
   // Queued again, then failed again.
-  await expect(failed.getByText("This address can't be fetched.")).toBeVisible(INGESTED);
+  await expect(failed.getByText("This site couldn't be found.")).toBeVisible(INGESTED);
 
   await sources.getByRole("button", { name: "Add sources" }).click();
   await dialog.getByRole("tab", { name: "Text" }).click();

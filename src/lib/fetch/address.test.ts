@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockedRange, isPublicAddress } from "./address";
+import { blockedRange, isLocalHost, isPublicAddress } from "./address";
 
 describe("blockedRange", () => {
   // The first and last address of each range, so a prefix that's off by one shows.
@@ -110,5 +110,34 @@ describe("blockedRange", () => {
     "1::2::3",
   ])("%p is not an address and refused", (address) => {
     expect(isPublicAddress(address)).toBe(false);
+  });
+});
+
+describe("isLocalHost: refused when a URL is added (exploration F13)", () => {
+  test("localhost and private or loopback IP literals", () => {
+    for (const host of [
+      "localhost",
+      "LOCALHOST.",
+      "printer.localhost",
+      "127.0.0.1",
+      "10.0.0.8",
+      "192.168.1.1",
+      "[::1]",
+      "[fd00::1]",
+      "169.254.169.254",
+    ]) {
+      expect(isLocalHost(host)).toBe(true);
+    }
+  });
+
+  test("public names and addresses: left to the fetch, which checks what they resolve to", () => {
+    for (const host of [
+      "example.com",
+      "localhost.example.com",
+      "93.184.216.34",
+      "[2606:4700::1111]",
+    ]) {
+      expect(isLocalHost(host)).toBe(false);
+    }
   });
 });

@@ -42,11 +42,11 @@ async function addFailingUrl(page: Page): Promise<void> {
   await sources.getByRole("button", { name: "Add sources" }).click();
   const dialog = page.getByRole("dialog", { name: "Add sources" });
   await dialog.getByRole("tab", { name: "Websites" }).click();
-  // Valid as a URL, refused by the guarded fetch (loopback): the job fails it at once.
-  await dialog.getByLabel("Website URLs").fill("http://127.0.0.1:9/private");
+  // Valid as a URL, but `.invalid` never resolves (RFC 6761): the job fails it at once.
+  await dialog.getByLabel("Website URLs").fill("http://unknown.invalid/private");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(sources.getByText("This address can't be fetched.")).toBeVisible(INGESTED);
+  await expect(sources.getByText("This site couldn't be found.")).toBeVisible(INGESTED);
 }
 
 // A DataTransfer with one PDF, for dispatched drag events.
@@ -304,9 +304,11 @@ test("a retried source that fails again shows its error in the source view", asy
   await guestNotebook(page);
   const { sources } = panels(page);
   await addFailingUrl(page);
-  await sources.getByRole("button", { name: "127.0.0.1:9/private", exact: true }).click();
-  const view = sources.getByRole("article", { name: "127.0.0.1:9/private" });
-  await expect(view.getByText("This address can't be fetched.")).toBeVisible();
+  await sources
+    .getByRole("button", { name: "unknown.invalid/private", exact: true })
+    .click();
+  const view = sources.getByRole("article", { name: "unknown.invalid/private" });
+  await expect(view.getByText("This site couldn't be found.")).toBeVisible();
 
   // The list's reload after the retry answers late: by then the job has failed the
   // source again, so the list never sees it queued, while the view's own reload did.
@@ -316,7 +318,7 @@ test("a retried source that fails again shows its error in the source view", asy
   });
   await view.getByRole("button", { name: "Retry" }).click();
   await expect(view.getByRole("button", { name: "Retry" })).toBeEnabled(INGESTED);
-  await expect(view.getByText("This address can't be fetched.")).toBeVisible();
+  await expect(view.getByText("This site couldn't be found.")).toBeVisible();
   await expect(view.getByText("Reading this source…")).toBeHidden();
 });
 
@@ -368,7 +370,7 @@ test("an add that finishes after a switch to another tab leaves the dialog open"
   await sources.getByRole("button", { name: "Add sources" }).click();
   const dialog = page.getByRole("dialog", { name: "Add sources" });
   await dialog.getByRole("tab", { name: "Websites" }).click();
-  await dialog.getByLabel("Website URLs").fill("http://127.0.0.1:9/later");
+  await dialog.getByLabel("Website URLs").fill("http://unknown.invalid/later");
   const answered = page.waitForResponse(
     (response) => response.request().headers()["next-action"] !== undefined,
   );

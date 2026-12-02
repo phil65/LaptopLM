@@ -125,3 +125,13 @@ export function blockedRange(address: string): string | null {
 export function isPublicAddress(address: string): boolean {
   return blockedRange(address) === null;
 }
+
+/** localhost, or an IP literal outside the public unicast ranges. */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname
+    .toLowerCase()
+    .replaceAll(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  return (isIPv4(host) || isIPv6(host)) && !isPublicAddress(host);
+}

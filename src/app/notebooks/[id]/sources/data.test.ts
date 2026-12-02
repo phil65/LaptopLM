@@ -97,7 +97,10 @@ test("files: refused before the upload by name and size", () => {
   expect(precheckFile({ name: "big.pdf", size: 20 * 1024 * 1024 + 1 }, 20)).toBe(
     "Files can be at most 20 MB.",
   );
-  expect(precheckFile({ name: "notes.txt", size: 10 }, 20)).toMatch(/^Upload a PDF/);
+  // Text and Markdown files are taken (exploration F13), a CSV isn't.
+  expect(precheckFile({ name: "notes.txt", size: 10 }, 20)).toBeNull();
+  expect(precheckFile({ name: "README.md", size: 10 }, 20)).toBeNull();
+  expect(precheckFile({ name: "data.csv", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "animation.gif", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "noextension", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "empty.png", size: 0 }, 20)).toBe("The file is empty.");

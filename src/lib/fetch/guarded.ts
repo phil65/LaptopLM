@@ -14,6 +14,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { limitsEnv, testSiteEnv } from "@/lib/env";
 import type { HeadType, SniffedType } from "@/lib/sniff";
 import { SNIFF_BYTES, sniffFile, sniffHead } from "@/lib/sniff";
+import { PRIVATE_ADDRESS } from "@/lib/sources/errors";
 
 import { isPublicAddress } from "./address";
 
@@ -134,7 +135,7 @@ const MESSAGES: Record<FetchFailure, string> = {
   "credentials-in-url": "Addresses with a user name or password can't be added.",
   unresolvable: "This site couldn't be found.",
   // Deliberately vague: which internal range it hit is nobody's business.
-  "blocked-address": "This address can't be fetched.",
+  "blocked-address": PRIVATE_ADDRESS,
   unreachable: "This site couldn't be reached.",
   "broken-response": "The site's response was cut off or damaged.",
   timeout: "The site took too long to answer.",

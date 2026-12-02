@@ -33,6 +33,7 @@ import {
   SourceLimitError,
   SourceNotFoundError,
 } from "./queries";
+import { canRetry, PRIVATE_ADDRESS } from "./errors";
 
 const root = mkdtempSync(join(tmpdir(), "laptoplm-sources-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -111,6 +112,12 @@ describe("adding sources", () => {
     }
   });
 
+  test("a private address's failure offers no Retry, others do", () => {
+    expect(canRetry(PRIVATE_ADDRESS)).toBe(false);
+    expect(canRetry("This site couldn't be found.")).toBe(true);
+    expect(canRetry(null)).toBe(true);
+  });
+
   test("URLs are validated, each issue naming its line", async () => {
     const { user, notebook } = await setup();
     for (const urls of [
@@ -124,6 +131,12 @@ describe("adding sources", () => {
       ["https://alice:s3cret@example.com/doc.pdf"],
       ["https://trusted.org@evil.example/page"],
       ["https://:pw@example.com/"],
+      // Never fetched (exploration F13).
+      ["http://localhost:3000/"],
+      ["http://127.0.0.1:9/private"],
+      ["http://[::1]/"],
+      ["http://10.0.0.8/admin"],
+      ["http://printer.localhost/"],
     ]) {
       // oxlint-disable-next-line no-await-in-loop -- one case after another
       await expect(addUrlSources(user.id, notebook.id, urls, LIMITS)).rejects.toThrow(
@@ -137,6 +150,13 @@ describe("adding sources", () => {
       LIMITS,
     ).catch((caught: unknown) => caught);
     expect((error as ZodError).issues[0]!.path).toEqual([1]);
+    const local = await addUrlSources(
+      user.id,
+      notebook.id,
+      ["http://192.168.1.1/"],
+      LIMITS,
+    ).catch((caught: unknown) => caught);
+    expect((local as ZodError).issues[0]!.message).toBe(PRIVATE_ADDRESS);
     await expect(
       addUrlSources(
         user.id,
