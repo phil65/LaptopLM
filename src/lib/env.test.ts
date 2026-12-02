@@ -195,3 +195,27 @@ test("limits: defaults, positive integers", () => {
     parseEnv("limits", schemas.limits, { MAX_SOURCES_PER_NOTEBOOK: "0" }),
   ).toThrow(/MAX_SOURCES_PER_NOTEBOOK/);
 });
+
+test("quotas: the spec's example values for guests, higher for signed-in users", () => {
+  const quotas = parseEnv("quotas", schemas.quotas, {});
+  expect(quotas).toMatchObject({
+    DAILY_BUDGET_USD: 5,
+    GUEST_MAX_NOTEBOOKS: 3,
+    GUEST_MAX_SOURCES_PER_NOTEBOOK: 10,
+    GUEST_AUDIO_PER_DAY: 3,
+  });
+  // Guests upload up to MAX_UPLOAD_MB (20, limits).
+  expect(quotas.USER_MAX_UPLOAD_MB).toBeGreaterThan(20);
+  expect(quotas.USER_MAX_NOTEBOOKS).toBeGreaterThan(quotas.GUEST_MAX_NOTEBOOKS);
+  expect(quotas.USER_AUDIO_PER_DAY).toBeGreaterThan(quotas.GUEST_AUDIO_PER_DAY);
+  expect(quotas.USER_DAILY_SPEND_USD).toBeGreaterThan(quotas.GUEST_DAILY_SPEND_USD);
+  expect(quotas.USER_REQUESTS_PER_MINUTE).toBeGreaterThan(
+    quotas.GUEST_REQUESTS_PER_MINUTE,
+  );
+  expect(
+    parseEnv("quotas", schemas.quotas, { DAILY_BUDGET_USD: "0.25" }).DAILY_BUDGET_USD,
+  ).toBe(0.25);
+  expect(() => parseEnv("quotas", schemas.quotas, { DAILY_BUDGET_USD: "-1" })).toThrow(
+    /DAILY_BUDGET_USD/,
+  );
+});

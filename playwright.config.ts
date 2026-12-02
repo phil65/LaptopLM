@@ -55,6 +55,9 @@ export default defineConfig({
       GITHUB_CLIENT_SECRET: "e2e",
       // Every test signs in a new guest from the same address.
       GUEST_SIGNINS_PER_HOUR: "1000",
+      // A test adds sources and asks in quick succession, faster than a person would; the
+      // per-minute limit has its own tests (src/lib/usage).
+      GUEST_REQUESTS_PER_MINUTE: "1000",
       SENTRY_DSN: "",
       APP_COMMIT: "",
     },

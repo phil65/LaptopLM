@@ -3,6 +3,7 @@ import "server-only";
 import { APICallError, RetryError } from "ai";
 
 import { JobError } from "@/lib/jobs/registry";
+import { findLimitError } from "@/lib/usage/errors";
 
 // How a failed model call fails a job, for every job that calls a model on untrusted
 // input (a source's ingestion, the notebook summary).
@@ -74,6 +75,10 @@ export function modelFailure(
   signal: AbortSignal,
 ): unknown {
   if (signal.aborted || error instanceof JobError) return error;
+  // The daily budget (or the user's share) refused the call before it went out: the user
+  // reads why; retrying today is refused the same way.
+  const limit = findLimitError(error);
+  if (limit) return new JobError(limit.message, { retryable: false, cause: error });
   const cause = RetryError.isInstance(error) ? error.lastError : error;
   console.warn(`A model call failed (${messages.busy})`, cause);
   const refused = refusal(cause);

@@ -2,6 +2,9 @@ import "server-only";
 
 import type { SniffedType } from "@/lib/sniff";
 import { CONTENT_TYPES } from "@/lib/sniff";
+import { dbMeter, metered, type Meter } from "@/lib/usage/meter";
+import { pagesCost } from "@/lib/usage/prices";
+import { captureScope } from "@/lib/usage/scope";
 
 import { readPageLabels } from "../page-labels";
 import type { DoclerClient } from "./docler";
@@ -43,6 +46,8 @@ export type ExtractOptions = {
   // Seams for tests; production uses the defaults.
   fetch?: Fetcher;
   docler?: DoclerClient;
+  // Where the conversion's pages are reserved (the daily budget by default).
+  meter?: Meter;
   generate?: Generate;
   pageLabels?: (pdf: Uint8Array) => Promise<(string | null)[] | null>;
   labelsTimeoutMs?: number;
@@ -111,6 +116,23 @@ export function pageCountOf(markdown: string): number | null {
   return highest === 0 ? null : highest;
 }
 
+// A conversion counts per page against the daily budget (src/lib/usage/prices.ts says
+// why). Before it, the pages are guessed from the size, high (a text PDF's page is about
+// 50 to 100 KB); after it, docling's markers count them, and a document without (Word,
+// PowerPoint through markitdown) counts a page per 3,000 characters of its Markdown.
+const BYTES_PER_PAGE_GUESS = 50 * 1024;
+const CHARS_PER_PAGE = 3000;
+
+function guessPages(bytes: number): number {
+  return Math.min(MAX_PAGE_COUNT, Math.max(1, Math.ceil(bytes / BYTES_PER_PAGE_GUESS)));
+}
+
+export function convertedPages(markdown: string): number {
+  return (
+    pageCountOf(markdown) ?? Math.max(1, Math.ceil(markdown.length / CHARS_PER_PAGE))
+  );
+}
+
 type Converted = {
   markdown: string;
   meta: RawMeta;
@@ -144,11 +166,25 @@ async function convertBytes(
   // rejecting; the catch keeps it so): docler's error is the one the user sees, and
   // nothing waits for the labels when docler fails.
   const readLabels = options.pageLabels ?? readPageLabels;
-  const labels =
-    type === "pdf" ? readLabels(bytes).catch(() => null) : Promise.resolve(null);
-  const document = await (options.docler ?? docler()).convert(bytes, type, {
-    signal: options.signal,
-  });
+  let labels: Promise<(string | null)[] | null> = Promise.resolve(null);
+  const client = options.docler ?? docler();
+  const estimate = pagesCost(guessPages(bytes.byteLength));
+  const document = await metered(
+    options.meter ?? dbMeter,
+    { model: "docler", estimate, scope: captureScope() },
+    // Both started once the pages are reserved, docler's request in the same tick as
+    // pdf.js (which takes its own copy of the buffer over).
+    () => {
+      if (type === "pdf") labels = readLabels(bytes).catch(() => null);
+      return client.convert(bytes, type, { signal: options.signal });
+    },
+    (converted) => {
+      const units = convertedPages(converted.markdown);
+      return { cost: pagesCost(units), units };
+    },
+    // Refused or failed: docler's own CPU, briefly; nothing worth counting.
+    () => ({ cost: 0 }),
+  );
   const pageLabels = await labelsWithin(
     labels,
     options.labelsTimeoutMs ?? LABELS_TIMEOUT_MS,

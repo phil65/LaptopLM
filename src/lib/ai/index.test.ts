@@ -409,11 +409,12 @@ describe("AI_MOCK", () => {
   });
 
   test("text, generated or streamed (the chat streams, M2)", async () => {
-    const ai = createAi(createModels(MOCK_ENV));
+    const mocks = createModels(MOCK_ENV);
+    const ai = createAi(mocks);
     expect(await ai.generateText({ model: "chat", prompt: "Hi" })).toBe(
       "Mock response from mock-chat.",
     );
-    const stream = streamText({ model: ai.models.language.chat, prompt: "Hi" });
+    const stream = streamText({ model: mocks.language.chat, prompt: "Hi" });
     expect(await stream.text).toBe("Mock response from mock-chat.");
   });
 
@@ -537,7 +538,8 @@ async function ask(
   tools: ReturnType<typeof searchSources>["tools"],
   messages: ModelMessage[] = [{ role: "user", content: QUESTION }],
 ) {
-  const ai = createAi(createModels(MOCK_ENV));
+  const mocks = createModels(MOCK_ENV);
+  const ai = createAi(mocks);
   const result = ai.streamChat({
     instructions: "Answer from the sources.",
     messages,
@@ -549,7 +551,7 @@ async function ask(
   });
   const text = await result.text;
   const steps = await result.steps;
-  return { text, steps, chat: ai.models.language.chat as MockLanguageModelV4 };
+  return { text, steps, chat: mocks.language.chat as MockLanguageModelV4 };
 }
 
 // A WAV header's fields (the canonical 44 bytes pcmToWav writes).
@@ -729,9 +731,8 @@ describe("streamChat with the mock (the contract of task 2.0)", () => {
 
   test("generated (not streamed) the same way", async () => {
     const { tools, queries } = searchSources([1]);
-    const ai = createAi(createModels(MOCK_ENV));
     const result = await generateText({
-      model: ai.models.language.chat,
+      model: createModels(MOCK_ENV).language.chat,
       prompt: QUESTION,
       tools,
       stopWhen: isStepCount(4),
@@ -1017,7 +1018,8 @@ describe("real models", () => {
 
 // Studio reports (task 3.4): streamed text without tools.
 describe("streamGenerate with the mock", () => {
-  const ai = createAi(createModels(MOCK_ENV));
+  const mocks = createModels(MOCK_ENV);
+  const ai = createAi(mocks);
 
   test("a prompt with numbered passages gets a report citing the first one", async () => {
     const result = ai.streamGenerate({
@@ -1029,7 +1031,7 @@ describe("streamGenerate with the mock", () => {
       maxOutputTokens: 4096,
     });
     expect(await result.text).toBe(mockReport("mock-generate", 4));
-    const generate = ai.models.language.generate as MockLanguageModelV4;
+    const generate = mocks.language.generate as MockLanguageModelV4;
     expect(generate.doStreamCalls[0]!.maxOutputTokens).toBe(4096);
   });
 

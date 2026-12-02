@@ -5,6 +5,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
 import { listen } from "@/lib/db";
+import { findLimitError } from "@/lib/usage/errors";
+import { jobOwner } from "@/lib/usage/owner";
+import { withUsage } from "@/lib/usage/scope";
 
 import {
   claim,
@@ -263,7 +266,12 @@ export async function runJob(
   });
 
   let running = true;
-  const handler = (async () => definition.run(parsed.data, { signal, job }))()
+  // The job's model calls count to its type and to the owner of what it works on (the
+  // budget, src/lib/usage).
+  const usageScope = { feature: job.type, owner: () => jobOwner(job.payload) };
+  const handler = withUsage(usageScope, async () =>
+    definition.run(parsed.data, { signal, job }),
+  )
     .then(
       (): Result => ({ ok: true }),
       (error: unknown): Result => ({ ok: false, error }),
@@ -311,7 +319,7 @@ export async function runJob(
       }
       return outcome;
     }
-    const error = "error" in result ? result.error : undefined;
+    const error = budgetFailure("error" in result ? result.error : undefined);
     let outcome: JobOutcome;
     if (error instanceof JobError) {
       if (error.report) options.onError?.(error);
@@ -339,6 +347,14 @@ export async function runJob(
       void handler.finally(() => abandoned.delete(handler));
     }
   }
+}
+
+// Over the daily budget (or the owner's share), wherever the handler let it through: a
+// failure for the user to read, not retried (the next attempt would be refused alike).
+function budgetFailure(error: unknown): unknown {
+  if (error instanceof JobError) return error;
+  const limit = findLimitError(error);
+  return limit ? new JobError(limit.message, { retryable: false, cause: error }) : error;
 }
 
 // The type's onFailed, once the queue has recorded the failure. Its own failure is

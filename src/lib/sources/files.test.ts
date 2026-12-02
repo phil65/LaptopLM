@@ -341,8 +341,10 @@ describe("upload", () => {
       expect((await response.json()).size).toBe(opts.maxBytes);
     });
 
-    test("the default cap comes from MAX_UPLOAD_MB (20 MB)", async () => {
-      const { user, notebook, opts } = await setup();
+    test("a guest's default cap comes from MAX_UPLOAD_MB (20 MB)", async () => {
+      const { opts } = await setup();
+      const user = await createTestUser({ isAnonymous: true });
+      const notebook = await createNotebook(user.id);
       const { request } = streamed([encoder.encode(part("big.pdf"))], {
         headers: { "content-length": String(21 * MIB) },
       });
@@ -351,7 +353,21 @@ describe("upload", () => {
       });
       expect(await errorOf(response)).toMatchObject({
         status: 413,
-        body: { message: "Files can be at most 20 MB." },
+        body: { message: "Files can be at most 20 MB. Sign in with GitHub for more." },
+      });
+    });
+
+    test("a signed-in user's default cap is higher: USER_MAX_UPLOAD_MB (50 MB)", async () => {
+      const { user, notebook, opts } = await setup();
+      const { request } = streamed([encoder.encode(part("big.pdf"))], {
+        headers: { "content-length": String(51 * MIB) },
+      });
+      const response = await uploadResponse(user.id, notebook.id, request, {
+        storage: opts.storage,
+      });
+      expect(await errorOf(response)).toMatchObject({
+        status: 413,
+        body: { message: "Files can be at most 50 MB." },
       });
     });
   });

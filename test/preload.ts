@@ -17,6 +17,16 @@ import { runMigrations } from "@/lib/db/migrate";
 const scope = globalThis as { AsyncLocalStorage?: typeof AsyncLocalStorage };
 scope.AsyncLocalStorage ??= AsyncLocalStorage;
 
+// One run makes thousands of model calls and requests, a few users many of them: the
+// other features' tests mustn't trip the daily budget, a user's share of it or the
+// per-minute rate limits (src/lib/usage). Their own tests pass their own values. Before
+// anything reads the quotas' settings (cached on first use).
+process.env.DAILY_BUDGET_USD = "1000000";
+process.env.GUEST_DAILY_SPEND_USD = "1000000";
+process.env.USER_DAILY_SPEND_USD = "1000000";
+process.env.GUEST_REQUESTS_PER_MINUTE = "1000000";
+process.env.USER_REQUESTS_PER_MINUTE = "1000000";
+
 // The server to create the database on: DATABASE_URL's (CI's service), else compose.dev.yml's.
 const serverUrl =
   process.env.DATABASE_URL || "postgres://postgres:dev@127.0.0.1:5433/laptoplm";

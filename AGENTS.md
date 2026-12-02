@@ -82,6 +82,13 @@ CI runs those, `bun test`, the build and `bun e2e`.
   preload.
 - A rule wrong for one line: `// oxlint-disable-next-line <rule> -- <why>`,
   never for a whole file.
+- Model calls: only through `src/lib/ai`'s helpers (`generateText`, `generateObject`,
+  `streamChat`, `streamGenerate`, `embedDocuments`, `embedQuery`, `generateSpeech`),
+  which reserve each call against the daily budget and settle it with its usage
+  (`src/lib/usage`). `src/lib/usage/bypass.test.ts` fails on a provider package, the
+  mock models or an AI SDK call function used anywhere else (tests excepted). A new
+  job's calls count to its notebook's owner when its payload names a `notebookId`,
+  `sourceId` or `outputId`; a new AI route calls `admitAiRequest` (rate and budget).
 - Known gaps, left to reviews: `setTimeout(code)` with a string variable
   (`no-implied-eval` needs type-aware linting for that); `Bun` reached in
   other ways (`globalThis[name]`, an alias of `globalThis`); HTML sinks

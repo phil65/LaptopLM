@@ -15,6 +15,14 @@ import {
 } from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
+import {
+  admitAiRequest,
+  quotasFor,
+  userTier,
+  withSignInHint,
+  type AdmitOptions,
+  type Tier,
+} from "@/lib/usage/limits";
 
 import { INVISIBLE } from "./files";
 
@@ -33,22 +41,27 @@ export class SourceNotFoundError extends NotFoundError {
 
 // A refusal the UI shows as it is.
 export class SourceLimitError extends Error {
-  constructor(maxSources: number) {
-    super(`A notebook can have at most ${maxSources} sources.`);
+  constructor(maxSources: number, tier: Tier = "user") {
+    super(withSignInHint(`A notebook can have at most ${maxSources} sources.`, tier));
     this.name = "SourceLimitError";
   }
 }
 
-export type Limits = { maxSources?: number; maxUrls?: number };
+export type Limits = {
+  maxSources?: number;
+  maxUrls?: number;
+  // The rate limit's and the budget's values; the settings otherwise.
+  admit?: AdmitOptions;
+};
 
-function limits(options: Limits) {
-  const env =
-    options.maxSources === undefined || options.maxUrls === undefined
-      ? limitsEnv()
-      : undefined;
+// The user's: guests' notebooks hold fewer sources (src/lib/usage/limits.ts).
+async function limits(userId: string, options: Limits) {
+  const tier = await userTier(userId);
   return {
-    maxSources: options.maxSources ?? env!.MAX_SOURCES_PER_NOTEBOOK,
-    maxUrls: options.maxUrls ?? env!.MAX_URLS_PER_ADD,
+    tier,
+    maxSources: options.maxSources ?? quotasFor(tier).maxSourcesPerNotebook,
+    maxUrls: options.maxUrls ?? limitsEnv().MAX_URLS_PER_ADD,
+    admit: options.admit,
   };
 }
 
@@ -312,14 +325,16 @@ async function addSources(
   userId: string,
   notebookId: string,
   values: Omit<typeof source.$inferInsert, "notebookId">[],
-  maxSources: number,
+  { maxSources, tier, admit }: { maxSources: number; tier: Tier; admit?: AdmitOptions },
 ): Promise<schema.Source[]> {
   const notebook = await requireNotebook(userId, notebookId);
+  // Ingesting is model calls: the user's rate and today's budget first (a LimitError).
+  await admitAiRequest(userId, "sources", { tier, ...admit });
   return getDb().transaction(async (tx) => {
     // Deleted since the check above.
     if (!(await lockNotebook(tx, notebook.id, userId))) throw new NotFoundError();
     if ((await sourceCount(tx, notebook.id)) + values.length > maxSources) {
-      throw new SourceLimitError(maxSources);
+      throw new SourceLimitError(maxSources, tier);
     }
     const rows = await tx
       .insert(source)
@@ -344,7 +359,7 @@ export async function addUrlSources(
   urls: string[],
   options: Limits = {},
 ): Promise<schema.Source[]> {
-  const { maxSources, maxUrls } = limits(options);
+  const { maxSources, maxUrls, tier, admit } = await limits(userId, options);
   const parsed = z
     .array(httpUrl)
     .min(1, "Enter at least one URL")
@@ -360,7 +375,7 @@ export async function addUrlSources(
       title: pendingUrlTitle(url),
       originalUrl: url,
     })),
-    maxSources,
+    { maxSources, tier, admit },
   );
 }
 
@@ -371,8 +386,8 @@ export async function addTextSource(
   input: z.input<typeof textInput>,
   options: Limits = {},
 ): Promise<schema.Source> {
-  const { maxSources } = limits(options);
   const { title, text } = textInput.parse(input);
+  const { maxSources, tier, admit } = await limits(userId, options);
   const [row] = await addSources(
     userId,
     notebookId,
@@ -386,7 +401,7 @@ export async function addTextSource(
         contentType: "text/plain",
       },
     ],
-    maxSources,
+    { maxSources, tier, admit },
   );
   return row!;
 }
@@ -394,6 +409,8 @@ export async function addTextSource(
 /** A failed source goes back to the queue; any other state is left as it is. */
 export async function retrySource(userId: string, id: string): Promise<schema.Source> {
   const existing = await requireSource(userId, id);
+  // Ingesting it again is model calls, as adding it was.
+  if (existing.status === "failed") await admitAiRequest(userId, "sources");
   return getDb().transaction(async (tx) => {
     // As everything that settles a source: markFailed then sees the new job, or comes first.
     if (!(await lockNotebook(tx, existing.notebookId, userId))) {

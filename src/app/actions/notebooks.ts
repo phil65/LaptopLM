@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { requireUser } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/notebooks/access";
+import { LimitError } from "@/lib/usage/errors";
 import {
   createNotebook,
   deleteNotebook,
@@ -61,7 +62,14 @@ function invalid(error: z.ZodError): ActionResult {
 // one.
 export async function createNotebookAction(): Promise<ActionResult> {
   const user = await requireUser();
-  const notebook = await createNotebook(user.id);
+  let notebook;
+  try {
+    notebook = await createNotebook(user.id);
+  } catch (error) {
+    // The user's quota: the button shows why.
+    if (error instanceof LimitError) return { ok: false, error: error.message };
+    throw error;
+  }
   revalidatePath("/");
   redirect(`/notebooks/${notebook.id}`);
 }

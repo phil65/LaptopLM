@@ -4,6 +4,7 @@ import { z, ZodError } from "zod";
 
 import { requireUser } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/notebooks/access";
+import { LimitError } from "@/lib/usage/errors";
 import { fieldIssues, urlIssues, type LineError } from "@/lib/sources/errors";
 import {
   addTextSource,
@@ -57,6 +58,8 @@ function known(error: unknown): Failure | null {
     return { ok: false, error: NOTEBOOK_GONE, notFound: true };
   }
   if (error instanceof SourceLimitError) return { ok: false, error: error.message };
+  // The rate limit and the daily budget.
+  if (error instanceof LimitError) return { ok: false, error: error.message };
   return null;
 }
 

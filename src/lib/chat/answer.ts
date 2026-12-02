@@ -20,6 +20,9 @@ import { JobError } from "@/lib/jobs/registry";
 import { newBoundary } from "@/lib/ingest/summarize";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { normalizeQuery } from "@/lib/search";
+import { LimitError, limitResponse } from "@/lib/usage/errors";
+import { admitAiRequest, type AdmitOptions } from "@/lib/usage/limits";
+import { withUsage } from "@/lib/usage/scope";
 
 import { resolveCitations } from "./citations";
 import { SEARCH_SOURCES_TOOL } from "./contract";
@@ -125,6 +128,8 @@ export type ChatDeps = {
   // Failures someone has to fix (a provider refusing our key); the route passes Sentry's.
   report?: (error: unknown) => void;
   timeoutMs?: number;
+  // The rate limit's and the budget's values (tests); the settings otherwise.
+  admit?: AdmitOptions;
 };
 
 function errorResponse(status: number, error: string, text: string): Response {
@@ -204,6 +209,15 @@ export async function chatResponse(
     throw error;
   }
 
+  // The user's rate on the chat and what's left of today's budget, before the lock: a 429
+  // with the reason, which the chat shows.
+  try {
+    await admitAiRequest(userId, "chat", deps.admit);
+  } catch (error) {
+    if (error instanceof LimitError) return limitResponse(error);
+    throw error;
+  }
+
   const token = await acquireChatLock(notebook.id);
   if (token === null) {
     return errorResponse(409, "busy", "An answer is already being written.");
@@ -222,29 +236,33 @@ export async function chatResponse(
     // cancelled (whether or not the request's signal says so too).
     const cancelled = new AbortController();
     const stop = AbortSignal.any([request.signal, cancelled.signal]);
-    const stream = createUIMessageStream<ChatUIMessage>({
-      execute: async ({ writer }) => {
-        try {
-          await writeAnswer({
-            writer,
-            notebookId: notebook.id,
-            lockToken: token,
-            turn,
-            sourceIds,
-            stop,
-            deps,
-          });
-        } finally {
-          await release();
-        }
-      },
-      // Only what writeAnswer didn't handle: a bug, the database.
-      onError: (error) => {
-        console.error("A chat answer failed", error);
-        deps.report?.(error);
-        return MESSAGES.internal;
-      },
-    });
+    // The answer's model calls count to the user (src/lib/usage/scope.ts).
+    const scope = { feature: "chat", userId };
+    const stream = withUsage(scope, () =>
+      createUIMessageStream<ChatUIMessage>({
+        execute: async ({ writer }) => {
+          try {
+            await writeAnswer({
+              writer,
+              notebookId: notebook.id,
+              lockToken: token,
+              turn,
+              sourceIds,
+              stop,
+              deps,
+            });
+          } finally {
+            await release();
+          }
+        },
+        // Only what writeAnswer didn't handle: a bug, the database.
+        onError: (error) => {
+          console.error("A chat answer failed", error);
+          deps.report?.(error);
+          return MESSAGES.internal;
+        },
+      }),
+    );
     streaming = true;
     return createUIMessageStreamResponse({
       stream: onCancel(stream, () => cancelled.abort()),

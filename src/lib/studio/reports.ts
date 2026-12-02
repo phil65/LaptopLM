@@ -12,6 +12,9 @@ import { streamGenerate as defaultStreamGenerate } from "@/lib/ai";
 import type { ChatCitation } from "@/lib/db/schema";
 import { sanitizeMarkdown } from "@/lib/ingest/extract/markdown";
 import { modelFailure } from "@/lib/ingest/model-failure";
+import { LimitError, limitResponse } from "@/lib/usage/errors";
+import { admitAiRequest, type AdmitOptions } from "@/lib/usage/limits";
+import { withUsage } from "@/lib/usage/scope";
 import { withoutBoundary } from "@/lib/ingest/summarize";
 import { JobError } from "@/lib/jobs/registry";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
@@ -217,6 +220,8 @@ export type ReportDeps = {
   budgetTokens?: number;
   boundary?: string;
   staleAfterMs?: number;
+  // The rate limit's and the budget's values; the settings otherwise.
+  admit?: AdmitOptions;
 };
 
 function errorResponse(status: number, error: string, text: string): Response {
@@ -298,6 +303,15 @@ export async function reportResponse(
     throw error;
   }
 
+  // The user's rate on the studio's routes and what's left of today's budget, before any
+  // work (a 429 with the reason).
+  try {
+    await admitAiRequest(userId, "studio", deps.admit);
+  } catch (error) {
+    if (error instanceof LimitError) return limitResponse(error);
+    throw error;
+  }
+
   const context = await buildStudioContext({
     notebookId: notebookIdChecked,
     budgetTokens: deps.budgetTokens,
@@ -344,24 +358,28 @@ export async function reportResponse(
   // cancelled (whether or not the request's signal says so too).
   const cancelled = new AbortController();
   const stop = AbortSignal.any([request.signal, cancelled.signal]);
-  const stream = createUIMessageStream<ReportUIMessage>({
-    execute: async ({ writer }) => {
-      try {
-        await writeReport({ writer, noteId, input, context, stop, deps });
-      } catch (error) {
-        // A bug or the database: the note mustn't stay streaming (it would block the
-        // next report until it's stale).
-        await failStudioNote(noteId).catch(() => {});
-        throw error;
-      }
-    },
-    // Only what writeReport didn't handle.
-    onError: (error) => {
-      console.error("A studio report failed", error);
-      deps.report?.(error);
-      return MESSAGES.internal;
-    },
-  });
+  // The report's model calls count to the user (src/lib/usage/scope.ts).
+  const scope = { feature: "studio-report", userId };
+  const stream = withUsage(scope, () =>
+    createUIMessageStream<ReportUIMessage>({
+      execute: async ({ writer }) => {
+        try {
+          await writeReport({ writer, noteId, input, context, stop, deps });
+        } catch (error) {
+          // A bug or the database: the note mustn't stay streaming (it would block the
+          // next report until it's stale).
+          await failStudioNote(noteId).catch(() => {});
+          throw error;
+        }
+      },
+      // Only what writeReport didn't handle.
+      onError: (error) => {
+        console.error("A studio report failed", error);
+        deps.report?.(error);
+        return MESSAGES.internal;
+      },
+    }),
+  );
   return createUIMessageStreamResponse({
     stream: onCancel(stream, () => cancelled.abort()),
     headers: { "X-Note-Id": noteId },

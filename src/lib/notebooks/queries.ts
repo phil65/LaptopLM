@@ -1,11 +1,13 @@
 import "server-only";
 
-import { and, count, desc, eq, getTableColumns, isNotNull, ne } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, isNotNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
+import { LimitError } from "@/lib/usage/errors";
+import { quotasFor, userTier, withSignInHint } from "@/lib/usage/limits";
 
 import { lockNotebook, NotFoundError, parseNotebookId } from "./access";
 
@@ -67,16 +69,40 @@ export function listNotebooks(userId: string): Promise<NotebookListItem[]> {
     .orderBy(desc(notebook.updatedAt), desc(notebook.createdAt));
 }
 
+/**
+ * A new notebook, within the user's quota (guests' is lower: src/lib/usage/limits.ts);
+ * throws a LimitError over it. `maxNotebooks` overrides the setting (tests).
+ */
 export async function createNotebook(
   userId: string,
   input: z.input<typeof createInput> = {},
+  options: { maxNotebooks?: number } = {},
 ): Promise<schema.Notebook> {
   const values = createInput.parse(input);
-  const [row] = await getDb()
-    .insert(schema.notebook)
-    .values({ ownerId: userId, ...values })
-    .returning();
-  return row!;
+  return getDb().transaction(async (tx) => {
+    // Creates of one user take turns: two at once can't both pass the count.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`notebook-cap:${userId}`}, 0))`,
+    );
+    const tier = await userTier(userId, tx);
+    const max = options.maxNotebooks ?? quotasFor(tier).maxNotebooks;
+    const [owned] = await tx
+      .select({ count: count() })
+      .from(schema.notebook)
+      .where(eq(schema.notebook.ownerId, userId));
+    if ((owned?.count ?? 0) >= max) {
+      const noun = max === 1 ? "notebook" : "notebooks";
+      throw new LimitError(
+        "quota",
+        withSignInHint(`You can have at most ${max} ${noun}. Delete one first.`, tier),
+      );
+    }
+    const [row] = await tx
+      .insert(schema.notebook)
+      .values({ ownerId: userId, ...values })
+      .returning();
+    return row!;
+  });
 }
 
 // Owner-scoped writes: the WHERE carries the owner, so another user's notebook matches no

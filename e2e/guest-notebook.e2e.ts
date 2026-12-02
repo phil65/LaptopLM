@@ -80,3 +80,24 @@ test("a failed GitHub sign-in comes back with a message", async ({ page }) => {
   // Dropped from the URL, so a reload doesn't show it again.
   await expect(page).toHaveURL("/sign-in");
 });
+
+test("a guest's fourth notebook is refused with the quota's message", async ({
+  page,
+}) => {
+  await page.goto("/sign-in");
+  await clickWhenHydrated(page.getByRole("button", { name: "Try as guest" }));
+  await expect(page).toHaveURL("/");
+  for (let i = 0; i < 3; i++) {
+    await clickWhenHydrated(page.getByRole("button", { name: "New notebook" }).first());
+    await expect(page).toHaveURL(/\/notebooks\/[0-9a-f-]{36}$/);
+    await page.getByRole("link", { name: "Back to notebooks" }).click();
+    await expect(page).toHaveURL("/");
+  }
+  await clickWhenHydrated(page.getByRole("button", { name: "New notebook" }).first());
+  await expect(
+    page.getByText(
+      "You can have at most 3 notebooks. Delete one first. Sign in with GitHub for more.",
+    ),
+  ).toBeVisible();
+  await expect(page).toHaveURL("/");
+});

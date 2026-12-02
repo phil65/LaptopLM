@@ -1,0 +1,126 @@
+import { describe, expect, test } from "bun:test";
+
+import { and, eq, sql } from "drizzle-orm";
+
+import { getDb, schema } from "@/lib/db";
+
+import { createTestUser } from "../../../test/users";
+
+import { LimitError, MESSAGES } from "./errors";
+import { admitAiRequest, DAY_MS, quotasFor, takeQuota, userTier } from "./limits";
+
+// Quotas over time and the per-minute rate (task 6.2), against real Postgres.
+
+const ROOMY = { daily: 1e6, guestDaily: 1e6, userDaily: 1e6 };
+
+async function events(userId: string, kind: string): Promise<number> {
+  const rows = await getDb()
+    .select()
+    .from(schema.quotaEvent)
+    .where(and(eq(schema.quotaEvent.userId, userId), eq(schema.quotaEvent.kind, kind)));
+  return rows.length;
+}
+
+describe("tiers", () => {
+  test("a guest and a signed-in user; one that's gone counts as a guest", async () => {
+    expect(await userTier((await createTestUser({ isAnonymous: true })).id)).toBe(
+      "guest",
+    );
+    expect(await userTier((await createTestUser()).id)).toBe("user");
+    expect(await userTier(crypto.randomUUID())).toBe("guest");
+  });
+
+  test("guests get the spec's example values, signed-in users more of each", () => {
+    const guest = quotasFor("guest");
+    const user = quotasFor("user");
+    expect(guest).toMatchObject({
+      maxNotebooks: 3,
+      maxSourcesPerNotebook: 10,
+      maxUploadBytes: 20 * 1024 * 1024,
+      audioPerDay: 3,
+    });
+    // Not the rates: the test run sets both high (test/preload.ts); env.test.ts checks
+    // their defaults.
+    for (const key of [
+      "maxNotebooks",
+      "maxSourcesPerNotebook",
+      "maxUploadBytes",
+      "audioPerDay",
+    ] as const) {
+      expect(user[key]).toBeGreaterThan(guest[key]);
+    }
+  });
+});
+
+describe("takeQuota", () => {
+  const window = { max: 3, windowMs: DAY_MS, message: "Three a day." };
+
+  test("counts up to the maximum, then refuses with the message and a wait", async () => {
+    const user = await createTestUser();
+    for (let i = 0; i < 3; i++) await takeQuota(user.id, "audio", window);
+    const error = await takeQuota(user.id, "audio", window).catch((e) => e);
+    expect(error).toBeInstanceOf(LimitError);
+    expect(error).toMatchObject({ kind: "quota", message: "Three a day." });
+    expect(error.retryAfterSeconds).toBeGreaterThan(DAY_MS / 1000 - 60);
+    expect(await events(user.id, "audio")).toBe(3);
+    // Another kind, another user: their own counts.
+    await takeQuota(user.id, "other", window);
+    await takeQuota((await createTestUser()).id, "audio", window);
+  });
+
+  test("concurrent takes can't pass the maximum", async () => {
+    const user = await createTestUser();
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, () => takeQuota(user.id, "audio", window)),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
+    expect(await events(user.id, "audio")).toBe(3);
+  });
+
+  test("what left the window no longer counts", async () => {
+    const user = await createTestUser();
+    await getDb()
+      .insert(schema.quotaEvent)
+      .values(
+        Array.from({ length: 3 }, () => ({
+          userId: user.id,
+          kind: "audio",
+          createdAt: sql`now() - interval '25 hours'`,
+        })),
+      );
+    await takeQuota(user.id, "audio", window);
+  });
+
+  test("in a transaction that fails, nothing is counted", async () => {
+    const user = await createTestUser();
+    await expect(
+      getDb().transaction(async (tx) => {
+        await takeQuota(user.id, "audio", window, tx);
+        throw new Error("the output couldn't be made");
+      }),
+    ).rejects.toThrow("the output couldn't be made");
+    expect(await events(user.id, "audio")).toBe(0);
+  });
+});
+
+describe("admitAiRequest", () => {
+  test("a rate per route and minute", async () => {
+    const user = await createTestUser();
+    const options = { requestsPerMinute: 2, budget: ROOMY };
+    await admitAiRequest(user.id, "chat", options);
+    await admitAiRequest(user.id, "chat", options);
+    const error = await admitAiRequest(user.id, "chat", options).catch((e) => e);
+    expect(error).toMatchObject({ kind: "rate", message: MESSAGES.rate });
+    expect(error.retryAfterSeconds).toBeLessThanOrEqual(60);
+    // The studio's own count.
+    await admitAiRequest(user.id, "studio", options);
+  });
+
+  test("refused once the budget has nothing left", async () => {
+    const user = await createTestUser();
+    const error = await admitAiRequest(user.id, "chat", {
+      budget: { ...ROOMY, daily: 0 },
+    }).catch((e) => e);
+    expect(error).toMatchObject({ kind: "budget", message: MESSAGES.budget });
+  });
+});

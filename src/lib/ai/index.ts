@@ -20,8 +20,11 @@ import type { z } from "zod";
 
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, type AiEnv } from "@/lib/env";
+import { dbMeter, type Meter } from "@/lib/usage/meter";
+import { bindScope, captureScope } from "@/lib/usage/scope";
 
 import { checkImage, InvalidImageError, type ImageInfo } from "./image";
+import { meterModels } from "./metered";
 import { mockModels } from "./mock";
 import { openRouterImageModel, openRouterModels } from "./openrouter";
 import type { Models, Role } from "./types";
@@ -29,8 +32,11 @@ import type { Models, Role } from "./types";
 export type { Models, Role } from "./types";
 export { openRouterModelId } from "./openrouter";
 
-// Every model call goes through this module: it is the one place where M6 reserves a
-// user's budget before a call and settles it with the call's usage afterwards.
+// Every model call goes through this module, and every call it makes is metered
+// (./metered.ts): reserved against the daily budget before it goes out, settled with its
+// usage after (src/lib/usage). createAi meters whatever models it's given; nothing it
+// returns hands out an unmetered model. A test (src/lib/usage/bypass.test.ts) checks that
+// no other module calls a model past it.
 
 // Optional `fetch`: the tests check the requests without a network.
 export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {}): Models {
@@ -155,17 +161,34 @@ function unitVector(embedding: number[]): number[] {
   return embedding.map((value) => value / norm);
 }
 
-export function createAi(models: Models) {
-  return {
-    models,
+export type AiOptions = {
+  // Where reservations go: the database's budget by default; tests pass their own.
+  meter?: Meter;
+};
 
+// Wraps every tool's execute so it runs in the scope the answer was asked in: a stream's
+// tools are called from wherever the stream is read.
+function scopedTools<TOOLS extends ToolSet>(tools: TOOLS): TOOLS {
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => [
+      name,
+      tool.execute ? { ...tool, execute: bindScope(tool.execute) } : tool,
+    ]),
+  ) as TOOLS;
+}
+
+export function createAi(rawModels: Models, settings: AiOptions = {}) {
+  const meter = settings.meter ?? dbMeter;
+  // The models for one call of a helper below, metered for the scope (user, feature) the
+  // helper was called in: a stream's later steps run where it's read, outside that scope.
+  const metered = (): Models => meterModels(rawModels, meter, captureScope());
+  return {
     // Chunks for the index. RETRIEVAL_DOCUMENT and RETRIEVAL_QUERY embed into one space,
     // tuned for queries finding documents.
     async embedDocuments(texts: string[], options: Signal = {}): Promise<number[][]> {
       if (texts.length === 0) return [];
-      // M6: reserve the budget here.
       const { embeddings } = await embedMany({
-        model: models.embedding,
+        model: metered().embedding,
         values: texts,
         maxParallelCalls: EMBED_PARALLEL_CALLS,
         providerOptions: {
@@ -180,9 +203,8 @@ export function createAi(models: Models) {
     },
 
     async embedQuery(text: string, options: Signal = {}): Promise<number[]> {
-      // M6: reserve the budget here.
       const { embedding } = await embed({
-        model: models.embedding,
+        model: metered().embedding,
         value: text,
         providerOptions: {
           google: {
@@ -197,8 +219,7 @@ export function createAi(models: Models) {
 
     async generateText(options: GenerateOptions): Promise<string> {
       const { model, ...rest } = options;
-      // M6: reserve the budget here, settle it with the result's usage.
-      const result = await sdkGenerateText({ ...rest, model: models.language[model] });
+      const result = await sdkGenerateText({ ...rest, model: metered().language[model] });
       return result.text;
     },
 
@@ -207,10 +228,9 @@ export function createAi(models: Models) {
     // that use it as guidance (and for the mock, ./mock.ts).
     async generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
       const { model, schema, name, ...rest } = options;
-      // M6: reserve the budget here, settle it with the result's usage.
       const result = await sdkGenerateText({
         ...rest,
-        model: models.language[model],
+        model: metered().language[model],
         output: Output.object({ schema, name }),
       });
       // A refusal without text (Gemini's safety block: no parts): the SDK parses no output
@@ -230,12 +250,11 @@ export function createAi(models: Models) {
 
     async generateSpeech(options: SpeechOptions): Promise<Speech> {
       const { google, ...rest } = options;
-      // M6: reserve the budget here (audio output tokens), settle it after.
       const result = await sdkGenerateSpeech({
         ...rest,
         // No outputFormat: Gemini answers with WAV then (measured, task 4.2), and raw PCM
         // would get a WAV header from the provider. ffmpeg reads the rate from it.
-        model: models.speech,
+        model: metered().speech,
         ...(google && { providerOptions: { google } }),
       });
       return { audio: result.audio.uint8Array, mediaType: result.audio.mediaType };
@@ -244,14 +263,13 @@ export function createAi(models: Models) {
     // Throws InvalidImageError (./image.ts) for an answer that isn't a sane PNG, JPEG or
     // WebP, NoImageGeneratedError for none (isImageRefusal tells a refusal apart).
     async generateImage(options: ImageOptions): Promise<GeneratedImage> {
-      // M6: reserve the budget here (IMAGE_PRICE_USD, ./image.ts), settle it after.
       // An answer that isn't base64 (a data URL, text) throws where the SDK decodes it:
       // while it detects the media type, or on the first access (review 5.6 #4).
       let data: Uint8Array;
       try {
         const { image } = await sdkGenerateImage({
           ...options,
-          model: models.image,
+          model: metered().image,
           n: 1,
           maxRetries: IMAGE_RETRIES,
         });
@@ -268,18 +286,18 @@ export function createAi(models: Models) {
     // The chat's answer, streamed, with its search steps. A pass-through: the route needs
     // the full result (its UI message stream, usage, steps).
     streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
-      // M6: reserve the budget here, settle it with the result's totalUsage when the
-      // stream ends (also when it is stopped).
-      return sdkStreamText<TOOLS>({ ...options, model: models.language.chat });
+      return sdkStreamText<TOOLS>({
+        ...options,
+        tools: scopedTools(options.tools),
+        model: metered().language.chat,
+      });
     },
 
     // Streamed text without tools (a studio report). A pass-through like streamChat: the
     // caller reads the result's stream.
     streamGenerate(options: StreamGenerateOptions) {
       const { model, ...rest } = options;
-      // M6: reserve the budget here, settle it with the result's totalUsage when the
-      // stream ends (also when it is stopped).
-      return sdkStreamText({ ...rest, model: models.language[model] });
+      return sdkStreamText({ ...rest, model: metered().language[model] });
     },
   };
 }

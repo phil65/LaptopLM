@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
   date,
+  doublePrecision,
   vector,
   customType,
 } from "drizzle-orm/pg-core";
@@ -523,3 +524,63 @@ export const studioOutput = pgTable(
 );
 
 export type StudioOutput = typeof studioOutput.$inferSelect;
+
+// The global daily budget (src/lib/usage): a row per model call (and per document
+// conversion), `reserved` with an estimate before the call, `settled` with the real cost
+// after it. The day's total is the settled costs plus the reservations that haven't
+// expired. The user is SET NULL, not CASCADE like our other tables: a deleted guest's
+// spending stays in the day's total (moveGuestData moves the rows when a guest signs in).
+export const usageStatus = pgEnum("usage_status", ["reserved", "settled"]);
+
+export const usage = pgTable(
+  "usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    // What it was for: the job type ("ingest-source", "studio-audio"), "chat", ...
+    feature: text("feature").notNull(),
+    // The model ID ("gemini-3.8-flash"), or "docler" for a conversion.
+    model: text("model").notNull(),
+    status: usageStatus("status").notNull().default("reserved"),
+    // US dollars.
+    estimate: doublePrecision("estimate").notNull(),
+    cost: doublePrecision("cost"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    // Pages of a conversion.
+    units: integer("units"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    // A reservation still `reserved` after this (its process crashed) no longer counts.
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("usage_created_at_idx").on(table.createdAt),
+    index("usage_user_id_created_at_idx").on(table.userId, table.createdAt),
+  ],
+);
+
+export type Usage = typeof usage.$inferSelect;
+
+// What a user did that a quota counts over a window (src/lib/usage/limits.ts): an audio
+// overview made ("audio", a day), a request to an AI route ("rate:chat", a minute). Rows,
+// not counters over what exists: deleting an audio overview doesn't give its quota back.
+// CASCADE: a deleted user has no quota left to count (moveGuestData moves a guest's).
+export const quotaEvent = pgTable(
+  "quota_event",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("quota_event_user_id_kind_created_at_idx").on(
+      table.userId,
+      table.kind,
+      table.createdAt,
+    ),
+  ],
+);

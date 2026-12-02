@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import { NotFoundError } from "@/lib/notebooks/access";
+import { LimitError, limitResponse } from "@/lib/usage/errors";
 
 import type { CreateStudioOutputInput } from "./options";
 import {
@@ -101,6 +102,8 @@ function refusal(error: unknown, notFound: string): Response {
   if (error instanceof NotFoundError) {
     return errorResponse(404, { error: "not-found", message: notFound });
   }
+  // The user's rate and quotas, the daily budget.
+  if (error instanceof LimitError) return limitResponse(error);
   if (error instanceof StudioOutputLimitError) {
     return errorResponse(429, { error: "limit", message: error.message });
   }
@@ -130,7 +133,8 @@ export async function listOutputsResponse(
 /**
  * POST a new output: the body is `createStudioOutputInput` (type and options). 201 with
  * the output; 400 for invalid options (`fields`), 404, 409 without a ticked ready
- * source, 429 over the cap on outputs in progress.
+ * source, 429 over the cap on outputs in progress, the user's rate or quota (audio
+ * overviews a day) or the daily budget.
  */
 export async function createOutputResponse(
   userId: string,

@@ -1,0 +1,413 @@
+import "server-only";
+
+import {
+  APICallError,
+  wrapEmbeddingModel,
+  wrapImageModel,
+  wrapLanguageModel,
+  type EmbeddingModel,
+  type EmbeddingModelMiddleware,
+  type ImageModel,
+  type ImageModelMiddleware,
+  type LanguageModel,
+  type LanguageModelMiddleware,
+  type SpeechModel,
+} from "ai";
+
+import type { ResolvedScope } from "@/lib/usage/scope";
+import { metered, type Meter } from "@/lib/usage/meter";
+import { AUDIO_TOKENS_PER_SECOND, tokenCost } from "@/lib/usage/prices";
+import type { Settlement } from "@/lib/usage/budget";
+
+import { IMAGE_PRICE_USD } from "./image";
+import type { Models } from "./types";
+
+// Every model the app calls is wrapped here (createAi in ./index.ts does it), at the
+// lowest level the AI SDK has: the provider call itself (doGenerate, doStream, doEmbed).
+// So each step of a multi-step answer, each retry the SDK makes and each batch of
+// embeddings reserves its own estimate before it goes out and settles with its own usage,
+// whichever SDK function made it, and nothing that goes through a model of `Models` can
+// skip the budget. The chat reserves per step, not per answer: a step's input (the
+// conversation plus the passages found so far) is known only when the step starts, and an
+// answer that stops after one search shouldn't hold four steps' estimates.
+
+type LanguageModelV4 = Parameters<
+  NonNullable<LanguageModelMiddleware["wrapGenerate"]>
+>[0]["model"];
+type CallOptions = Parameters<
+  NonNullable<LanguageModelMiddleware["wrapGenerate"]>
+>[0]["params"];
+type GenerateResult = Awaited<ReturnType<LanguageModelV4["doGenerate"]>>;
+type StreamResult = Awaited<ReturnType<LanguageModelV4["doStream"]>>;
+type StreamPart = StreamResult["stream"] extends ReadableStream<infer P> ? P : never;
+type Usage = GenerateResult["usage"];
+type EmbeddingModelV4 = Parameters<
+  NonNullable<EmbeddingModelMiddleware["wrapEmbed"]>
+>[0]["model"];
+type ImageModelV4 = Parameters<
+  NonNullable<ImageModelMiddleware["wrapGenerate"]>
+>[0]["model"];
+type SpeechModelV4 = Extract<SpeechModel, { specificationVersion: "v4" }>;
+type SpeechResult = Awaited<ReturnType<SpeechModelV4["doGenerate"]>>;
+
+// Estimates. Tokens of text: about 4 characters each in English; 3 here, for German, code
+// and JSON, so the estimate errs high.
+const CHARS_PER_TOKEN = 3;
+// An image in a prompt (Gemini 3: 1,120 tokens at high resolution), with room.
+const IMAGE_TOKENS = 1500;
+// A call without maxOutputTokens: most write far less (a summary, a script), and the
+// settled cost is the real one; the estimate only has to keep concurrent calls in bounds.
+export const DEFAULT_OUTPUT_TOKENS = 16_384;
+// Speech: characters of transcript per second of audio, low (slow speech) so the estimate
+// errs high.
+const CHARS_PER_SECOND = 10;
+
+function textTokens(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN);
+}
+
+function jsonLength(value: unknown): number {
+  if (value === undefined) return 0;
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+type FilePart = Extract<
+  CallOptions["prompt"][number]["content"][number],
+  { type: "file" }
+>;
+
+// A file that isn't an image (none is sent today): its bytes or text as characters.
+function fileChars(data: FilePart["data"]): number {
+  switch (data.type) {
+    case "data":
+      return typeof data.data === "string" ? data.data.length : data.data.byteLength;
+    case "text":
+      return data.text.length;
+    default:
+      return 0;
+  }
+}
+
+// The prompt's input tokens, roughly: its text, tool calls and results as JSON, a fixed
+// count per image (a file's bytes, base64 or not, say nothing about its tokens).
+export function estimateInputTokens(params: CallOptions): number {
+  let chars = jsonLength(params.tools) + jsonLength(params.responseFormat);
+  let images = 0;
+  for (const message of params.prompt) {
+    if (typeof message.content === "string") {
+      chars += message.content.length;
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "file") {
+        if (part.mediaType.startsWith("image/")) images++;
+        else chars += fileChars(part.data);
+      } else if (part.type === "text" || part.type === "reasoning") {
+        chars += part.text.length;
+      } else {
+        chars += jsonLength(part);
+      }
+    }
+  }
+  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
+}
+
+export function estimateLanguageCost(modelId: string, params: CallOptions): number {
+  return tokenCost(modelId, {
+    inputTokens: estimateInputTokens(params),
+    outputTokens: params.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
+  });
+}
+
+// OpenRouter's own figure, in its metadata, when it gave one (the real price, with its
+// fee and the upstream's caching).
+function openRouterCost(metadata: unknown): number | undefined {
+  const cost = (metadata as { openrouter?: { usage?: { cost?: unknown } } } | undefined)
+    ?.openrouter?.usage?.cost;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0
+    ? cost
+    : undefined;
+}
+
+export function languageSettlement(
+  modelId: string,
+  usage: Usage | undefined,
+  metadata: unknown,
+  estimate: number,
+): Settlement {
+  const inputTokens = usage?.inputTokens.total;
+  const output = usage?.outputTokens;
+  const outputTokens =
+    output?.total ??
+    (output?.text === undefined && output?.reasoning === undefined
+      ? undefined
+      : (output.text ?? 0) + (output.reasoning ?? 0));
+  const reported = openRouterCost(metadata);
+  if (reported !== undefined) return { cost: reported, inputTokens, outputTokens };
+  // No usage at all: what it may have cost.
+  if (inputTokens === undefined && outputTokens === undefined) return { cost: estimate };
+  return {
+    cost: tokenCost(modelId, { inputTokens, outputTokens }),
+    inputTokens,
+    outputTokens,
+  };
+}
+
+// A provider that answered with an error status didn't bill the call (a 429, a refused
+// key). Anything else (an abort, a dropped connection, a stream cut short) may have cost
+// what it was estimated at: counted so.
+export function failedSettlement(error: unknown, estimate: number): Settlement {
+  if (APICallError.isInstance(error) && (error.statusCode ?? 0) >= 400)
+    return { cost: 0 };
+  return { cost: estimate };
+}
+
+type Scope = () => Promise<ResolvedScope>;
+
+function languageMiddleware(meter: Meter, scope: Scope): LanguageModelMiddleware {
+  return {
+    specificationVersion: "v4",
+    async wrapGenerate({ doGenerate, params, model }) {
+      const estimate = estimateLanguageCost(model.modelId, params);
+      return metered(
+        meter,
+        { model: model.modelId, estimate, scope },
+        async () => doGenerate(),
+        (result) =>
+          languageSettlement(
+            model.modelId,
+            result.usage,
+            result.providerMetadata,
+            estimate,
+          ),
+        (error) => failedSettlement(error, estimate),
+      );
+    },
+    async wrapStream({ doStream, params, model }) {
+      const estimate = estimateLanguageCost(model.modelId, params);
+      const handle = await meter.start({ model: model.modelId, estimate, scope });
+      let result: StreamResult;
+      try {
+        result = await doStream();
+      } catch (error) {
+        await handle.settle(failedSettlement(error, estimate));
+        throw error;
+      }
+      // Settled when the stream ends: with its finish part's usage, or, ended without one
+      // (an error, a cancel), with the estimate.
+      let finish: Extract<StreamPart, { type: "finish" }> | undefined;
+      const end = () =>
+        handle.settle(
+          finish
+            ? languageSettlement(
+                model.modelId,
+                finish.usage,
+                finish.providerMetadata,
+                estimate,
+              )
+            : { cost: estimate },
+        );
+      const reader = result.stream.getReader();
+      const stream = new ReadableStream<StreamPart>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              await end();
+              controller.close();
+              return;
+            }
+            if (value.type === "finish") finish = value;
+            controller.enqueue(value);
+          } catch (error) {
+            await end();
+            controller.error(error);
+          }
+        },
+        async cancel(reason) {
+          await end();
+          await reader.cancel(reason);
+        },
+      });
+      return { ...result, stream };
+    },
+  };
+}
+
+function embeddingMiddleware(meter: Meter, scope: Scope): EmbeddingModelMiddleware {
+  return {
+    specificationVersion: "v4",
+    async wrapEmbed({ doEmbed, params, model }) {
+      const tokens = params.values.reduce(
+        (sum: number, value: string) => sum + textTokens(value),
+        0,
+      );
+      const estimate = tokenCost(model.modelId, { inputTokens: tokens });
+      return metered(
+        meter,
+        { model: model.modelId, estimate, scope },
+        async () => doEmbed(),
+        (result) => {
+          const inputTokens = result.usage?.tokens ?? tokens;
+          return { cost: tokenCost(model.modelId, { inputTokens }), inputTokens };
+        },
+        (error) => failedSettlement(error, estimate),
+      );
+    },
+  };
+}
+
+// Images count per image (IMAGE_PRICE_USD, measured; OpenRouter's images endpoint
+// reports tokens but no cost): reserved for as many as asked, settled for those that came.
+function imageMiddleware(meter: Meter, scope: Scope): ImageModelMiddleware {
+  return {
+    specificationVersion: "v4",
+    async wrapGenerate({ doGenerate, params, model }) {
+      const estimate = Math.max(1, params.n) * IMAGE_PRICE_USD;
+      return metered(
+        meter,
+        { model: model.modelId, estimate, scope },
+        async () => doGenerate(),
+        (result) => ({
+          cost: result.images.length * IMAGE_PRICE_USD,
+          units: result.images.length,
+          inputTokens: result.usage?.inputTokens,
+          outputTokens: result.usage?.outputTokens,
+        }),
+        (error) => failedSettlement(error, estimate),
+      );
+    },
+  };
+}
+
+// A WAV's length in seconds, from its header's byte rate (Gemini's TTS answers in WAV);
+// undefined for anything else.
+export function wavSeconds(audio: Uint8Array): number | undefined {
+  if (audio.byteLength < 44) return undefined;
+  const view = new DataView(audio.buffer, audio.byteOffset, audio.byteLength);
+  const tag = (offset: number) =>
+    String.fromCharCode(...audio.subarray(offset, offset + 4));
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") return undefined;
+  const byteRate = view.getUint32(28, true);
+  if (byteRate === 0) return undefined;
+  return (audio.byteLength - 44) / byteRate;
+}
+
+function base64Bytes(audio: string): Uint8Array {
+  return Uint8Array.from(Buffer.from(audio, "base64"));
+}
+
+export function speechSettlement(
+  modelId: string,
+  result: SpeechResult,
+  inputTokens: number,
+  estimate: number,
+): Settlement {
+  // Gemini's usageMetadata, which the provider passes on.
+  const usage = result.usage as
+    { promptTokenCount?: unknown; candidatesTokenCount?: unknown } | undefined;
+  const prompt =
+    typeof usage?.promptTokenCount === "number" ? usage.promptTokenCount : undefined;
+  const audio =
+    typeof usage?.candidatesTokenCount === "number"
+      ? usage.candidatesTokenCount
+      : undefined;
+  if (audio !== undefined) {
+    const input = prompt ?? inputTokens;
+    return {
+      cost: tokenCost(modelId, { inputTokens: input, outputTokens: audio }),
+      inputTokens: input,
+      outputTokens: audio,
+    };
+  }
+  const bytes =
+    typeof result.audio === "string" ? base64Bytes(result.audio) : result.audio;
+  const seconds = wavSeconds(bytes);
+  if (seconds === undefined) return { cost: estimate, inputTokens };
+  const outputTokens = Math.ceil(seconds * AUDIO_TOKENS_PER_SECOND);
+  return {
+    cost: tokenCost(modelId, { inputTokens, outputTokens }),
+    inputTokens,
+    outputTokens,
+  };
+}
+
+function meterSpeech(model: SpeechModelV4, meter: Meter, scope: Scope): SpeechModelV4 {
+  return {
+    specificationVersion: "v4",
+    provider: model.provider,
+    modelId: model.modelId,
+    async doGenerate(options) {
+      // The transcript is in the text or (Gemini's speakers) in the provider's options.
+      const chars = options.text.length + jsonLength(options.providerOptions);
+      const inputTokens =
+        textTokens(JSON.stringify(options.providerOptions ?? {})) +
+        textTokens(options.text);
+      const outputTokens = Math.ceil(
+        (chars / CHARS_PER_SECOND) * AUDIO_TOKENS_PER_SECOND,
+      );
+      const estimate = tokenCost(model.modelId, { inputTokens, outputTokens });
+      return metered(
+        meter,
+        { model: model.modelId, estimate, scope },
+        async () => model.doGenerate(options),
+        (result) => speechSettlement(model.modelId, result, inputTokens, estimate),
+        (error) => failedSettlement(error, estimate),
+      );
+    },
+  };
+}
+
+// Plain IDs would go to the AI SDK's global provider, around every wrapper.
+function v4<T>(model: unknown, kind: string): T {
+  const spec = (model as { specificationVersion?: unknown } | null)?.specificationVersion;
+  if (typeof model !== "object" || spec !== "v4") {
+    throw new Error(`The ${kind} model must be a v4 model object`);
+  }
+  return model as T;
+}
+
+// Wrapped where there's a model: a test may leave a role out (nothing can call it then).
+function present<M, R>(model: M, wrap: (model: M) => R): R {
+  return (model === undefined || model === null ? model : wrap(model)) as R;
+}
+
+/**
+ * The models, each call reserved and settled through `meter` for `scope` (the caller's,
+ * captured when the helper in ./index.ts was called).
+ */
+export function meterModels(models: Models, meter: Meter, scope: Scope): Models {
+  const language = (model: LanguageModel) =>
+    present(model, (found) =>
+      wrapLanguageModel({
+        model: v4<LanguageModelV4>(found, "language"),
+        middleware: languageMiddleware(meter, scope),
+      }),
+    );
+  return {
+    language: {
+      chat: language(models.language.chat),
+      generate: language(models.language.generate),
+      fast: language(models.language.fast),
+    },
+    embedding: present(models.embedding, (found: EmbeddingModel) =>
+      wrapEmbeddingModel({
+        model: v4<EmbeddingModelV4>(found, "embedding"),
+        middleware: embeddingMiddleware(meter, scope),
+      }),
+    ),
+    speech: present(models.speech, (found: SpeechModel) =>
+      meterSpeech(v4<SpeechModelV4>(found, "speech"), meter, scope),
+    ),
+    image: present(models.image, (found: ImageModel) =>
+      wrapImageModel({
+        model: v4<ImageModelV4>(found, "image"),
+        middleware: imageMiddleware(meter, scope),
+      }),
+    ),
+  };
+}

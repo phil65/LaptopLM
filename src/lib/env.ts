@@ -124,11 +124,35 @@ export const schemas = {
     CHROME_NO_SANDBOX: z.stringbool().optional(),
   }),
   limits: z.object({
+    // A file's cap: guests' uploads and every file behind a URL (signed-in users upload
+    // up to USER_MAX_UPLOAD_MB, quotas below).
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(20),
     MAX_URLS_PER_ADD: z.coerce.number().int().positive().default(10),
+    // Signed-in users; guests have their own (quotas below).
     MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(50),
     // Studio outputs queued or running at once, per user (src/lib/studio-outputs).
     MAX_ACTIVE_STUDIO_OUTPUTS: z.coerce.number().int().positive().default(20),
+  }),
+  // The demo's model bill (src/lib/usage): the global daily budget, each user's share of
+  // it, and the quotas per user, guests' and signed-in users' (the spec's Auth and
+  // limits). A day is a UTC calendar day for the budget, the last 24 hours for quotas.
+  quotas: z.object({
+    // In US dollars, for everyone together; 0 turns the AI features off.
+    DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(5),
+    // What one user may spend of it a day: one guest can't use up the demo for everyone.
+    GUEST_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(0.5),
+    USER_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(2),
+    GUEST_MAX_NOTEBOOKS: z.coerce.number().int().positive().default(3),
+    USER_MAX_NOTEBOOKS: z.coerce.number().int().positive().default(50),
+    // Signed-in users: MAX_SOURCES_PER_NOTEBOOK (limits).
+    GUEST_MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(10),
+    // Guests: MAX_UPLOAD_MB (limits).
+    USER_MAX_UPLOAD_MB: z.coerce.number().int().positive().default(50),
+    GUEST_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(3),
+    USER_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(10),
+    // Requests to each AI route (chat, studio, adding sources) per minute.
+    GUEST_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
+    USER_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(30),
   }),
 };
 
@@ -161,6 +185,8 @@ export const aiEnv = lazyEnv("ai", schemas.ai);
 export const doclerEnv = lazyEnv("docler", schemas.docler);
 export const limitsEnv = lazyEnv("limits", schemas.limits);
 export const browserEnv = lazyEnv("browser", schemas.browser);
+export const quotasEnv = lazyEnv("quotas", schemas.quotas);
 
 export type AuthEnv = ReturnType<typeof authEnv>;
 export type AiEnv = ReturnType<typeof aiEnv>;
+export type QuotasEnv = ReturnType<typeof quotasEnv>;

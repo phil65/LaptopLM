@@ -13,13 +13,21 @@ import { and, count, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema, type Db } from "@/lib/db";
-import { limitsEnv } from "@/lib/env";
 import { enqueueIngest } from "@/lib/ingest/queue";
 import type { Tx } from "@/lib/jobs/queue";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { fileSource, sniffFile, type SniffedType } from "@/lib/sniff";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
+import { LimitError, limitResponse } from "@/lib/usage/errors";
+import {
+  admitAiRequest,
+  quotasFor,
+  userTier,
+  withSignInHint,
+  type AdmitOptions,
+  type Tier,
+} from "@/lib/usage/limits";
 
 // Uploads and the files behind them (the spec's Security section, "Uploads" and
 // "Access"). The route handlers only check the session and hand the request over, so
@@ -83,15 +91,18 @@ export function errorResponse(code: ErrorCode, message: string): Response {
   return Response.json({ error: code, message }, { status: STATUS[code] });
 }
 
-function tooLarge(maxBytes: number): UploadError {
+function tooLarge(maxBytes: number, tier: Tier = "user"): UploadError {
   const mb = Math.floor(maxBytes / (1024 * 1024));
-  return new UploadError("too-large", `Files can be at most ${mb} MB.`);
+  return new UploadError(
+    "too-large",
+    withSignInHint(`Files can be at most ${mb} MB.`, tier),
+  );
 }
 
-function limitReached(maxSources: number): UploadError {
+function limitReached(maxSources: number, tier: Tier = "user"): UploadError {
   return new UploadError(
     "limit-reached",
-    `A notebook can have at most ${maxSources} sources.`,
+    withSignInHint(`A notebook can have at most ${maxSources} sources.`, tier),
   );
 }
 
@@ -341,6 +352,8 @@ export type UploadOptions = {
   deadlineMs?: number;
   // Where the upload's temporary directory goes (the system's by default).
   tempDir?: string;
+  // The rate limit's and the budget's values; the settings otherwise.
+  admit?: AdmitOptions;
 };
 
 export type SourceJson = Omit<schema.Source, "fileKey">;
@@ -364,25 +377,33 @@ export async function createFileSource(
   options: UploadOptions = {},
 ): Promise<schema.Source> {
   const storage = options.storage ?? defaultStorage;
-  const limits =
-    options.maxBytes === undefined || options.maxSources === undefined
-      ? limitsEnv()
-      : undefined;
-  const maxBytes = options.maxBytes ?? limits!.MAX_UPLOAD_MB * 1024 * 1024;
-  const maxSources = options.maxSources ?? limits!.MAX_SOURCES_PER_NOTEBOOK;
+  // The user's: guests have smaller ones (src/lib/usage/limits.ts).
+  const tier = await userTier(userId);
+  const quotas = quotasFor(tier);
+  const maxBytes = options.maxBytes ?? quotas.maxUploadBytes;
+  const maxSources = options.maxSources ?? quotas.maxSourcesPerNotebook;
 
   const notebook = await requireNotebook(userId, notebookId);
   // Early, without the lock, so a full notebook doesn't take the whole upload first; the
   // check that counts is the one in the transaction.
   if ((await sourceCount(getDb(), notebook.id)) >= maxSources) {
-    throw limitReached(maxSources);
+    throw limitReached(maxSources, tier);
   }
+  // Ingesting it is model calls: the user's rate and today's budget (a LimitError), also
+  // before the upload is taken.
+  await admitAiRequest(userId, "sources", { tier, ...options.admit });
 
   const dir = await mkdtemp(join(options.tempDir ?? tmpdir(), "laptoplm-upload-"));
   try {
     const received = await receive(request, join(dir, "file"), maxBytes, {
       idleMs: options.idleMs ?? IDLE_TIMEOUT_MS,
       deadlineMs: options.deadlineMs ?? UPLOAD_DEADLINE_MS,
+    }).catch((error: unknown) => {
+      // A guest reads where the larger limit is.
+      if (error instanceof UploadError && error.code === "too-large") {
+        throw tooLarge(maxBytes, tier);
+      }
+      throw error;
     });
     const { contentType } = await sniffUpload(received.path);
     // A Blob backed by the file: copied to storage, not read into memory.
@@ -399,7 +420,7 @@ export async function createFileSource(
         // Deleted since the check above.
         if (!locked) throw new NotFoundError();
         if ((await sourceCount(tx, notebook.id)) >= maxSources) {
-          throw limitReached(maxSources);
+          throw limitReached(maxSources, tier);
         }
         const [row] = await tx
           .insert(schema.source)
@@ -444,6 +465,7 @@ export async function uploadResponse(
     return Response.json(toJson(row), { status: 201 });
   } catch (error) {
     if (error instanceof UploadError) return errorResponse(error.code, error.message);
+    if (error instanceof LimitError) return limitResponse(error);
     if (error instanceof NotFoundError) return errorResponse("not-found", error.message);
     throw error;
   }

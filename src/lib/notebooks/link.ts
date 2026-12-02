@@ -15,8 +15,10 @@ export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 //   studio outputs hang off a notebook (a foreign key) and follow it;
 // - jobs need nothing: their payloads name sources and notebooks, never a user, and those
 //   keep their IDs;
-// - usage rows (M6, usage and budget): moved here, so a guest can't reset their quotas
-//   by signing in.
+// - usage rows (the day's spending) and quota events (audio overviews a day, requests a
+//   minute): moved here, so a guest can't reset their share of the budget or their quotas
+//   by signing in. Usage would survive the guest's deletion anyway (SET NULL, for the
+//   global total), but no longer count to anyone's share.
 //
 // One transaction: a guest ends up with all of it moved or none. Pass `tx` to make it part
 // of a larger one.
@@ -33,4 +35,12 @@ export async function moveGuestData(
     // isn't a change, and the home grid keeps its order.
     .set({ ownerId: toUserId, updatedAt: sql`${schema.notebook.updatedAt}` })
     .where(eq(schema.notebook.ownerId, fromUserId));
+  await tx
+    .update(schema.usage)
+    .set({ userId: toUserId })
+    .where(eq(schema.usage.userId, fromUserId));
+  await tx
+    .update(schema.quotaEvent)
+    .set({ userId: toUserId })
+    .where(eq(schema.quotaEvent.userId, fromUserId));
 }
