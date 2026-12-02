@@ -61,6 +61,7 @@ describe("ai", () => {
   test("defaults: the model IDs, no mock", () => {
     expect(parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key" })).toEqual({
       GEMINI_API_KEY: "key",
+      LANGUAGE_PROVIDER: "google",
       MODEL_CHAT: "gemini-3.8-flash",
       MODEL_GENERATE: "gemini-3.8-flash",
       MODEL_FAST: "gemini-3.5-flash-lite",
@@ -75,6 +76,46 @@ describe("ai", () => {
       parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "", AI_MOCK: "0" }),
     ).toThrow(/GEMINI_API_KEY/);
     expect(parseEnv("ai", schemas.ai, { AI_MOCK: "1" }).AI_MOCK).toBe(true);
+  });
+
+  test("OpenRouter for the language models: its key, and still Gemini's", () => {
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "key",
+    });
+    expect(env).toMatchObject({
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+    });
+    expect(() =>
+      parseEnv("ai", schemas.ai, {
+        LANGUAGE_PROVIDER: "openrouter",
+        GEMINI_API_KEY: "key",
+      }),
+    ).toThrow(/OPENROUTER_API_KEY is required when LANGUAGE_PROVIDER=openrouter/);
+    expect(() =>
+      parseEnv("ai", schemas.ai, {
+        LANGUAGE_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "",
+        GEMINI_API_KEY: "key",
+      }),
+    ).toThrow(/OPENROUTER_API_KEY/);
+    // Embeddings and speech stay on Gemini: its key is required with OpenRouter too.
+    expect(() =>
+      parseEnv("ai", schemas.ai, {
+        LANGUAGE_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "k",
+      }),
+    ).toThrow(/GEMINI_API_KEY/);
+    expect(() => parseEnv("ai", schemas.ai, { LANGUAGE_PROVIDER: "openai" })).toThrow(
+      /LANGUAGE_PROVIDER/,
+    );
+    // The mock models need neither key.
+    expect(
+      parseEnv("ai", schemas.ai, { LANGUAGE_PROVIDER: "openrouter", AI_MOCK: "1" })
+        .AI_MOCK,
+    ).toBe(true);
   });
 
   test("AI_MOCK is refused on the server (APP_ENV=production), not by NODE_ENV", () => {

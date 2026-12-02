@@ -1,0 +1,100 @@
+import "server-only";
+
+import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
+
+import type { AiEnv } from "@/lib/env";
+
+import type { Role } from "./types";
+
+// The language models through OpenRouter (LANGUAGE_PROVIDER=openrouter): the same Gemini
+// models, by OpenRouter's names.
+
+// What OpenRouter is told about us: the app's name (its dashboard groups the calls by
+// it), nothing about the user. No HTTP-Referer: the server's URL isn't needed there.
+const APP_NAME = "LaptopLM";
+
+// The model IDs are Gemini's (env.ts); OpenRouter names them by vendor. An ID that
+// already names one (`anthropic/…`) is taken as it is.
+export function openRouterModelId(id: string): string {
+  return id.includes("/") ? id : `google/${id}`;
+}
+
+type Prompt = Parameters<
+  NonNullable<LanguageModelMiddleware["transformParams"]>
+>[0]["params"]["prompt"];
+type ToolResultOutput = Extract<
+  Prompt[number]["content"][number],
+  { type: "tool-result" }
+>["output"];
+
+// OpenRouter hands a tool's text result to Gemini as JSON when it finds a JSON object in
+// it, and then sends only that object: a search result, whose first line is
+// `{"passages":[1,2]}`, reached the model as just that line (the passages' tokens
+// missing from the prompt's count, the answer made up; measured, review
+// 2026-12-02-openrouter). Any `{…}` in a passage's text does the same. A result that is
+// JSON as a whole arrives whole, so text results go as `{ "result": text }`.
+export function asJsonOutput(output: ToolResultOutput): ToolResultOutput {
+  switch (output.type) {
+    case "text":
+      return { type: "json", value: { result: output.value } };
+    case "error-text":
+      return { type: "error-json", value: { error: output.value } };
+    case "content": {
+      const texts = output.value.flatMap((part) =>
+        part.type === "text" ? [part.text] : [],
+      );
+      if (texts.length !== output.value.length) return output;
+      return { type: "json", value: { result: texts.join("\n\n") } };
+    }
+    default:
+      return output;
+  }
+}
+
+export const jsonToolResults: LanguageModelMiddleware = {
+  specificationVersion: "v4",
+  transformParams: async ({ params }) => ({
+    ...params,
+    prompt: params.prompt.map((message) =>
+      message.role === "tool"
+        ? {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === "tool-result"
+                ? { ...part, output: asJsonOutput(part.output) }
+                : part,
+            ),
+          }
+        : message,
+    ),
+  }),
+};
+
+export function openRouterModels(
+  env: AiEnv,
+  options: { fetch?: typeof fetch } = {},
+): Record<Role, LanguageModel> {
+  const openrouter = createOpenRouter({
+    // Explicitly: the SDK would otherwise read OPENROUTER_API_KEY itself, unvalidated.
+    apiKey: env.OPENROUTER_API_KEY,
+    appName: APP_NAME,
+    // The OpenRouter API itself (not a compatible proxy): streams then report usage.
+    compatibility: "strict",
+    fetch: options.fetch,
+  });
+  // Reasoning tokens count against max_tokens, as with Gemini directly: low effort, so a
+  // 2,048-token answer isn't spent on thinking. Not excluded: Gemini's thought
+  // signatures travel in the reasoning details, and its step after a tool call needs
+  // them.
+  const model = (id: string) =>
+    wrapLanguageModel({
+      model: openrouter.chat(openRouterModelId(id), { reasoning: { effort: "low" } }),
+      middleware: jsonToolResults,
+    });
+  return {
+    chat: model(env.MODEL_CHAT),
+    generate: model(env.MODEL_GENERATE),
+    fast: model(env.MODEL_FAST),
+  };
+}

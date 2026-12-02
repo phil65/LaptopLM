@@ -20,8 +20,9 @@ x-image: &image
   image: laptoplm:local
   pull_policy: never
 
-# On top of `.env` (which holds the secrets, GEMINI_API_KEY and DOCLER_API_TOKEN among
-# them, and any overrides of the models and limits; see .env.example).
+# On top of `.env` (which holds the secrets, GEMINI_API_KEY, OPENROUTER_API_KEY and
+# DOCLER_API_TOKEN among them, and any overrides of the provider, models and limits; see
+# .env.example).
 x-environment: &environment
   # The deployed server: src/lib/env.ts refuses AI_MOCK here. Not NODE_ENV, which
   # `next start` sets to production everywhere, also in E2E runs that need mock models.

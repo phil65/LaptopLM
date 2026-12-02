@@ -40,9 +40,16 @@ export const schemas = {
   }),
   ai: z
     .object({
-      // Required unless AI_MOCK is on; passed to the provider explicitly, never read from
-      // the SDK's own default variable.
+      // Required unless AI_MOCK is on, also with OpenRouter (embeddings and speech stay on
+      // Gemini); passed to the provider explicitly, never read from the SDK's own default
+      // variable.
       GEMINI_API_KEY: z.string().min(1).optional(),
+      // Who serves the language models (chat, generate, fast): Gemini directly, or the
+      // same Gemini models through OpenRouter (the free Gemini tier allows 20 requests a
+      // day). The model IDs stay Gemini's either way (src/lib/ai/index.ts maps them).
+      LANGUAGE_PROVIDER: z.enum(["google", "openrouter"]).default("google"),
+      // Required when LANGUAGE_PROVIDER=openrouter (and AI_MOCK is off).
+      OPENROUTER_API_KEY: z.string().min(1).optional(),
       MODEL_CHAT: z.string().min(1).default("gemini-3.8-flash"),
       MODEL_GENERATE: z.string().min(1).default("gemini-3.8-flash"),
       // Summaries, transcription: fast and cheap.
@@ -69,6 +76,17 @@ export const schemas = {
           code: "custom",
           path: ["GEMINI_API_KEY"],
           message: "GEMINI_API_KEY is required (or AI_MOCK=1 outside production)",
+        });
+      }
+      if (
+        !env.AI_MOCK &&
+        env.LANGUAGE_PROVIDER === "openrouter" &&
+        !env.OPENROUTER_API_KEY
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OPENROUTER_API_KEY"],
+          message: "OPENROUTER_API_KEY is required when LANGUAGE_PROVIDER=openrouter",
         });
       }
     }),

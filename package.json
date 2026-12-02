@@ -18,6 +18,7 @@
     "@ai-sdk/react": "4.0.192",
     "@fastify/busboy": "3.2.6",
     "@mozilla/readability": "0.6.0",
+    "@openrouter/ai-sdk-provider": "3.1.0",
     "@sentry/bun": "11.21.0",
     "@sentry/nextjs": "11.21.0",
     "ai": "7.0.187",

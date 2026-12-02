@@ -7,8 +7,9 @@ import { z } from "zod";
 import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
-import { createAi, createModels, type Models } from "./index";
+import { createAi, createModels, openRouterModelId, type Models } from "./index";
 import { mockEmbedding, mockReport, mockValue } from "./mock";
+import { asJsonOutput } from "./openrouter";
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -468,6 +469,165 @@ describe("real models", () => {
     expect(real.language.fast).toMatchObject({ modelId: "fast-model" });
     expect(real.language.chat).toMatchObject({ modelId: "gemini-3.8-flash" });
     expect(real.embedding).toMatchObject({ modelId: "gemini-embedding-2" });
+    expect(real.language.chat).toMatchObject({ provider: "google.generative-ai" });
+  });
+
+  test("OpenRouter: the language models as google/<id>, embeddings still Gemini's", () => {
+    const real = createModels(
+      parseEnv("ai", schemas.ai, {
+        LANGUAGE_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "or-key",
+        GEMINI_API_KEY: "test-key",
+        MODEL_GENERATE: "anthropic/some-model",
+      }),
+    );
+    expect(real.language.chat).toMatchObject({
+      provider: "openrouter",
+      modelId: "google/gemini-3.8-flash",
+    });
+    expect(real.language.fast).toMatchObject({ modelId: "google/gemini-3.5-flash-lite" });
+    // An ID that names its vendor is taken as it is.
+    expect(real.language.generate).toMatchObject({ modelId: "anthropic/some-model" });
+    expect(real.embedding).toMatchObject({
+      provider: "google.generative-ai",
+      modelId: "gemini-embedding-2",
+    });
+  });
+
+  test("the mapping", () => {
+    expect(openRouterModelId("gemini-3.5-flash")).toBe("google/gemini-3.5-flash");
+    expect(openRouterModelId("google/gemini-3.5-flash")).toBe("google/gemini-3.5-flash");
+  });
+
+  test("OpenRouter: a tool's text result goes as JSON, whole", async () => {
+    const PASSAGES =
+      '{"passages":[1]}\n\n<passage-x>[1] Report\nRevenue {"rose": 12}.\n</passage-x>';
+    const bodies: { messages: { role: string; content: unknown }[] }[] = [];
+    const replies = [
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "search", arguments: '{"query":"revenue"}' },
+          },
+        ],
+      },
+      { role: "assistant", content: "It rose [1]." },
+    ];
+    const fetchStub = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      const message = replies[bodies.length - 1];
+      return Response.json({
+        id: `gen-${bodies.length}`,
+        model: "google/gemini-3.8-flash",
+        choices: [
+          {
+            index: 0,
+            message,
+            finish_reason: message?.content === null ? "tool_calls" : "stop",
+          },
+        ],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      });
+    }) as typeof fetch;
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const result = await generateText({
+      model: createModels(env, { fetch: fetchStub }).language.chat,
+      prompt: "Revenue?",
+      tools: {
+        search: tool({
+          inputSchema: z.object({ query: z.string() }),
+          execute: async () => "display data",
+          toModelOutput: () => ({ type: "text", value: PASSAGES }),
+        }),
+      },
+      stopWhen: isStepCount(2),
+    });
+    expect(result.text).toBe("It rose [1].");
+    const toolMessage = bodies[1]?.messages.find((message) => message.role === "tool");
+    expect(JSON.parse(String(toolMessage?.content))).toEqual({ result: PASSAGES });
+  });
+
+  test("asJsonOutput: text and text-only content as JSON, the rest as it is", () => {
+    expect(asJsonOutput({ type: "text", value: "a {}" })).toEqual({
+      type: "json",
+      value: { result: "a {}" },
+    });
+    expect(asJsonOutput({ type: "error-text", value: "failed" })).toEqual({
+      type: "error-json",
+      value: { error: "failed" },
+    });
+    expect(
+      asJsonOutput({
+        type: "content",
+        value: [
+          { type: "text", text: "a" },
+          { type: "text", text: "b" },
+        ],
+      }),
+    ).toEqual({ type: "json", value: { result: "a\n\nb" } });
+    const json = { type: "json" as const, value: { n: 1 } };
+    expect(asJsonOutput(json)).toBe(json);
+  });
+
+  test("OpenRouter's request: our key, the app's name only, low reasoning", async () => {
+    const requests: { url: string; headers: Headers; body: Record<string, unknown> }[] =
+      [];
+    const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return Response.json({
+        id: "gen-1",
+        model: "google/gemini-3.5-flash-lite",
+        provider: "Google",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: '{"summary":"Short."}' },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      });
+    }) as typeof fetch;
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: fetchStub }));
+    const output = await ai.generateObject({
+      model: "fast",
+      prompt: "Summarize.",
+      schema: z.object({ summary: z.string() }),
+      maxOutputTokens: 2048,
+    });
+    expect(output).toEqual({ summary: "Short." });
+
+    const [request] = requests;
+    expect(request?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(request?.headers.get("authorization")).toBe("Bearer or-key");
+    expect(request?.headers.get("x-openrouter-title")).toBe("LaptopLM");
+    expect(request?.headers.get("http-referer")).toBeNull();
+    expect(JSON.stringify([...request!.headers])).not.toContain("gemini-key");
+    expect(request?.body).toMatchObject({
+      model: "google/gemini-3.5-flash-lite",
+      max_tokens: 2048,
+      reasoning: { effort: "low" },
+      response_format: { type: "json_schema" },
+    });
+    // Nothing about the user: no `user` field.
+    expect(request?.body).not.toHaveProperty("user");
   });
 });
 

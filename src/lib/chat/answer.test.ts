@@ -71,6 +71,25 @@ const searchCall = (id: string, query: string): StreamPart[] => [
   },
 ];
 
+// As @openrouter/ai-sdk-provider sends Gemini's metadata: its reasoning details (the
+// encrypted thought signature) on the tool call, the upstream provider, the cost.
+const openrouter = (extra: Record<string, unknown> = {}) => ({
+  openrouter: {
+    provider: "Google AI Studio",
+    reasoning_details: [
+      { type: "reasoning.encrypted", data: "ENCRYPTED", format: "google-gemini-v1" },
+    ],
+    ...extra,
+  },
+});
+
+const finished = (reason: "stop" | "tool-calls"): StreamPart => ({
+  type: "finish",
+  finishReason: { unified: reason, raw: undefined },
+  usage: USAGE,
+  providerMetadata: openrouter({ usage: { cost: 0.0001, totalTokens: 9 } }),
+});
+
 let userId: string;
 
 async function notebookWithSource(owner = userId, selected = true): Promise<string> {
@@ -470,6 +489,127 @@ describe("what the browser and the database get (review 2.3)", () => {
     expect(errors.length).toBeGreaterThan(0);
     for (const error of errors) expect(error.errorText).toBe("The search failed.");
     expect(answerText(list)).toBe("Nothing found.");
+  });
+
+  test("an OpenRouter-shaped stream: nothing provider-internal reaches the browser", async () => {
+    const id = await notebookWithSource();
+    // As @openrouter/ai-sdk-provider streams Gemini (openrouter, finished), and the parts a
+    // provider may add on its own (a file, a custom part, citations).
+    let step = 0;
+    const chat = new MockLanguageModelV4({
+      doStream: async () => {
+        step += 1;
+        if (step === 1) {
+          return stream([
+            { type: "reasoning-start", id: "r", providerMetadata: openrouter() },
+            { type: "reasoning-delta", id: "r", delta: "THINKING ABOUT IT" },
+            { type: "reasoning-end", id: "r" },
+            {
+              type: "tool-input-start",
+              id: "call-1",
+              toolName: "search_sources",
+              providerMetadata: openrouter(),
+            },
+            { type: "tool-input-delta", id: "call-1", delta: '{"query":"revenue"}' },
+            { type: "tool-input-end", id: "call-1" },
+            {
+              type: "tool-call",
+              toolCallId: "call-1",
+              toolName: "search_sources",
+              input: JSON.stringify({ query: "revenue Lisbon" }),
+              providerMetadata: openrouter(),
+            },
+            finished("tool-calls"),
+          ]);
+        }
+        return stream([
+          { type: "text-start", id: "t", providerMetadata: openrouter() },
+          {
+            type: "text-delta",
+            id: "t",
+            delta: "Revenue rose [1].",
+            providerMetadata: openrouter(),
+          },
+          {
+            type: "text-end",
+            id: "t",
+            providerMetadata: openrouter(),
+            citations: [
+              {
+                source: {
+                  type: "source",
+                  sourceType: "url",
+                  id: "c",
+                  url: "https://upstream.example/cite",
+                  title: "UPSTREAM",
+                },
+              },
+            ],
+          },
+          {
+            type: "file",
+            mediaType: "image/png",
+            data: { type: "data", data: "iVBORw0KGgo=" },
+            providerMetadata: openrouter(),
+          },
+          {
+            type: "custom",
+            kind: "openrouter.annotation",
+            providerMetadata: openrouter(),
+          },
+          {
+            type: "source",
+            sourceType: "url",
+            id: "s",
+            url: "https://upstream.example/source",
+            providerMetadata: openrouter(),
+          },
+          finished("stop"),
+        ]);
+      },
+    });
+    const { events: list } = await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+    });
+    expect(answerText(list)).toBe("Revenue rose [1].");
+    expect(list.find((event) => event.type === "tool-input-available")).toMatchObject({
+      toolName: "search_sources",
+      input: { query: "revenue Lisbon" },
+    });
+    const sent = JSON.stringify(list);
+    for (const internal of [
+      "openrouter",
+      "ENCRYPTED",
+      "Google AI Studio",
+      "THINKING",
+      "upstream.example",
+      "UPSTREAM",
+      "iVBORw0KGgo",
+      "cost",
+    ]) {
+      expect(sent).not.toContain(internal);
+    }
+    expect(list.filter((event) => "providerMetadata" in event)).toEqual([]);
+    expect(new Set(list.map((event) => event.type))).toEqual(
+      new Set([
+        "start",
+        "start-step",
+        "tool-input-start",
+        "tool-input-delta",
+        "tool-input-available",
+        "tool-output-available",
+        "finish-step",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "data-citations",
+        "finish",
+      ]),
+    );
+    // The model's second step got the reasoning details back (Gemini needs its thought
+    // signature after a tool call).
+    const assistant = chat.doStreamCalls[1]!.prompt.find((m) => m.role === "assistant");
+    expect(JSON.stringify(assistant)).toContain("ENCRYPTED");
   });
 
   test("failed and over-limit searches aren't stored as searches (#5)", async () => {

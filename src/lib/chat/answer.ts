@@ -423,7 +423,8 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
       if (value.type === "error") break;
       if (value.type === "abort") continue;
       answer.add(value);
-      writer.write(forBrowser(value));
+      const forwarded = forBrowser(value);
+      if (forwarded) writer.write(forwarded);
     }
   } catch (error) {
     failure ??= { error };
@@ -453,17 +454,34 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
   writer.write({ type: "finish" });
 }
 
-// What the browser gets of a chunk. Not the provider's metadata (Gemini's thought
-// signatures: kilobytes of opaque base64 per tool call, for the model's next step on the
-// server; the browser never sends a history back). Not a failed tool call's own error
-// text either: a schema error, an abort's reason or a bug's message (review 2.3 #3). The
-// model still gets it, to call the tool correctly.
-function forBrowser(chunk: Chunk): Chunk {
-  let result = chunk;
-  if ("providerMetadata" in result) {
-    const { providerMetadata: _dropped, ...rest } = result;
-    result = rest as Chunk;
-  }
+// What the browser gets of the model's chunks: the answer's text and the search steps,
+// nothing else. Not the provider's metadata (Gemini's thought signatures, OpenRouter's
+// reasoning details and upstream provider: kilobytes of opaque data per tool call, for
+// the model's next step on the server; the browser never sends a history back), nor a
+// provider's own citations. Not the chunks a provider may add on its own (files, sources,
+// custom parts, reasoning): an allowlist, so a new provider or SDK version can't add one.
+// Not a failed tool call's own error text either: a schema error, an abort's reason or a
+// bug's message (review 2.3 #3). The model still gets it, to call the tool correctly.
+const FOR_BROWSER = new Set<Chunk["type"]>([
+  "start-step",
+  "finish-step",
+  "text-start",
+  "text-delta",
+  "text-end",
+  "tool-input-start",
+  "tool-input-delta",
+  "tool-input-available",
+  "tool-input-error",
+  "tool-output-available",
+  "tool-output-error",
+]);
+const PROVIDER_FIELDS = new Set(["providerMetadata", "citations"]);
+
+function forBrowser(chunk: Chunk): Chunk | undefined {
+  if (!FOR_BROWSER.has(chunk.type)) return undefined;
+  let result = Object.fromEntries(
+    Object.entries(chunk).filter(([key]) => !PROVIDER_FIELDS.has(key)),
+  ) as Chunk;
   if (result.type === "tool-input-error" || result.type === "tool-output-error") {
     result = { ...result, errorText: SEARCH_FAILED };
   }

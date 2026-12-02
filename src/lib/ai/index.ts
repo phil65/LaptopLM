@@ -19,26 +19,35 @@ import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, type AiEnv } from "@/lib/env";
 
 import { mockModels } from "./mock";
+import { openRouterModels } from "./openrouter";
 import type { Models, Role } from "./types";
 
 export type { Models, Role } from "./types";
+export { openRouterModelId } from "./openrouter";
 
 // Every model call goes through this module: it is the one place where M6 reserves a
 // user's budget before a call and settles it with the call's usage afterwards.
 
-export function createModels(env: AiEnv): Models {
+// Optional `fetch`: the tests check the requests without a network.
+export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {}): Models {
   if (env.AI_MOCK) return mockModels();
-  // The key is passed explicitly: the SDK would otherwise read its own variable
-  // (GOOGLE_GENERATIVE_AI_API_KEY), which env.ts doesn't validate.
-  const google = createGoogle({ apiKey: env.GEMINI_API_KEY });
-  return {
-    language: {
-      chat: google(env.MODEL_CHAT),
-      generate: google(env.MODEL_GENERATE),
-      fast: google(env.MODEL_FAST),
-    },
-    embedding: google.embeddingModel(env.MODEL_EMBEDDING),
-  };
+  // The keys are passed explicitly: the SDKs would otherwise read their own variables
+  // (GOOGLE_GENERATIVE_AI_API_KEY, OPENROUTER_API_KEY) unvalidated.
+  const google = createGoogle({ apiKey: env.GEMINI_API_KEY, fetch: options.fetch });
+  // Embeddings (and speech) stay on Gemini with either provider: the stored vectors are
+  // gemini-embedding-2's, a query must be embedded by the same model.
+  const embedding = google.embeddingModel(env.MODEL_EMBEDDING);
+  if (env.LANGUAGE_PROVIDER === "google") {
+    return {
+      language: {
+        chat: google(env.MODEL_CHAT),
+        generate: google(env.MODEL_GENERATE),
+        fast: google(env.MODEL_FAST),
+      },
+      embedding,
+    };
+  }
+  return { language: openRouterModels(env, options), embedding };
 }
 
 type Signal = { abortSignal?: AbortSignal };
