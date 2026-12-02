@@ -464,7 +464,16 @@ export async function renameSource(
 ): Promise<void> {
   const parsed = sourceTitle.parse(title);
   const existing = await requireSource(userId, id);
-  await getDb().update(source).set({ title: parsed }).where(eq(source.id, existing.id));
+  await getDb().transaction(async (tx) => {
+    await tx.update(source).set({ title: parsed }).where(eq(source.id, existing.id));
+    // A note's source: the note's title is the one shown, and the source's follows it.
+    if (existing.kind === "note") {
+      await tx
+        .update(schema.note)
+        .set({ title: parsed })
+        .where(eq(schema.note.sourceId, existing.id));
+    }
+  });
 }
 
 /** The user's note on a source ("advertorial"); empty removes it. */

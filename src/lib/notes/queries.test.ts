@@ -15,12 +15,17 @@ import {
 } from "@/lib/ingest/notebook-summary";
 import { INGEST, NOTEBOOK_SUMMARY, summarizeWhenSettled } from "@/lib/ingest/queue";
 import type { ClaimedJob } from "@/lib/jobs/queue";
-import { createRegistry } from "@/lib/jobs/registry";
+import { createRegistry, JobError } from "@/lib/jobs/registry";
 import { runJob } from "@/lib/jobs/worker";
 import { NotFoundError } from "@/lib/notebooks/access";
 import { createNotebook } from "@/lib/notebooks/queries";
 import { searchChunks } from "@/lib/search";
-import { addTextSource, sourcesPanel, SourceLimitError } from "@/lib/sources/queries";
+import {
+  addTextSource,
+  renameSource,
+  sourcesPanel,
+  SourceLimitError,
+} from "@/lib/sources/queries";
 
 import {
   AnswerNotFoundError,
@@ -459,6 +464,35 @@ describe("indexing", () => {
     expect((await chunksOf(note.sourceId!)).map((row) => row.text)).toEqual([
       "New obsidian text.",
     ]);
+  });
+});
+
+describe("review findings", () => {
+  test("a run that fails for good after a save leaves the note to the newer job", async () => {
+    const { user, notebook } = await setup();
+    const note = await createNote(user.id, notebook.id, { markdown: "Old gneiss text." });
+    const outcome = await ingest(note.sourceId!, {
+      embed: async () => {
+        await updateNote(user.id, note.id, { markdown: "New schist text." });
+        throw new JobError("Rejected", { retryable: false });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(await sourceRow(note.sourceId)).toMatchObject({
+      status: "queued",
+      error: null,
+    });
+    await ingest(note.sourceId!);
+    expect((await chunksOf(note.sourceId!)).map((row) => row.text)).toEqual([
+      "New schist text.",
+    ]);
+  });
+
+  test("renaming a note's source renames the note", async () => {
+    const { user, notebook } = await setup();
+    const note = await createNote(user.id, notebook.id, { markdown: "x" });
+    await renameSource(user.id, note.sourceId!, "Through the source");
+    expect((await getNote(user.id, note.id)).title).toBe("Through the source");
   });
 });
 
