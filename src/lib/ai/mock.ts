@@ -18,6 +18,7 @@ import {
 } from "@/lib/chat/contract";
 import { pcmToWav, SAMPLE_RATE } from "@/lib/audio/join";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
+import { DATA_TABLE_OUTPUT_NAME } from "@/lib/studio-outputs/data-table-content";
 import { MIND_MAP_OUTPUT_NAME } from "@/lib/studio/mind-map-tree";
 
 import type { Models } from "./types";
@@ -282,10 +283,73 @@ export function mockMindMap(passages: readonly { n: number; text: string }[]) {
   };
 }
 
+// The user's column description in a data table's prompt, between the tags its
+// instructions announce, split at commas, semicolons, line breaks and "and".
+function promptColumns(options: CallOptions): string[] {
+  const system = options.prompt.find((message) => message.role === "system");
+  const boundary =
+    system?.role === "system" ? PASSAGE_TAG.exec(system.content)?.[1] : null;
+  if (!boundary) return [];
+  const block = new RegExp(
+    String.raw`<columns-${boundary}>\s*([\s\S]*?)\s*</columns-${boundary}>`,
+  );
+  for (const message of options.prompt) {
+    if (message.role !== "user") continue;
+    for (const part of message.content) {
+      const match = part.type === "text" ? block.exec(part.text) : null;
+      if (match) {
+        return match[1]!
+          .split(/[,;\n]|\band\b/)
+          .map((name) => name.trim())
+          .filter(Boolean);
+      }
+    }
+  }
+  return [];
+}
+
+const MOCK_TABLE_ROWS = 4;
+// The second column's values: sorted as text they'd go 10, 100, 9; the last row's is
+// missing ("not in the sources").
+const MOCK_TABLE_NUMBERS = ["10", "9", "100", ""];
+
+// A small data table (src/lib/studio-outputs/data-table.ts): the columns the user asked
+// for, four rows, each citing a passage in turn. The first row's first cell is the first
+// passage's beginning, as it is, so a hostile source's text (a CSV formula) reaches the
+// viewer; the second column holds numbers.
+export function mockDataTable(
+  passages: readonly { n: number; text: string }[],
+  columns: readonly string[],
+) {
+  const names = columns.length > 0 ? columns : ["Mock column"];
+  const rows = Array.from({ length: MOCK_TABLE_ROWS }, (_row, row) => {
+    const passage = passages.length > 0 ? passages[row % passages.length]! : null;
+    const sources = passage ? [passage.n] : [];
+    return {
+      cells: names.map((_name, column) => {
+        const value =
+          column === 0
+            ? row === 0 && passage
+              ? passage.text.split("\n")[0]!.slice(0, 80)
+              : `Mock row ${row + 1}`
+            : column === 1
+              ? MOCK_TABLE_NUMBERS[row]!
+              : `Mock cell ${row + 1} ${column + 1}`;
+        return { value, sources: value === "" ? [] : sources };
+      }),
+    };
+  });
+  return { title: "Mock data table", columns: names, rows };
+}
+
 function respond(options: CallOptions, modelId: string): Turn {
   const format = options.responseFormat;
   if (format?.type === "json" && format.name === MIND_MAP_OUTPUT_NAME) {
     return { type: "text", text: JSON.stringify(mockMindMap(promptPassages(options))) };
+  }
+  if (format?.type === "json" && format.name === DATA_TABLE_OUTPUT_NAME) {
+    const table = mockDataTable(promptPassages(options), promptColumns(options));
+    return { type: "text", text: JSON.stringify(table) };
   }
   if (format?.type === "json") {
     const value = format.schema ? mockValue(format.schema) : {};

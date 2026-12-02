@@ -27,7 +27,7 @@ export type StudyDifficulty = "easy" | "medium" | "hard";
 export const LANGUAGES: Record<StudyLanguage, string> = { en: "English", de: "German" };
 
 export type StudyGenerate = <T>(
-  options: GenerateOptions & { schema: z.ZodType<T> },
+  options: GenerateOptions & { schema: z.ZodType<T>; name?: string },
 ) => Promise<T>;
 
 // The jobs' seams for tests: the model call and the context.
@@ -129,6 +129,25 @@ export function plainText(value: unknown, max: number): string {
   return cleanText(plain, max) ?? "";
 }
 
+// A text shows no addresses (an infographic's image, a table's cell): a link or an email
+// address (a source's planted "visit …" included) goes, a Markdown link keeps its text.
+// Not after a letter or digit ("metadata:" is no scheme), but after anything else, an
+// underscore too.
+const LINKS =
+  /(?<![\p{L}\p{N}])(?:[a-z][a-z\d+.-]*:\/\/|www\.|(?:javascript|data|vbscript|mailto|tel):)\S*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
+const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\n]*\)/g;
+
+/**
+ * A plain text without links. Plain first, then without links: emphasis can hide one
+ * from the pattern (`__https://…__`, `https:**//**…`) until it is gone (review 5.6 #1).
+ * Capped last, so a cut can't leave half a link that no longer looks like one.
+ */
+export function linklessText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  const plain = plainText(value.replaceAll(MARKDOWN_LINK, "$1"), max * 4);
+  return cleanText(plain.replaceAll(LINKS, " "), max) ?? "";
+}
+
 /** The cited numbers that name a passage of the context, each once, at most MAX_CITED. */
 export function citedNumbers(
   value: unknown,
@@ -212,6 +231,8 @@ export type StudyCall<Raw, Result> = {
   instructions: string;
   prompt: string;
   schema: z.ZodType<Raw>;
+  // The structured output's name (guidance for providers; the mock answers by it).
+  name?: string;
   // The model's answer as stored, or null when nothing usable is left (asked again).
   finish: (raw: Raw) => Result | null;
   messages: StudyMessages;
@@ -245,6 +266,7 @@ export async function generateStudy<Raw, Result>(
         instructions: call.instructions,
         prompt: call.prompt,
         schema: call.schema,
+        ...(call.name === undefined ? {} : { name: call.name }),
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         abortSignal: AbortSignal.any([signal, AbortSignal.timeout(STUDY_TIMEOUT_MS)]),
       });

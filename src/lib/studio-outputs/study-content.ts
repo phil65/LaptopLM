@@ -63,7 +63,7 @@ export const quizQuestion = z.object({
 export type QuizQuestion = z.infer<typeof quizQuestion>;
 
 // Every number an item cites is one of the content's citations, each listed once.
-function citationsComplete(content: {
+export function citationsComplete(content: {
   citations: StudyCitation[];
   items: { citations: number[] }[];
 }): boolean {

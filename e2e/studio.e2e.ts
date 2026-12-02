@@ -3,9 +3,8 @@ import type { Page } from "@playwright/test";
 import { expect, guestNotebook, test } from "./fixtures";
 
 // The studio panel (task 3.5) through the real server and worker: a report streamed into
-// a note, an output made by its job (the placeholder job, src/lib/studio-outputs/
-// placeholder-job.ts, for types without their own yet: two steps of 2 s with mock
-// models), opened, renamed and deleted, and the cap on outputs in progress.
+// a note, an output made by its job, opened, renamed and deleted, and the cap on outputs
+// in progress.
 
 // Ingestion and the jobs run in the worker, polled every 2 s.
 const WORKER = { timeout: 30_000 };
@@ -79,7 +78,7 @@ test("a report streams into a note; a custom one asks for its format", async ({
   await expect(notes.getByRole("listitem")).toHaveCount(2);
 });
 
-test("an output goes from queued through its job's steps to ready, opens, is renamed and deleted", async ({
+test("an output goes from queued to ready, opens, is renamed and deleted", async ({
   page,
 }) => {
   await guestNotebook(page);
@@ -107,19 +106,20 @@ test("an output goes from queued through its job's steps to ready, opens, is ren
   const list = studio.getByRole("list", { name: "Studio outputs" });
   const row = list.getByRole("listitem");
   await expect(row).toHaveCount(1);
-  // The job's steps as the list polls them, then ready with the job's title.
-  await expect(row).toContainText(/Reading sources…|Writing 1\/2…/, WORKER);
+  // Ready with the job's title (the data table's own job, task 5.8, with the mock
+  // models: too quick for its steps to show; they're the list's, src/app/notebooks/[id]/
+  // studio/data.test.ts).
   await expect(row).toContainText("Mock data table", WORKER);
   await expect(row).toContainText("Data table · 1 source");
 
-  // Opened: the fallback viewer, with the job's file.
+  // Opened: its viewer, with the asked columns.
   await row.getByRole("button", { name: "Mock data table", exact: true }).click();
   const view = studio.getByRole("article", { name: "Mock data table" });
-  await expect(view).toContainText("has no viewer here yet");
-  const file = view.getByRole("link", { name: /^Image/ });
-  const response = await page.request.get((await file.getAttribute("href"))!);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("image/png");
+  await expect(view.getByRole("columnheader")).toHaveText([
+    "Plate",
+    "speed",
+    "direction",
+  ]);
   await studio.getByRole("button", { name: "Back to studio" }).click();
 
   await row.getByRole("button", { name: "Actions for Mock data table" }).click();

@@ -10,7 +10,6 @@ import {
 } from "@/lib/ai";
 import { InvalidImageError, isImageRefusal } from "@/lib/ai/image";
 import type { ChatCitation } from "@/lib/db/schema";
-import { cleanText } from "@/lib/ingest/extract/meta";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { JobError } from "@/lib/jobs/registry";
 import { buildStudioContext, type StudioContext } from "@/lib/studio/context";
@@ -41,7 +40,7 @@ import {
   generateStudy,
   LANGUAGES,
   languageRule,
-  plainText,
+  linklessText,
   sourceRules,
   studyOptions,
   studyPrompt,
@@ -142,21 +141,6 @@ export function briefInstructions(options: {
   ].join(" ");
 }
 
-// An infographic shows no addresses: a link or an email address in a text (a source's
-// planted "visit …" included) goes before it reaches the image. Not after a letter or
-// digit ("metadata:" is no scheme), but after anything else, an underscore too.
-const LINKS =
-  /(?<![\p{L}\p{N}])(?:[a-z][a-z\d+.-]*:\/\/|www\.|(?:javascript|data|vbscript|mailto|tel):)\S*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
-
-// Plain first, then without links: emphasis can hide one from the pattern
-// (`__https://…__`, `https:**//**…`) until it is gone (review 5.6 #1). Capped last, so a
-// cut can't leave half a link that no longer looks like one.
-function briefText(value: unknown, max: number): string {
-  if (typeof value !== "string") return "";
-  const plain = plainText(value, max * 4);
-  return cleanText(plain.replaceAll(LINKS, " "), max) ?? "";
-}
-
 /**
  * The model's brief as stored: texts plain, capped and without links, facts without a
  * figure or a label (or that repeat another) dropped, citations checked; at most
@@ -171,8 +155,8 @@ export function finishBrief(
   const facts: InfographicFact[] = [];
   for (const item of Array.isArray(raw.facts) ? raw.facts : []) {
     if (facts.length === options.count) break;
-    const figure = briefText(item?.figure, MAX_FIGURE);
-    const label = briefText(item?.label, MAX_FACT_LABEL);
+    const figure = linklessText(item?.figure, MAX_FIGURE);
+    const label = linklessText(item?.label, MAX_FACT_LABEL);
     if (figure === "" || label === "") continue;
     // "40 %" and "40%" are the same figure.
     const key = `${figure.replaceAll(/\s+/g, "").toLowerCase()}|${normalized(label)}`;
@@ -181,7 +165,7 @@ export function finishBrief(
     facts.push({
       figure,
       label,
-      detail: briefText(item?.detail, MAX_FACT_DETAIL),
+      detail: linklessText(item?.detail, MAX_FACT_DETAIL),
       citations: citedNumbers(item?.sources, passages),
     });
   }
@@ -191,7 +175,7 @@ export function finishBrief(
     : "grid";
   return {
     title:
-      briefText(raw.title, MAX_INFOGRAPHIC_TITLE) || FALLBACK_TITLES[options.language],
+      linklessText(raw.title, MAX_INFOGRAPHIC_TITLE) || FALLBACK_TITLES[options.language],
     facts,
     layout,
     citations: citationsOf(facts, passages),
