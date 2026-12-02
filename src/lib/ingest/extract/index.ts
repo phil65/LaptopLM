@@ -25,6 +25,7 @@ import {
   cleanMeta,
   firstText,
 } from "./meta";
+import { cleanConvertedText } from "./converted-text";
 import { decodeText, normalizeText } from "./text";
 import { documentTitle, earlyTitle } from "./title";
 import type { Fetcher } from "./url";
@@ -232,18 +233,16 @@ async function convertBytes(
   } finally {
     labelsDone.abort();
   }
+  // Image placeholders out, LaTeX's accents composed (exploration F8).
+  const markdown = cleanConvertedText(document.markdown);
   return {
-    markdown: document.markdown,
+    markdown,
     meta: {
       // An empty /Title doesn't hide the heading.
-      title: firstText(
-        MAX_TITLE,
-        documentTitle(document.title),
-        earlyTitle(document.markdown),
-      ),
+      title: firstText(MAX_TITLE, documentTitle(document.title), earlyTitle(markdown)),
       author: document.author,
       publishedAt: document.created,
-      pageCount: converter === "docling" ? pageCountOf(document.markdown) : null,
+      pageCount: converter === "docling" ? pageCountOf(markdown) : null,
     },
     extraction: `docler:${document.converter}`,
     ...(pageLabels ? { pageLabels } : {}),

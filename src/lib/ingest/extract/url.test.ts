@@ -205,6 +205,19 @@ describe("htmlToMarkdown: a `!` before a link (review 1)", () => {
   });
 });
 
+describe("htmlToMarkdown: a wiki's chrome (exploration F8)", () => {
+  test("[edit] links and reference marks go, the text stays", () => {
+    const { markdown } = htmlToMarkdown(
+      `<html><body><article>${PROSE}<h2><span class="mw-headline">History</span><span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="/edit">edit</a><span class="mw-editsection-bracket">]</span></span></h2><p>Built in 1810.<sup class="reference" id="cite_ref-26"><a href="#cite_note-26">[26]</a></sup> Still standing.</p>${PROSE}</article></body></html>`,
+      "https://en.wikipedia.org/wiki/Bell_Rock_Lighthouse",
+    );
+    expect(markdown).toContain("History");
+    expect(markdown).toContain("Built in 1810. Still standing.");
+    expect(markdown).not.toContain("edit");
+    expect(markdown).not.toContain("26");
+  });
+});
+
 describe("htmlToMarkdown: size and depth (review 3)", () => {
   test(`more than ${MAX_DEPTH} levels: refused at once, not retried`, () => {
     const started = performance.now();

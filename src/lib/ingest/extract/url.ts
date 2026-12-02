@@ -200,6 +200,9 @@ const REMOVED = [
   "svg",
 ].join(", ");
 
+// A wiki's editing and citation chrome inside the article (MediaWiki's classes).
+const PAGE_NOISE = [".mw-editsection", "sup.reference", "sup.noprint"].join(", ");
+
 function createTurndown(base: string): TurndownService {
   const firstRows = new WeakMap<Node, Node | null>();
   const service = new TurndownService({
@@ -367,6 +370,11 @@ function convert(html: string, pageUrl: string): HtmlExtraction {
   const base = linkTarget(baseHref ?? null, pageUrl) ?? pageUrl;
   const lang = document.documentElement?.getAttribute("lang");
 
+  // Wikipedia's "[edit]" links and reference marks ("[26]"), which the passages would
+  // show (exploration F8). Before Readability: it drops the classes that name them.
+  for (const element of Array.from(document.querySelectorAll(PAGE_NOISE))) {
+    element.remove();
+  }
   // The element itself, not its HTML: Turndown reads the DOM, nothing is parsed twice.
   const article = new Readability<Element>(document as unknown as Document, {
     serializer: (node) => node as unknown as Element,
