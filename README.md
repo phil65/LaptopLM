@@ -134,6 +134,8 @@ for `/api/health` to report the new commit. Secrets live in the server's `.env`
 
 ## How this was built
 
+All five diagrams on one page: [`docs/diagrams/index.html`](docs/diagrams/index.html) (open it locally; GitHub shows HTML as source).
+
 ![How it was built: owner, coordinator, implementers in worktrees, Gemini review, checks, merge, deploy](docs/diagrams/how-it-was-built.svg)
 
 The owner talked only to the **coordinator**, a Claude Code session (Opus 5.5,
