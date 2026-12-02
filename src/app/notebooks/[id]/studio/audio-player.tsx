@@ -60,7 +60,8 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   const play = useCallback((next: Track) => {
     const element = audio.current;
     if (!element) return;
-    if (loaded.current?.src !== next.src) {
+    // Another track, or this one after it failed (offline for a moment): load it anew.
+    if (loaded.current?.src !== next.src || element.error !== null) {
       element.src = next.src;
       setFailed(false);
     }
@@ -69,7 +70,8 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     element.play().catch((error: unknown) => {
       // A pause or another track before playback started: nothing to show.
       if (error instanceof DOMException && error.name === "AbortError") return;
-      setFailed(true);
+      // A late answer for a track that is no longer the loaded one isn't this one's.
+      if (loaded.current?.src === next.src) setFailed(true);
     });
   }, []);
 
@@ -95,6 +97,8 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     return () => {
       element?.pause();
       element?.removeAttribute("src");
+      // Without a load the element keeps its request open (the HTML loading algorithm).
+      element?.load();
     };
   }, []);
 
@@ -144,6 +148,7 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
           preload="metadata"
           className="h-10 w-full"
           onPlay={() => setPlaying(true)}
+          onPlaying={() => setFailed(false)}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
           onError={() => {

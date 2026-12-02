@@ -34,6 +34,11 @@ export const MESSAGES = {
 // about halves the wait. More would only run into the TTS rate limits (a few requests a
 // minute on Gemini's lower tiers) and pay for parts a failed sibling then throws away.
 export const RECORDING_CONCURRENCY = 2;
+// What a job costs at most: the script call (two attempts, ./generate-script.ts) and one
+// TTS call per part (two to three parts, each with the SDK's retries); a failure the job
+// retries (STUDIO_MAX_ATTEMPTS, 2) does all of it once more, the parts recorded before
+// included: they live only in this run. Keeping them across attempts would need stored
+// intermediates; with M6's budget it may be worth it.
 
 export type AudioDeps = {
   buildContext?: (notebookId: string) => Promise<StudioContext>;
@@ -84,12 +89,18 @@ export function audioRun(deps: AudioDeps = {}): StudioRun {
     const parts = splitScript(script);
     const total = parts.length;
     let done = 0;
-    // One progress write after the other, in the order the parts start: two parts
-    // starting together must not leave "part 1" over "part 2".
+    // The highest part started: with two at once, the step names the later one.
+    let started = 0;
+    // One progress write after the other, as parts start and finish: two parts starting
+    // together must not leave "part 1" over "part 2". None after a sibling failed.
     let reported = Promise.resolve();
-    const report = (step: string) => {
+    const report = (partSignal: AbortSignal) => {
+      const step = STEPS.recording(started, total);
       const counts = { done, total };
-      reported = reported.then(() => progress(step, counts));
+      reported = reported.then(() => {
+        partSignal.throwIfAborted();
+        return progress(step, counts);
+      });
       return reported;
     };
     const wavs = await inOrder(
@@ -97,11 +108,14 @@ export function audioRun(deps: AudioDeps = {}): StudioRun {
       concurrency,
       signal,
       async (part, index, partSignal) => {
-        await report(STEPS.recording(index + 1, total));
+        started = Math.max(started, index + 1);
+        await report(partSignal);
         // A sibling may have failed while this part's progress was written.
         partSignal.throwIfAborted();
         const wav = await speak(part, { format, language, signal: partSignal });
         done++;
+        // The bar moves as parts finish, not only as they start.
+        if (done < total) await report(partSignal);
         return wav;
       },
     );

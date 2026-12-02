@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { APICallError } from "ai";
+import { APICallError, NoSpeechGeneratedError } from "ai";
 
 import type { SpeechOptions } from "@/lib/ai";
 import { JobError } from "@/lib/jobs/registry";
@@ -27,6 +27,12 @@ function recording(answer: Uint8Array | Error = new Uint8Array([1, 2])) {
   };
   return { calls, speak };
 }
+
+// What generateSpeech throws for an answer without audio.
+const empty = () =>
+  new NoSpeechGeneratedError({
+    responses: [{ timestamp: new Date(0), modelId: "tts", headers: undefined }],
+  });
 
 function apiError(statusCode: number, message = "nope") {
   return new APICallError({
@@ -160,5 +166,33 @@ describe("speakPart", () => {
       { speak },
     ).catch((caught: unknown) => caught);
     expect(error).toBe(reason);
+  });
+
+  test("an answer without audio is asked for once more, then refused for good", async () => {
+    let calls = 0;
+    const once: Speak = async () => {
+      calls++;
+      if (calls === 1) throw empty();
+      return { audio: new Uint8Array([7]) };
+    };
+    const options = { format: "deep-dive" as const, language: "en" as const };
+    expect(
+      await speakPart(part, { ...options, signal: signal() }, { speak: once }),
+    ).toEqual(new Uint8Array([7]));
+    expect(calls).toBe(2);
+
+    calls = 0;
+    const never: Speak = async () => {
+      calls++;
+      throw empty();
+    };
+    const error = await speakPart(
+      part,
+      { ...options, signal: signal() },
+      { speak: never },
+    ).catch((caught: unknown) => caught);
+    expect(calls).toBe(2);
+    expect(error).toBeInstanceOf(JobError);
+    expect(error).toMatchObject({ message: MESSAGES.rejected, retryable: false });
   });
 });

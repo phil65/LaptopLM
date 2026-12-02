@@ -1,7 +1,10 @@
 import "server-only";
 
+import { NoSpeechGeneratedError } from "ai";
+
 import { generateSpeech, type SpeechOptions } from "@/lib/ai";
 import { modelFailure } from "@/lib/ingest/model-failure";
+import { JobError } from "@/lib/jobs/registry";
 
 import type { AudioFormat, AudioLanguage } from "./options";
 import type { ScriptPart, Speaker } from "./script";
@@ -30,13 +33,19 @@ const FORMAT_STYLES: Record<AudioFormat, string> = {
 const LANGUAGE_CODES: Record<AudioLanguage, string> = { en: "en-US", de: "de-DE" };
 
 // A part is three to four minutes of speech at most (./script.ts); Gemini takes about a
-// minute for that (measured, task 4.2). Generous: a slow call costs only time, a cut one
-// costs the call.
-export const SPEECH_TIMEOUT_MS = 180_000;
+// minute for that (measured, task 4.2). One deadline for the call and the SDK's retries
+// (they share the signal): room for each of the three attempts to take two minutes. A
+// slow call costs only time, a cut one costs the call.
+export const SPEECH_TIMEOUT_MS = 360_000;
 // The SDK's own retries of a call that failed with a rate limit or a server error (with
 // backoff); a refused call costs nothing, so the default stays. The job's retry comes
 // after.
 const SPEECH_RETRIES = 2;
+// An answer without audio (Gemini's TTS sometimes answers with nothing, and a safety
+// block looks the same): this part is asked once more before the job gives up on it.
+// Not retried as a job: that would write the script and record every part again for
+// what most likely fails again.
+const EMPTY_ANSWER_ATTEMPTS = 2;
 
 export const MESSAGES = {
   busy: "Recording the audio overview failed, try again.",
@@ -101,14 +110,22 @@ export async function speakPart(
 ): Promise<Uint8Array> {
   const { signal } = options;
   const speak = deps.speak ?? generateSpeech;
-  try {
-    const { audio } = await speak({
-      ...speechRequest(part, options),
-      abortSignal: AbortSignal.any([signal, AbortSignal.timeout(SPEECH_TIMEOUT_MS)]),
-    });
-    signal.throwIfAborted();
-    return audio;
-  } catch (error) {
-    throw modelFailure(error, MESSAGES, signal);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- a retry waits for the empty answer
+      const { audio } = await speak({
+        ...speechRequest(part, options),
+        abortSignal: AbortSignal.any([signal, AbortSignal.timeout(SPEECH_TIMEOUT_MS)]),
+      });
+      signal.throwIfAborted();
+      return audio;
+    } catch (error) {
+      if (!signal.aborted && NoSpeechGeneratedError.isInstance(error)) {
+        if (attempt < EMPTY_ANSWER_ATTEMPTS) continue;
+        console.warn("The speech model answered twice without audio", error);
+        throw new JobError(MESSAGES.rejected, { retryable: false, cause: error });
+      }
+      throw modelFailure(error, MESSAGES, signal);
+    }
   }
 }

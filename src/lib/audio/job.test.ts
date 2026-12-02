@@ -224,6 +224,36 @@ describe("the audio overview's job", () => {
     });
   });
 
+  // Review 4.3 #6: with two at once, the bar stood at 0 until the mixing.
+  test("two parts at once: progress moves as a part finishes", async () => {
+    const { storage } = roots.fresh();
+    const { output } = await queued();
+    const parts = script(2);
+    const seen: (schema.StudioOutputProgress | null)[] = [];
+    let call = 0;
+    const definition = audioJob(
+      {
+        buildContext: async () => context(),
+        generateScript: async () => parts,
+        speak: async () => {
+          call++;
+          if (call === 2) return wav(0.3);
+          // The first part is still recording when the second is done.
+          await sleep(150);
+          seen.push((await outputRow(output.id))!.progress);
+          return wav(0.3);
+        },
+        join: async () => ({
+          mp3: new Uint8Array([0x49, 0x44, 0x33]),
+          durationSeconds: 1,
+        }),
+      },
+      { storage },
+    );
+    expect(await runOnce(output.id, definition)).toBe("done");
+    expect(seen).toEqual([{ step: "Recording part 2 of 2", done: 1, total: 2 }]);
+  });
+
   test("no ticked source any more, or too long even as summaries: failed, not retried", async () => {
     for (const [built, message] of [
       [
