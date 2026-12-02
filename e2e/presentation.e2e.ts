@@ -1,0 +1,107 @@
+import { accessSync, constants } from "node:fs";
+
+import type { Page } from "@playwright/test";
+
+import { expect, guestNotebook, test } from "./fixtures";
+
+// The presentation (task 5.4) through the panel, the real worker and marp-cli: the mock
+// models' small deck (a title slide and three content slides), rendered in Chromium, shown
+// slide by slide, with its PDF and PPTX. The worker needs a Chromium (the paths
+// src/lib/presentation/render.ts tries): without one this test is skipped, and says so.
+
+const BROWSERS = [
+  process.env.CHROME_PATH,
+  "/usr/bin/chromium-headless-shell",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/google-chrome",
+];
+const hasChromium = BROWSERS.some((path) => {
+  if (!path) return false;
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+// The model call and three marp-cli runs (a few seconds each) in the worker.
+const WORKER = { timeout: 60_000 };
+
+async function addTextSource(page: Page, title: string) {
+  const sources = page.getByRole("region", { name: "Sources" });
+  await sources.getByRole("button", { name: "Add sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add sources" });
+  await dialog.getByRole("tab", { name: "Text" }).click();
+  await dialog.getByLabel("Title (optional)").fill(title);
+  await dialog
+    .getByRole("textbox", { name: "Text", exact: true })
+    .fill("The lithosphere is broken into plates that move over the mantle.");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const row = sources.getByRole("listitem").filter({ hasText: title });
+  await expect(row.getByRole("checkbox", { name: `Use ${title}` })).toBeEnabled({
+    timeout: 30_000,
+  });
+}
+
+test("a presentation is rendered, shown slide by slide, and downloads as PDF and PPTX", async ({
+  page,
+}) => {
+  test.skip(!hasChromium, "No Chromium for marp-cli (set CHROME_PATH or install one)");
+  test.setTimeout(120_000);
+  await guestNotebook(page);
+  await addTextSource(page, "Plate tectonics");
+  const studio = page.getByRole("region", { name: "Studio" });
+  await studio
+    .getByRole("group", { name: "Create" })
+    .getByRole("button", { name: "Presentation" })
+    .click();
+
+  const row = studio.getByRole("list", { name: "Studio outputs" }).getByRole("listitem");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Mock title", WORKER);
+  await row.getByRole("button", { name: "Mock title", exact: true }).click();
+
+  const viewer = studio.getByRole("region", { name: "Presentation" });
+  await expect(viewer.getByText("Slide 1 of 4")).toBeVisible();
+  const slide = viewer.getByRole("button", { name: /^Slide 1 of 4: Mock title/ });
+  const image = slide.getByRole("img");
+  await expect(image).toHaveJSProperty("complete", true);
+  expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1920);
+  await expect(viewer.getByText("Mock intro")).toBeVisible();
+
+  // The arrow keys, a thumbnail, a click on the slide.
+  await slide.press("ArrowRight");
+  await expect(viewer.getByText("Slide 2 of 4")).toBeVisible();
+  await viewer.getByRole("button", { name: /^Slide 2 of 4/ }).press("End");
+  await expect(viewer.getByText("Slide 4 of 4")).toBeVisible();
+  const thumbnails = viewer.getByRole("list", { name: "Slides" }).getByRole("button");
+  await expect(thumbnails).toHaveCount(4);
+  await thumbnails.nth(1).click();
+  await expect(thumbnails.nth(1)).toHaveAttribute("aria-current", "true");
+  await viewer.getByRole("button", { name: /^Slide 2 of 4/ }).click();
+  await expect(viewer.getByText("Slide 3 of 4")).toBeVisible();
+  await expect(viewer.getByText("Plate tectonics")).toBeVisible();
+
+  // The files through the owner-checked route.
+  for (const [name, type, magic] of [
+    ["PDF", "application/pdf", "%PDF-"],
+    [
+      "PowerPoint",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "PK",
+    ],
+  ] as const) {
+    const href = await viewer.getByRole("link", { name }).getAttribute("href");
+    const response = await page.request.get(href!);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toBe(type);
+    expect(response.headers()["content-disposition"]).toMatch(/^attachment/);
+    expect((await response.body()).subarray(0, magic.length).toString("latin1")).toBe(
+      magic,
+    );
+  }
+});
