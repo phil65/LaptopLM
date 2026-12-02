@@ -6,8 +6,7 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-02, after the M7 security fixes (`431131f`); README and
-diagrams (7.4, 7.6) on the branch `m7-readme`.
+Last updated: 2026-12-02 14:00 CET, at the feature freeze (`59da863`, live as `e1a81ee` + docs).
 
 ## Where things stand
 
@@ -20,7 +19,9 @@ diagrams (7.4, 7.6) on the branch `m7-readme`.
 | M4 audio overview | Done: 4.1 to 4.4, E2E through the panel; live check: 3.8 min Deep Dive in 135 s, about $0.07 |
 | M5 more studio outputs | Done: 5.1 to 5.6 (mind map, quiz, flashcards, presentation with Marp + Chromium, video overview, infographic via OpenRouter at ~$0.05/image), 5.8 data table |
 | M6 limits, examples, polish | Done: 6.1 + 6.2 budget and quotas (since M7: `DAILY_BUDGET_USD` default 10, all guests together 4, each guest $1/day), daily caps for audio, video, infographic and presentation, 6.3 example notebooks, 6.4 polish, 6.5 job housekeeping |
-| M7 security review and hand-off | 7.1 security review and 7.2 its fixes done (four groups: `docs/reviews/2026-12-02-m7-security-*.md`, reports in `docs/reviews/security/`); 7.4 README and 7.6 diagrams (`docs/diagrams/`) on `m7-readme`; 7.3, 7.5 open |
+| M7 security review and hand-off | Done: 7.1 security review (four Opus reviewers, four Gemini audits) and 7.2 its fixes (`docs/reviews/2026-12-02-m7-security-*.md`, reports in `docs/reviews/security/`), a final review of the code since (`docs/reviews/security/final-review.md`: no findings); 7.3 live check with printed page labels and 7.5 exploratory test (both passed; fixes in `docs/reviews/2026-12-02-m7-exploration-fixes.md`); 7.4 README; 7.6 diagrams and the cost page on GitHub Pages (https://phil65.github.io/LaptopLM/, only `docs/diagrams/` is published) |
+| M8 more source types (owner, 2026-12-02) | Done: 8.1 discover sources (web search via OpenRouter, ~$0.004 a search), 8.2 YouTube (captions, else Gemini reads the video in 10-minute pieces; recitation refusals come in as notes), 8.3 audio files (transcribed, cited by time); plus a last batch: usage indicator, audio speed and transcript seeking, Configure chat, copy, notes export, notebook search |
+| Freeze | Feature freeze at `e1a81ee`: GitHub issues #1 to #5 fixed and closed. Left for the owner: `/security-review` in a LaptopLM session (commands in the coordinator's last message), the Loom video, the reply. A2UI and share links were considered and skipped |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
