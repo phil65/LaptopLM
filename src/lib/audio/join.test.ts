@@ -207,6 +207,13 @@ describe("pcmToWav", () => {
   });
 });
 
+// ffprobe's MP3 duration counts the encoder's delay and padding in some versions
+// (7.1 on the CI runner: up to ~65 ms more), not in others (8.0); the sample counts
+// below check the exact length.
+function expectSeconds(actual: number, expected: number) {
+  expect(Math.abs(actual - expected)).toBeLessThan(0.1);
+}
+
 describe("joinToMp3", () => {
   const lengths = [1.2, 2.5, 0.7];
 
@@ -216,7 +223,7 @@ describe("joinToMp3", () => {
     const { mp3, durationSeconds } = await joinToMp3(parts);
 
     const total = lengths.reduce((a, b) => a + b, 0);
-    expect(durationSeconds).toBeCloseTo(total, 1);
+    expectSeconds(durationSeconds, total);
     // An ID3v2 tag (ffmpeg's encoder note) or straight an MP3 frame sync.
     const id3 = new TextDecoder().decode(mp3.subarray(0, 3)) === "ID3";
     expect(id3 || (mp3[0] === 0xff && (mp3[1]! & 0xe0) === 0xe0)).toBe(true);
@@ -226,7 +233,7 @@ describe("joinToMp3", () => {
     const info = probe(path);
     expect(info.codec).toBe("mp3");
     expect(info.rate).toBe(SAMPLE_RATE);
-    expect(info.duration).toBeCloseTo(total, 1);
+    expectSeconds(info.duration, total);
 
     // Decoded, the samples add up to the parts' samples: no header became audio (each
     // would add 22 samples and, read as samples, values far above the sine's peak).
@@ -248,7 +255,7 @@ describe("joinToMp3", () => {
       withManifest(sineWav(1, 440)),
       withManifest(sineWav(1, 660)),
     ]);
-    expect(durationSeconds).toBeCloseTo(2, 1);
+    expectSeconds(durationSeconds, 2);
     const pcm = decode(mp3);
     // 7.6 KB read as audio would be 3,800 samples of near full scale (0x7f7f).
     expect(Math.abs(pcm.length - 2 * SAMPLE_RATE)).toBeLessThan(1152);
@@ -259,7 +266,7 @@ describe("joinToMp3", () => {
 
   test("a single part works", async () => {
     const { durationSeconds } = await joinToMp3([sineWav(1, 440)]);
-    expect(durationSeconds).toBeCloseTo(1, 1);
+    expectSeconds(durationSeconds, 1);
   });
 
   test("refuses no parts and non-WAV parts before starting ffmpeg", async () => {
