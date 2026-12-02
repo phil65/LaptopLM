@@ -139,15 +139,28 @@ export function urlTitle(url: string): string {
   }
 }
 
+// A file name a person wrote reads as a title ("Plate tectonics.pdf", "Notes.pdf"); one
+// a system made doesn't ("guide-definition.pdf", "OJ_L_202401689_EN_TXT.pdf",
+// "2401.12345v2.pdf"): no spaces, and words joined by - or _, or a long number.
+export function isMachineFileName(title: string): boolean {
+  const stem = title.trim().replace(/\.[a-z0-9]{2,5}$/i, "");
+  if (stem === "" || /\s/.test(stem)) return false;
+  return /[-_]/.test(stem) || /\d{4,}/.test(stem);
+}
+
 // The owner's decision: an upload keeps its file name (what the user knows it by) unless
-// that is generic; a page gets its own title; pasted text keeps the user's.
+// that is generic or machine-made (task 6.4), when the document's own title (a PDF's
+// metadata, else its first heading: extract/index.ts) reads better; a page gets its own
+// title; pasted text keeps the user's.
 export function titleFor(
   row: Pick<Source, "kind" | "title" | "originalUrl">,
   meta: ExtractionMeta,
 ): string {
   switch (row.kind) {
     case "file":
-      return isGenericFileTitle(row.title) && meta.title ? meta.title : row.title;
+      return meta.title && (isGenericFileTitle(row.title) || isMachineFileName(row.title))
+        ? meta.title
+        : row.title;
     case "url":
       return meta.title ?? urlTitle(meta.finalUrl ?? row.originalUrl ?? "");
     default:
@@ -376,8 +389,8 @@ export function createIngestJob(deps: IngestDeps = {}) {
           .set({
             status: "ready",
             error: null,
-            // From the title as it is now: a rename while the job ran stays.
-            title: titleFor({ ...row, title: locked.title }, meta),
+            // A rename while the job ran stays, whatever it looks like.
+            title: locked.title === row.title ? title : locked.title,
             finalUrl: meta.finalUrl,
             site: meta.site,
             author: meta.author,

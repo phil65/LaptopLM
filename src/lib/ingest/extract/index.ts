@@ -194,7 +194,11 @@ async function convertBytes(
     markdown: document.markdown,
     meta: {
       // An empty /Title doesn't hide the heading.
-      title: firstText(MAX_TITLE, document.title, firstHeading(document.markdown)),
+      title: firstText(
+        MAX_TITLE,
+        documentTitle(document.title),
+        documentTitle(firstHeading(document.markdown)),
+      ),
       author: document.author,
       publishedAt: document.created,
       pageCount: converter === "docling" ? pageCountOf(document.markdown) : null,
@@ -226,6 +230,26 @@ function finish(
     }),
     ...(converted.pageLabels ? { pageLabels: converted.pageLabels } : {}),
   };
+}
+
+// What a document says its title is, unless that says nothing: an editor's or a
+// converter's placeholder ("Microsoft Word - report.docx", "PowerPoint Presentation"),
+// a file name, or a section heading that happens to come first ("Abstract", "Contents").
+const PLACEHOLDER_TITLE =
+  /^(?:microsoft (?:word|powerpoint|excel)\b|powerpoint presentation$|presentation\d*$|slide \d+$|untitled\b)/i;
+const SECTION_TITLE =
+  /^(?:\d+(?:\.\d+)*\.?\s+)?(?:abstract|(?:table of )?contents|introduction|(?:executive )?summary|preface|foreword|acknowledge?ments?|overview)$/i;
+const FILE_NAME = /^\S+\.(?:pdf|docx?|pptx?|xlsx?|odt|rtf|txt|md)$/i;
+
+export function documentTitle(candidate: string | null | undefined): string | null {
+  if (typeof candidate !== "string") return null;
+  // A heading's emphasis isn't part of its text.
+  const text = candidate.replaceAll(/^[\s#*_`]+|[\s*_`]+$/g, "");
+  if ((text.match(/\p{L}/gu)?.length ?? 0) < 2) return null;
+  if (PLACEHOLDER_TITLE.test(text) || SECTION_TITLE.test(text) || FILE_NAME.test(text)) {
+    return null;
+  }
+  return text;
 }
 
 // A converted document without a title of its own: its first heading (docling writes

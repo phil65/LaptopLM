@@ -108,8 +108,8 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // The room the bar takes at the bottom of the window, for the page to keep free
-  // (PLAYER_SPACE): the notebook's frame ends above it on wide screens, a spacer after the
-  // content does on phones, so the bar never covers a column's last rows.
+  // (PLAYER_SPACE): the notebook's frame ends above it, so the bar never covers a
+  // column's last rows (or, on phones, the chat's prompt box).
   const shown = track !== null;
   useEffect(() => {
     const element = bar.current;
@@ -141,7 +141,6 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   return (
     <PlayerContext value={value}>
       {children}
-      {track && <div aria-hidden className="h-(--audio-player-space) lg:hidden" />}
       <section
         ref={bar}
         aria-label="Audio player"

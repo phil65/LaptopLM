@@ -85,10 +85,11 @@ test("an output goes from queued to ready, opens, is renamed and deleted", async
   const { studio } = panels(page);
   const create = studio.getByRole("group", { name: "Create" });
 
-  // Nothing ticked yet: nothing to make it from.
-  await expect(studio.getByText("Tick at least one ready source")).toBeVisible();
+  // No sources yet: nothing to make it from.
+  await expect(studio.getByText("Add a source to create studio outputs")).toBeVisible();
   await expect(create.getByRole("button", { name: "Quiz" })).toBeDisabled();
   await addTextSource(page, "Plate tectonics");
+  await expect(studio.getByText("Add a source to create studio outputs")).toBeHidden();
   await expect(studio.getByText("Tick at least one ready source")).toBeHidden();
 
   // A data table needs its columns: the tile opens "Customize", which checks them.

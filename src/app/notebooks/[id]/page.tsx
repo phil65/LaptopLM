@@ -18,10 +18,12 @@ import { quotasFor } from "@/lib/usage/limits";
 import { ChatPanel } from "./chat-panel";
 import { ExampleHeader } from "./example-header";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
+import { PANEL_CLASS, PanelHeader } from "./panel";
 import { SourcesPanel } from "./sources/sources-panel";
 import { NotebookWorkspace } from "./sources/workspace";
 import { AudioPlayerProvider } from "./studio/audio-player";
 import { StudioPanel } from "./studio/studio-panel";
+import { WorkspaceColumns, WorkspaceLayout } from "./workspace-layout";
 
 export const metadata: Metadata = { title: "Notebook · LaptopLM" };
 
@@ -126,10 +128,9 @@ async function LoadedChat({
   return <ChatPanel initialMessages={messages} />;
 }
 
-// Desktop first: three columns from lg (sources and studio a quarter each); narrower,
-// they stack and the page scrolls. M5 turns them into tabs on phones. From lg the frame
-// is the viewport's height (min-h-0: a flex item is at least as tall as its content), and
-// so is the grid's one row, so each column scrolls inside itself.
+// The frame is the viewport's height (above the audio player's bar, when it's shown:
+// ./studio/audio-player.tsx), and so is the grid's one row, so each column scrolls inside
+// itself. The columns' layout (collapsible from lg, tabs narrower) is ./workspace-layout.
 function Workspace({
   header,
   sources,
@@ -142,38 +143,57 @@ function Workspace({
   studio: ReactNode;
 }) {
   return (
-    // Above the audio player's bar, when it's shown (./studio/audio-player.tsx).
-    <div className="flex flex-1 flex-col lg:h-[calc(100dvh-var(--audio-player-space,0px))] lg:min-h-0 lg:flex-none">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
-        <Button variant="ghost" size="icon" asChild className="shrink-0 rounded-full">
-          <Link href="/" aria-label="Back to notebooks">
-            <ArrowLeft />
-          </Link>
-        </Button>
-        {header}
-      </header>
-      <main className="grid flex-1 gap-3 px-3 pb-3 sm:px-4 sm:pb-4 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
-        {sources}
-        {chat}
-        {studio}
-      </main>
-    </div>
+    <WorkspaceLayout>
+      <div className="flex h-[calc(100dvh-var(--audio-player-space,0px))] min-h-0 flex-none flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
+          <Button variant="ghost" size="icon" asChild className="shrink-0 rounded-full">
+            <Link href="/" aria-label="Back to notebooks">
+              <ArrowLeft />
+            </Link>
+          </Button>
+          {header}
+        </header>
+        <WorkspaceColumns sources={sources} chat={chat} studio={studio} />
+      </div>
+    </WorkspaceLayout>
   );
 }
 
-// The loading frame's columns: the same card, its content still coming.
-function PanelSkeleton({ title }: { title: string }) {
+// The loading frame's columns: the same cards, the shapes of what's coming in them
+// (buttons and rows, the summary and the prompt box, the studio's tiles), so nothing
+// jumps when it arrives.
+function PanelSkeleton({ title }: { title: "Sources" | "Chat" | "Studio" }) {
   return (
-    <section
-      aria-label={title}
-      className="flex min-h-64 min-w-0 flex-col rounded-3xl border bg-card"
-    >
-      <h2 className="border-b px-5 py-3 text-sm font-medium">{title}</h2>
-      <div className="grid gap-3 p-5">
-        <Skeleton className="h-9 w-full rounded-full" />
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-4 w-2/3" />
-      </div>
+    <section aria-label={title} aria-busy="true" className={PANEL_CLASS}>
+      <PanelHeader title={title} />
+      {title === "Sources" ? (
+        <div className="grid gap-3 p-4">
+          <div className="grid grid-cols-2 gap-2">
+            <Skeleton className="h-9 rounded-full" />
+            <Skeleton className="h-9 rounded-full" />
+          </div>
+          {Array.from({ length: 4 }, (_, index) => (
+            <Skeleton key={index} className="h-8 w-full rounded-lg" />
+          ))}
+        </div>
+      ) : title === "Chat" ? (
+        <>
+          <div className="mx-auto grid w-full max-w-2xl flex-1 content-start gap-3 px-5 py-6 sm:px-8">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-11/12" />
+            <Skeleton className="h-4 w-4/5" />
+          </div>
+          <div className="border-t px-4 py-3 sm:px-6">
+            <Skeleton className="mx-auto h-12 w-full max-w-2xl rounded-3xl" />
+          </div>
+        </>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 p-4">
+          {Array.from({ length: 6 }, (_, index) => (
+            <Skeleton key={index} className="h-20 rounded-xl" />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

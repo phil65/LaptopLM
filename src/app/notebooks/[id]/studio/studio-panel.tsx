@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
 
+import { EmptyState } from "@/components/empty-state";
 import type {
   CreateStudioOutputInput,
   StudioOutputOptions,
@@ -12,8 +13,10 @@ import type {
 } from "@/lib/studio-outputs/options";
 
 import { MakeCopyButton, READ_ONLY_HINT } from "../make-copy-button";
+import { PANEL_CLASS, PanelHeader } from "../panel";
 import { retryLoad, selectionSummary } from "../sources/data";
 import { useWorkspace } from "../sources/workspace";
+import { PanelRail, RailButton, railSide, useWorkspaceLayout } from "../workspace-layout";
 import { AudioOptionsDialog } from "./audio-options";
 import { useAudioPlayer } from "./audio-player";
 import { CustomizeDialog, type SubmitResult } from "./customize-dialog";
@@ -33,7 +36,7 @@ import {
 } from "./data";
 import { startsWithDefaults } from "./option-fields";
 import { OutputList } from "./output-list";
-import type { TileKind } from "./output-types";
+import { LOOKS, TILE_ORDER, TypeIcon, type TileKind } from "./output-types";
 import { OutputView } from "./output-view";
 import { ReportDialog } from "./report-dialog";
 import {
@@ -114,6 +117,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   useEffect(() => () => reportRun.current?.abort(), []);
   const now = useMinute();
   const player = useAudioPlayer();
+  const { rails, reveal } = useWorkspaceLayout();
 
   // SWR's cache has no data until its first load (fallbackData isn't written into it):
   // the updaters below start from what's shown then, not from nothing (review 3.5).
@@ -279,7 +283,9 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
         ) : (
           !enabled && (
             <p className="text-xs text-muted-foreground">
-              Tick at least one ready source to create studio outputs.
+              {panel.sources.length === 0 && panel.notes.length === 0
+                ? "Add a source to create studio outputs from it."
+                : "Tick at least one ready source to create studio outputs."}
             </p>
           )
         )}
@@ -350,18 +356,17 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
             />
           ) : (
             report?.status !== "writing" && (
-              <div className="flex flex-col items-center gap-2 px-4 py-6 text-center">
-                <WandSparkles
-                  className="size-6 text-muted-foreground"
-                  strokeWidth={1.5}
-                  aria-hidden
-                />
-                <p className="text-sm text-muted-foreground">
-                  {readOnly
-                    ? "This example has no studio outputs yet."
-                    : "Studio outputs are saved here. Pick one above to make it from your ticked sources."}
-                </p>
-              </div>
+              <EmptyState
+                icon={WandSparkles}
+                title={
+                  readOnly
+                    ? "This example has no studio outputs yet"
+                    : "Studio outputs are saved here"
+                }
+              >
+                {!readOnly &&
+                  "Pick one above to make it from your ticked sources: an audio overview, a mind map, a quiz and more."}
+              </EmptyState>
             )
           )}
         </div>
@@ -369,12 +374,40 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
     );
 
   return (
-    <section
-      aria-label="Studio"
-      className="flex max-h-[85dvh] min-h-64 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
-    >
-      <h2 className="border-b px-5 py-3 text-sm font-medium">Studio</h2>
-      {content}
+    <section aria-label="Studio" className={PANEL_CLASS}>
+      {rails.studio && (
+        // The tiles as icons (NotebookLM's collapsed studio): a click starts the output
+        // and opens the column, where it shows in the list. Reports open the column only:
+        // their formats are a menu there.
+        // An example's rail: only the way back (nothing is made in it).
+        <PanelRail panel="studio">
+          {(readOnly ? [] : TILE_ORDER).map((kind) => (
+            <RailButton
+              key={kind}
+              label={LOOKS[kind].label}
+              side={railSide("studio")}
+              disabled={!enabled || starting.has(kind)}
+              onClick={() => {
+                reveal("studio");
+                // The grid, where the new output shows (or the reports' menu is).
+                setView({ kind: "grid" });
+                if (kind !== "reports") startTile(kind);
+              }}
+            >
+              {busy.has(kind) || starting.has(kind) ? (
+                <LoaderCircle className="animate-spin" aria-hidden />
+              ) : (
+                <TypeIcon kind={kind} className="size-7" />
+              )}
+            </RailButton>
+          ))}
+        </PanelRail>
+      )}
+      {/* Collapsed, the panel stays as it was, hidden: an open viewer too. */}
+      <div hidden={rails.studio} className="contents">
+        <PanelHeader title="Studio" collapse="studio" />
+        {content}
+      </div>
       {/* The audio overview's own dialog (task 4.4), the generic one for the rest. */}
       <AudioOptionsDialog
         open={customizing === "audio"}

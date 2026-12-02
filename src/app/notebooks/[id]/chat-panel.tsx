@@ -2,7 +2,7 @@
 
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import { CornerDownRight, LoaderCircle, MessageSquare, Trash2 } from "lucide-react";
+import { CornerDownRight, LoaderCircle, MessageSquare, Plus, Trash2 } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 
 import { clearChatAction, loadChatAction } from "@/app/actions/chat";
+import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
 import {
   AlertDialog,
@@ -27,6 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
+import { cn } from "@/lib/utils";
 
 import { setChatDraft } from "./chat-draft";
 import { MakeCopyButton, READ_ONLY_HINT } from "./make-copy-button";
@@ -40,8 +42,10 @@ import {
   withStoredAnswer,
   type ChatUIMessage,
 } from "./chat/messages";
+import { PANEL_CLASS, PanelHeader } from "./panel";
 import { isPending, type PanelData } from "./sources/data";
 import { useWorkspace } from "./sources/workspace";
+import { useWorkspaceLayout } from "./workspace-layout";
 
 // The middle column: the notebook summary (model output, so through <Markdown>), then the
 // conversation, the prompt box at the bottom. The server owns the conversation: the
@@ -111,6 +115,8 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   const busy = status === "submitted" || status === "streaming";
   const count = readyCount(data);
   const hint = blockedHint(data, count, readOnly);
+  // A new notebook: the empty state, in the middle of the column.
+  const blank = data.sources.length === 0 && data.notes.length === 0;
 
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -171,12 +177,15 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   }
 
   // Asked from elsewhere on the page (./chat/ask.ts): sent, or when it can't be yet (an
-  // answer is being written, nothing is ticked) left in the input.
+  // answer is being written, nothing is ticked) left in the input. Either way the chat
+  // comes into view (on phones it's a tab of its own).
+  const { reveal } = useWorkspaceLayout();
   const asked = useEffectEvent((question: string) => {
     if (readOnly) {
       toast.info(READ_ONLY_HINT);
       return;
     }
+    reveal("chat");
     if (send(question)) return;
     try {
       setChatDraft(notebookId, question);
@@ -190,23 +199,23 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   const thinking = status === "submitted" && last?.role !== "assistant";
 
   return (
-    <section
-      aria-label="Chat"
-      className="flex max-h-[85dvh] min-h-96 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
-    >
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b pr-2 pl-5">
-        <h2 className="text-sm font-medium">Chat</h2>
-        {messages.length > 0 && !readOnly && (
-          <ClearChat
-            notebookId={notebookId}
-            disabled={busy}
-            onCleared={() => {
-              setMessages([]);
-              clearError();
-            }}
-          />
-        )}
-      </div>
+    <section aria-label="Chat" className={PANEL_CLASS}>
+      <PanelHeader
+        title="Chat"
+        actions={
+          messages.length > 0 &&
+          !readOnly && (
+            <ClearChat
+              notebookId={notebookId}
+              disabled={busy}
+              onCleared={() => {
+                setMessages([]);
+                clearError();
+              }}
+            />
+          )
+        }
+      />
       <div
         ref={scroller}
         className="min-h-0 flex-1 overflow-y-auto"
@@ -216,7 +225,12 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
             element.scrollHeight - element.scrollTop - element.clientHeight < PINNED_PX;
         }}
       >
-        <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-6 px-5 py-6 sm:px-8">
+        <div
+          className={cn(
+            "mx-auto grid w-full max-w-2xl grid-cols-1 gap-6 px-5 py-6 sm:px-8",
+            blank && messages.length === 0 && "min-h-full content-center",
+          )}
+        >
           <Summary
             status={notebook.summaryStatus}
             summary={notebook.summary}
@@ -271,6 +285,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
           notebookId={notebookId}
           sourceCount={count}
           hint={hint}
+          empty={blank}
           busy={busy}
           onSend={send}
           onStop={() => void stopAnswer()}
@@ -307,7 +322,7 @@ function ClearChat({
       <Button
         variant="ghost"
         size="sm"
-        className="ml-auto rounded-full text-muted-foreground"
+        className="rounded-full text-muted-foreground"
         disabled={disabled}
         onClick={() => setOpen(true)}
       >
@@ -416,17 +431,19 @@ function Summary({
     );
   }
   return (
-    <div className="flex flex-col items-center gap-3 py-10 text-center">
-      <MessageSquare className="size-8 text-muted-foreground" strokeWidth={1.5} />
-      <p className="font-medium">Add a source to get started</p>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        Once your sources are read, a summary of the notebook and questions to ask appear
-        here.
-      </p>
-      <Button variant="outline" className="rounded-full" onClick={() => openAdd()}>
-        Add sources
-      </Button>
-    </div>
+    <EmptyState
+      icon={MessageSquare}
+      title="Add a source to get started"
+      action={
+        <Button variant="outline" className="rounded-full" onClick={() => openAdd()}>
+          <Plus />
+          Add sources
+        </Button>
+      }
+    >
+      Once your sources are read, a summary of the notebook and questions to ask appear
+      here.
+    </EmptyState>
   );
 }
 
@@ -440,11 +457,13 @@ function SuggestedQuestions({
   onPick: (question: string) => boolean;
 }) {
   return (
-    <section aria-label="Suggested questions" className="grid gap-2">
+    <section aria-label="Suggested questions" className="@container grid gap-2">
       <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
         Suggested questions
       </h3>
-      <ul className="grid gap-2 xl:grid-cols-3">
+      {/* Side by side when the column is wide enough, not the window: an expanded
+          studio viewer leaves the chat narrow. */}
+      <ul className="grid gap-2 @xl:grid-cols-3">
         {questions.map((question) => (
           <li key={question} className="flex">
             <button

@@ -2,6 +2,7 @@ import { NotebookPen } from "lucide-react";
 import { Suspense } from "react";
 
 import { AuthErrorToast } from "@/components/auth-error-toast";
+import { EmptyState as EmptyStateView } from "@/components/empty-state";
 import { NewNotebookButton } from "@/components/new-notebook-button";
 import { NotebookCard } from "@/components/notebook-card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -114,14 +115,15 @@ async function NotebookGrid() {
 
 function EmptyState() {
   return (
-    <div className="flex flex-col items-center gap-3 rounded-3xl border border-dashed px-6 py-16 text-center">
-      <NotebookPen className="size-10 text-muted-foreground" strokeWidth={1.5} />
-      <h3 className="text-lg font-semibold">No notebooks yet</h3>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        A notebook holds your sources, a chat about them and what you make from them.
-      </p>
-      <NewNotebookButton size="lg" />
-    </div>
+    <EmptyStateView
+      icon={NotebookPen}
+      title="No notebooks yet"
+      titleAs="h3"
+      action={<NewNotebookButton size="lg" />}
+      className="rounded-3xl border border-dashed py-16"
+    >
+      A notebook holds your sources, a chat about them and what you make from them.
+    </EmptyStateView>
   );
 }
 

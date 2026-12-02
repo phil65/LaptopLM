@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/empty-state";
 import { callAction } from "@/lib/call-action";
 import { cn } from "@/lib/utils";
 
@@ -64,21 +65,21 @@ export function SourceList({
   }
   if (sources.length === 0 && notes.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <FileText className="size-8 text-muted-foreground" strokeWidth={1.5} />
-        <p className="font-medium">Saved sources appear here</p>
-        <p className="max-w-64 text-sm text-muted-foreground">
-          Add PDFs, Office files, images, websites or text. Drop files here or{" "}
-          <button
-            type="button"
-            onClick={() => openAdd()}
-            className="font-medium text-primary underline-offset-4 hover:underline"
-          >
-            add a source
-          </button>
-          . Notes you write or save from the chat appear here too.
-        </p>
-      </div>
+      <EmptyState
+        icon={FileText}
+        title="Saved sources appear here"
+        className="flex-1 justify-center"
+      >
+        Add PDFs, Office files, images, websites or text. Drop files here or{" "}
+        <button
+          type="button"
+          onClick={() => openAdd()}
+          className="font-medium text-primary underline-offset-4 hover:underline"
+        >
+          add a source
+        </button>
+        . Notes you write or save from the chat appear here too.
+      </EmptyState>
     );
   }
 

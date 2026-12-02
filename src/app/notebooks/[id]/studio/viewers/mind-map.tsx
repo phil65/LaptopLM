@@ -183,6 +183,28 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
   }, [view, colorScheme]);
 
   const map = view?.map;
+
+  // The column widened or narrowed (the viewer expanded, the window resized, the studio
+  // shown again after a collapse): the map fits the new size once it has settled.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || !map) return;
+    let size = `${svg.clientWidth}x${svg.clientHeight}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      const next = `${svg.clientWidth}x${svg.clientHeight}`;
+      if (next === size) return;
+      size = next;
+      clearTimeout(timer);
+      if (svg.clientWidth === 0) return;
+      timer = setTimeout(() => void map.fit(), 200);
+    });
+    observer.observe(svg);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [map]);
   const showMap = mode === "map" && !failed;
 
   async function save(format: "svg" | "png") {
@@ -275,7 +297,10 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
           role="img"
           aria-label={`Mind map: ${content.root.label}. Use the outline to browse it by keyboard.`}
           data-testid="mind-map"
-          className="h-96 min-h-0 w-full flex-1 touch-none rounded-2xl border bg-background"
+          // The column's height, less the headers, the toolbar and the audio player's
+          // bar: flex-1 alone gave it the SVG's default 150 px (the viewer's article
+          // sizes to its content).
+          className="h-[clamp(18rem,calc(100dvh-19rem-var(--audio-player-space,0px)),52rem)] w-full touch-none rounded-2xl border bg-background"
         />
       ) : (
         <>

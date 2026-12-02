@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, guestNotebook, test } from "./fixtures";
+import { clickWhenHydrated, expect, guestNotebook, test } from "./fixtures";
 
 // The chat (task 2.5) with the mock models (src/lib/ai/mock.ts): the mock searches the
 // sources for the whole question and answers "The sources answer this [1]." from the
@@ -212,7 +212,10 @@ test.describe("on a touch screen", () => {
   }) => {
     await guestNotebook(page);
     const { sources, input, answers } = panels(page);
+    // A phone: the columns are tabs (task 6.4).
+    await clickWhenHydrated(page.getByRole("tab", { name: "Sources" }));
     await addTextSource(page, "Plate tectonics", TEXT);
+    await page.getByRole("tab", { name: "Chat" }).tap();
     await input.fill("How fast do plates move?");
     await input.press("Enter");
     const answer = answers.first();
@@ -220,6 +223,12 @@ test.describe("on a touch screen", () => {
       ANSWERED,
     );
     await answer.getByRole("button", { name: "Citation 1: Plate tectonics" }).tap();
+    // The chip brings its source's tab up.
+    await expect(page.getByRole("tab", { name: "Sources" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(answer).toBeHidden();
     const view = sources.getByRole("article", { name: "Plate tectonics" });
     await expect(view.getByRole("heading", { name: "Plate tectonics" })).toBeVisible();
     await expect.poll(() => highlighted(page)).toBe(TEXT);
@@ -305,7 +314,10 @@ test.describe("on a short screen", () => {
   test("an empty chat starts at the top of the summary (#6)", async ({ page }) => {
     await guestNotebook(page);
     const { chat } = panels(page);
+    // Narrow: the columns are tabs (task 6.4).
+    await clickWhenHydrated(page.getByRole("tab", { name: "Sources" }));
     await addTextSource(page, "Plate tectonics", TEXT);
+    await page.getByRole("tab", { name: "Chat" }).click();
     await expect(chat.getByRole("region", { name: "Suggested questions" })).toBeVisible(
       INGESTED,
     );

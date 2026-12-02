@@ -18,6 +18,7 @@ import type { ExtractOptions } from "./index";
 import {
   ExtractionError,
   extract,
+  documentTitle,
   firstHeading,
   markdownTitle,
   pageCountOf,
@@ -170,6 +171,49 @@ describe("extract: review fixes", () => {
       options,
     );
     expect(result.meta.title).toBe("Cover");
+  });
+
+  test("an editor's placeholder title gives way to the first heading (task 6.4)", async () => {
+    docler.reply((_request, res) =>
+      json(
+        res,
+        200,
+        convertResponse("## **The AI Act in brief**\n\nIt applies from 2026.", {
+          title: "Microsoft Word - draft_v3.docx",
+        }),
+      ),
+    );
+    const result = await extract(
+      { kind: "file", bytes: pdf, contentType: "application/pdf" },
+      options,
+    );
+    expect(result.meta.title).toBe("The AI Act in brief");
+  });
+
+  test("titles that say nothing", () => {
+    for (const title of [
+      "Microsoft Word - report.docx",
+      "Microsoft PowerPoint - deck",
+      "PowerPoint Presentation",
+      "Untitled",
+      "untitled document",
+      "report_final.pdf",
+      "Abstract",
+      "Table of Contents",
+      "1. Introduction",
+      "**Executive summary**",
+      "12",
+      " ",
+      null,
+      undefined,
+    ]) {
+      expect(documentTitle(title)).toBeNull();
+    }
+    expect(documentTitle("**Guidelines on prohibited AI practices**")).toBe(
+      "Guidelines on prohibited AI practices",
+    );
+    expect(documentTitle("Cover")).toBe("Cover");
+    expect(documentTitle("Summary of the AI Act")).toBe("Summary of the AI Act");
   });
 
   test("docler's failure is the one the user sees, also beside the labels", async () => {

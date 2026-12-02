@@ -1,13 +1,21 @@
 "use client";
 
-import { ArrowLeft, CircleAlert, LoaderCircle, RotateCw } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  ArrowLeft,
+  CircleAlert,
+  LoaderCircle,
+  Maximize2,
+  Minimize2,
+  RotateCw,
+} from "lucide-react";
+import { useEffect, type ReactNode } from "react";
 import useSWR from "swr";
 
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { FetchError, retryLoad } from "../sources/data";
+import { useWorkspaceLayout } from "../workspace-layout";
 import {
   fetchOutput,
   isActive,
@@ -17,7 +25,7 @@ import {
   type StudioOutputListEntry,
 } from "./data";
 import { LOOKS } from "./output-types";
-import { OutputViewer } from "./viewers";
+import { OutputViewer, ViewerSkeleton } from "./viewers";
 
 // An output opened in the studio panel, in place of the grid (NotebookLM's viewers open
 // there too): "Studio › type", its title, then its viewer once it's ready, loaded with
@@ -36,6 +44,10 @@ export function ViewerFrame({
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const { expanded, setExpanded } = useWorkspaceLayout();
+  // Back to the grid (or the output gone): the studio column goes back to its width.
+  useEffect(() => () => setExpanded(false), [setExpanded]);
+  const expandLabel = expanded ? "Exit expanded view" : "Expand view";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b px-3 py-2">
@@ -52,15 +64,38 @@ export function ViewerFrame({
         <span className="truncate text-xs text-muted-foreground" aria-hidden>
           › {label}
         </span>
-        <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {actions}
+          {/* From lg, where the columns are side by side; on phones the tab is the
+              whole width already. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="hidden rounded-full text-muted-foreground lg:inline-flex"
+                aria-label={expandLabel}
+                aria-keyshortcuts={expanded ? "Escape" : undefined}
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? <Minimize2 /> : <Maximize2 />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {expanded ? "Exit expanded view (Esc)" : "Expand view"}
+            </TooltipContent>
+          </Tooltip>
+        </div>
       </div>
-      <article
-        aria-label={title}
-        className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-5"
-      >
-        <h3 className="text-lg leading-snug font-semibold break-words">{title}</h3>
-        {children}
-      </article>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <article
+          aria-label={title}
+          className="mx-auto grid w-full max-w-5xl content-start gap-4 p-5"
+        >
+          <h3 className="text-lg leading-snug font-semibold break-words">{title}</h3>
+          {children}
+        </article>
+      </div>
     </div>
   );
 }
@@ -160,13 +195,6 @@ function ReadyOutput({
       </p>
     );
   }
-  if (!data) {
-    return (
-      <div className="grid gap-3" aria-busy="true">
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-      </div>
-    );
-  }
+  if (!data) return <ViewerSkeleton />;
   return <OutputViewer output={data} />;
 }

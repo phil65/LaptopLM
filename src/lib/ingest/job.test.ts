@@ -33,6 +33,7 @@ import {
   duplicateMessage,
   failureMessage,
   isGenericFileTitle,
+  isMachineFileName,
   markFailed,
   MESSAGES,
   urlTitle,
@@ -762,6 +763,66 @@ describe("titles", () => {
       });
       // oxlint-disable-next-line no-await-in-loop -- as above
       expect((await sourceRow(id))!.title).toBe("Renamed meanwhile");
+    }
+  });
+
+  test("a machine-made file name gives way to the document's title; a person's stays (task 6.4)", async () => {
+    const { notebook } = await setup();
+    const machine = await fileSource(notebook.id, "guide-definition.pdf");
+    const person = await fileSource(notebook.id, "AI Act guide.pdf");
+    const untitled = await fileSource(notebook.id, "OJ_L_202401689_EN_TXT.pdf");
+    const title = "Guidelines on the definition of an AI system";
+    await ingest(machine.id, { extract: extracted(article(300), { title }) });
+    await ingest(person.id, { extract: extracted(article(301), { title }) });
+    // No title of its own (or none that says anything: extract/index.ts): the name stays.
+    await ingest(untitled.id, { extract: extracted(article(302), { title: null }) });
+    expect((await sourceRow(machine.id))!.title).toBe(title);
+    expect((await sourceRow(person.id))!.title).toBe("AI Act guide.pdf");
+    expect((await sourceRow(untitled.id))!.title).toBe("OJ_L_202401689_EN_TXT.pdf");
+  });
+
+  test("a rename of a page or a machine-named file while the job runs stays too", async () => {
+    const { user, notebook } = await setup();
+    const [page] = await addUrlSources(user.id, notebook.id, ["https://example.com/a"]);
+    const upload = await fileSource(notebook.id, "guide-definition.pdf");
+    for (const id of [page!.id, upload.id]) {
+      // oxlint-disable-next-line no-await-in-loop -- one source after another
+      await ingest(id, {
+        extract: async () => {
+          await renameSource(user.id, id, "Renamed meanwhile");
+          return extracted(article(300), {
+            title: "The document's title",
+            ...(id === page!.id
+              ? { contentType: "text/html", extraction: "readability" }
+              : {}),
+          })();
+        },
+      });
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      expect((await sourceRow(id))!.title).toBe("Renamed meanwhile");
+    }
+  });
+
+  test("machine-made file names", () => {
+    for (const name of [
+      "guide-definition.pdf",
+      "OJ_L_202401689_EN_TXT.pdf",
+      "2401.12345v2.pdf",
+      "ai_act_final.docx",
+      "report-2026",
+    ]) {
+      expect(isMachineFileName(name)).toBe(true);
+    }
+    for (const name of [
+      "Plate tectonics.pdf",
+      "Notes.pdf",
+      "Elsewhere.pdf",
+      "x.pdf",
+      "slides.pptx",
+      "Q3 report-final.pdf",
+      "",
+    ]) {
+      expect(isMachineFileName(name)).toBe(false);
     }
   });
 

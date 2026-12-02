@@ -50,8 +50,10 @@ export function StudioTiles(props: Props) {
   );
 }
 
+// In a narrow column (a 1024 px window, both side columns open) a smaller label, so
+// "Presentation" fits its tile; a longer word still breaks rather than overflow.
 const TILE =
-  "flex min-h-20 w-full min-w-0 flex-col items-start gap-2 rounded-xl p-3 text-left text-sm font-medium outline-none transition-[transform,background-color] hover:scale-[0.985] hover:bg-muted/70 focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50";
+  "flex min-h-20 w-full min-w-0 flex-col items-start gap-2 rounded-xl p-3 text-left text-sm font-medium outline-none transition-[transform,background-color] hover:scale-[0.985] hover:bg-muted/70 focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100 @max-[16rem]:p-2.5 @max-[16rem]:text-xs";
 
 function TileFrame({
   kind,
@@ -89,7 +91,9 @@ function TileContent({ kind, busy }: { kind: TileKind; busy: boolean }) {
       ) : (
         <TypeIcon kind={kind} />
       )}
-      <span className="max-w-full leading-tight">{LOOKS[kind].label}</span>
+      <span className="max-w-full leading-tight break-words hyphens-auto">
+        {LOOKS[kind].label}
+      </span>
     </>
   );
 }

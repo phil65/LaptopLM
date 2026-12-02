@@ -19,6 +19,7 @@ export function ChatInput({
   notebookId,
   sourceCount,
   hint,
+  empty = false,
   busy,
   onSend,
   onStop,
@@ -28,6 +29,8 @@ export function ChatInput({
   sourceCount: number;
   // Why nothing can be asked yet; null when it can.
   hint: string | null;
+  // Nothing in the notebook yet: a count of 0 is no warning then.
+  empty?: boolean;
   busy: boolean;
   /** False when the question wasn't sent (the input keeps it). */
   onSend: (text: string) => boolean;
@@ -88,7 +91,7 @@ export function ChatInput({
         <span
           className={cn(
             "shrink-0 self-center text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-            sourceCount === 0 && "text-destructive",
+            sourceCount === 0 && !empty && "text-destructive",
           )}
         >
           {sourceCount === 1 ? "1 source" : `${sourceCount} sources`}
