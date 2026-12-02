@@ -324,13 +324,15 @@ describe("an answer with the mock model", () => {
     expect((await stored(id)).map((row) => row.role)).toEqual(["user", "assistant"]);
   });
 
-  test("step 4 always answers: tools off on the last step", async () => {
+  test("step 4 always answers: no tools on the last step, its passages as text", async () => {
     const id = await notebookWithSource();
     let calls = 0;
     const chat = new MockLanguageModelV4({
       doStream: async (options: CallOptions) => {
         calls += 1;
-        if (options.toolChoice?.type === "none") {
+        // Gemini through OpenRouter calls a tool even under toolChoice "none" when the
+        // prompt holds tool calls (2.6): the last step offers none and holds none.
+        if (!options.tools?.length) {
           return stream([...textParts("From what I found [1][3]."), finish("stop")]);
         }
         return stream([
@@ -343,12 +345,16 @@ describe("an answer with the mock model", () => {
       streamChat: withChat(chat).streamChat,
     });
     expect(chat.doStreamCalls).toHaveLength(MAX_STEPS);
-    expect(chat.doStreamCalls.map((call) => call.toolChoice?.type)).toEqual([
-      "auto",
-      "auto",
-      "auto",
-      "none",
+    expect(chat.doStreamCalls.map((call) => call.tools?.length ?? 0)).toEqual([
+      1, 1, 1, 0,
     ]);
+    const last = chat.doStreamCalls.at(-1)!.prompt;
+    expect(last.some((message) => message.role === "tool")).toBe(false);
+    const flat = JSON.stringify(last);
+    expect(flat).not.toContain('"tool-call"');
+    // The passages it found, as text, inside their boundary.
+    expect(flat).toContain("<passage-");
+    expect(flat).toContain("answer now");
     expect(answerText(list)).toBe("From what I found [1][3].");
     // The provider's metadata stays on the server.
     expect(JSON.stringify(list)).not.toContain("SIGNATURE");
