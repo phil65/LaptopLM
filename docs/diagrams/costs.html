@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaptopLM: what it cost</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --plane: #f9f9f9; --surface: #ffffff;
+    --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11, 11, 11, 0.10);
+    --s1: #257de0; --s2: #f47230; --s3: #00b894;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --plane: #0b0b0b; --surface: #191919;
+      --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --ring: rgba(255, 255, 255, 0.10);
+      --s1: #338ced; --s2: #e76624; --s3: #00a888;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --plane: #0b0b0b; --surface: #191919;
+    --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --ring: rgba(255, 255, 255, 0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body.viz-root { background: var(--plane); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 56px; }
+  h1 { font-size: 28px; margin: 0 0 4px; font-weight: 650; }
+  h2 { font-size: 21px; margin: 40px 0 6px; font-weight: 650; }
+  h3 { font-size: 16px; margin: 0 0 2px; font-weight: 600; }
+  p { margin: 0 0 10px; }
+  .sub, .note, figcaption { color: var(--ink-2); }
+  .note { font-size: 13.5px; }
+  .lead { max-width: 820px; }
+  ul.how { margin: 6px 0 0; padding-left: 20px; max-width: 900px; }
+  ul.how li { margin: 4px 0; }
+  .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 18px 20px; margin-top: 16px; overflow-x: auto; }
+  @media (max-width: 520px) { main { padding: 20px 12px 40px; } .card { padding: 14px 12px; } .hero .value { font-size: 40px; } }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
+  .tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 14px 16px; }
+  .tile .label { color: var(--ink-2); font-size: 13.5px; }
+  .tile .value { font-size: 26px; font-weight: 600; line-height: 1.25; margin-top: 2px; }
+  .tile .detail { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+  .hero .value { font-size: 48px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin: 8px 0 4px; font-size: 13.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .chart text.lab { fill: var(--ink); font-size: 13px; font-variant-numeric: normal; }
+  .chart text.val { fill: var(--ink); font-size: 12.5px; }
+  .chart .mark { outline: none; cursor: default; }
+  .chart .mark:hover, .chart .mark:focus-visible { filter: brightness(1.12); }
+  .chart .mark:focus-visible { stroke: var(--ink); stroke-width: 1.5; }
+  .tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--ink); border: 1px solid var(--ring);
+         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); border-radius: 8px; padding: 8px 10px; font-size: 13px; min-width: 150px; display: none; }
+  .tip .t { color: var(--ink-2); margin-bottom: 4px; }
+  .tip .r { display: flex; align-items: center; gap: 8px; }
+  .tip .r b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tip .r i { width: 12px; height: 2px; display: inline-block; }
+  .tip .r span { color: var(--ink-2); }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--ink-2); font-size: 13.5px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 13.5px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--ink-2); font-weight: 500; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  code { font-size: 12.5px; }
+  a { color: inherit; text-decoration-color: var(--ink-2); }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <h1>What it cost</h1>
+  <p class="sub">LaptopLM, a NotebookLM clone built in one Claude Code session: building it, reviewing it, running it. Numbers as of 2026-12-02 13:50 CET.</p>
+
+  <div class="tiles" id="tiles-top"></div>
+
+  <div class="card lead">
+    <h3>What is measured, and where the numbers come from</h3>
+    <ul class="how">
+      <li><b>Building (Claude):</b> one Claude Code session with Opus 5.5, from 2026-12-01 15:32 to 2026-12-02 13:50 CET: the coordinator and <span data-k="subagents"></span> subagents (implementers, security reviewers, research). Tokens are the <code>usage</code> of every model response in the session's transcripts, each response counted once. The dollars are the <b>API-price equivalent</b>, what these tokens would cost at Anthropic's API list prices as <a href="https://github.com/ryoppippi/ccusage">ccusage</a> prices them (Opus 5.5 per million tokens: $4 input, $20 output, $0.20 cache reads, $5 cache writes for 5 minutes, $8 for 1 hour). Running ccusage on the same transcripts gives the same total. The session itself ran on a Claude plan with usage limits, not on per-token API billing.</li>
+      <li><b>Reviewing (Gemini):</b> Gemini 4 Neon through the Antigravity CLI, on the owner's subscription: <b>no per-token bill</b>. Tokens come from Antigravity's local conversation store, as ccusage reads it (81 review runs), plus 2 runs known only from their saved output; 3 conversations couldn't be read. The store leaves out thinking tokens, so their total is an <b>extrapolation</b> from the 13 saved review outputs that still exist.</li>
+      <li><b>Running (production):</b> every model call the app makes goes through its metered wrapper and is a row in its <code>usage</code> table: OpenRouter's billed cost when it reports one, else the app's price table. Metering went live with the budget (M6) at 05:25 CET on 2026-12-02; earlier calls aren't in it. Document conversions run on the app's own server (docler): the budget prices them at a notional $0.0005 a page, which nobody bills.</li>
+      <li><b>Not included:</b> the agent that built this page (it was still running), the owner's own use of Antigravity, the server itself. Aggregates only: no users, notebooks or prompts.</li>
+    </ul>
+  </div>
+
+  <h2>Building it: Claude</h2>
+  <p class="sub lead">Cache reads are <span data-k="crShareTok"></span> of the tokens but <span data-k="crShareCost"></span> of the cost: every request reads the conversation so far again, at a twentieth of the input price. Most of the money went to the implementers, one per task, each in its own worktree.</p>
+
+  <div class="card">
+    <h3>Who spent it, by token type</h3>
+    <p class="note">Uncached input is left out of the chart: <span data-k="inpCost"></span> in all (in the table).</p>
+    <div class="legend" id="lg-roles"></div>
+    <div class="chart" id="ch-roles"></div>
+    <details><summary>Table</summary><table id="tb-roles"></table></details>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h3>By milestone</h3>
+      <p class="note">Each window ends at the milestone's commit. Work overlapped (M3 and M4 tasks ran during M2), so a window is the time up to a milestone, not only that milestone's work.</p>
+      <div class="legend" id="lg-ms"></div>
+      <div class="chart" id="ch-ms"></div>
+      <details><summary>Table</summary><table id="tb-ms"></table></details>
+    </div>
+    <div class="card">
+      <h3>By hour (CET)</h3>
+      <p class="note">The subagents' cost rises with the number running in parallel. No requests from 02:43 to 04:18 and from 09:01 to 09:41: the Claude plan's 5-hour usage limit, twice.</p>
+      <div class="legend" id="lg-hr"></div>
+      <div class="chart" id="ch-hr"></div>
+      <details><summary>Table</summary><table id="tb-hr"></table></details>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>The ten costliest subagents</h3>
+    <p class="note" id="tasks-note"></p>
+    <table id="tb-tasks"></table>
+  </div>
+
+  <h2>Reviewing it: Gemini</h2>
+  <p class="sub lead">A model from another family reviewed the spec, each plan, every task with logic and every milestone; each review is a file in <code>docs/reviews/</code> with its outcome table. A run reads the diff and the code around it, so almost all of its tokens are cache reads.</p>
+  <div class="tiles" id="tiles-gem"></div>
+  <div class="card">
+    <h3>What is known</h3>
+    <table id="tb-gem"></table>
+  </div>
+
+  <h2>Running it: production</h2>
+  <p class="sub lead">The app's own model calls since metering began: <span data-k="prodCalls"></span> calls. The studio outputs cost a few cents each; a chat answer half a cent.</p>
+  <div class="tiles" id="tiles-prod"></div>
+  <div class="two">
+    <div class="card">
+      <h3>Cost per item</h3>
+      <p class="note">A feature's model cost divided by its items since metering began (jobs, answers, calls), failed attempts included. Small counts: an average of one to a few items for some.</p>
+      <div class="chart" id="ch-item"></div>
+      <details><summary>Table</summary><table id="tb-item"></table></details>
+    </div>
+    <div class="card">
+      <h3>Cost per feature</h3>
+      <p class="note">Model calls in all, per feature. Ingesting a source also converts documents with docler: <span data-k="docler"></span> notional for <span data-k="pages"></span> pages, not in the bars.</p>
+      <div class="chart" id="ch-feat"></div>
+      <details><summary>Table</summary><table id="tb-feat"></table></details>
+    </div>
+  </div>
+  <div class="card">
+    <h3>By model</h3>
+    <table id="tb-models"></table>
+  </div>
+  <p class="note" style="margin-top:16px">Built from the session's transcripts, Antigravity's local store, the production database (read-only) and the git log. Times in CET.</p>
+</main>
+<div class="tip" id="tip" role="status"></div>
+<script id="data" type="application/json">{"claude":{"cutoff_cet":"2026-12-02 13:50","start_cet":"2026-12-01 15:32","rates":{"inp":4.0,"out":20.0,"cr":0.2,"cw5":5.0,"cw1h":8.0},"total":{"cost":742.22,"requests":9288,"inp":19474,"out":7207176,"cr":2170127405,"cw5":30129576,"cw1h":1665984,"cost_by":{"inp":0.08,"out":144.14,"cr":434.03,"cw5":150.65,"cw1h":13.33}},"roles":[{"key":"coordinator","label":"Coordinator","agents":1,"cost":113.28,"requests":1016,"inp":2624,"out":680512,"cr":431632191,"cw":1665984,"cost_cr":86.33,"cost_cw":13.33,"cost_out":13.61,"cost_inp":0.01},{"key":"implementer","label":"Implementers","agents":65,"cost":582.72,"requests":7611,"inp":15524,"out":6030918,"cr":1606544323,"cw":28146514,"cost_cr":321.31,"cost_cw":140.73,"cost_out":120.62,"cost_inp":0.06},{"key":"reviewer","label":"Security reviewers","agents":5,"cost":39.36,"requests":512,"inp":1026,"out":399227,"cr":118325842,"cw":1540998,"cost_cr":23.67,"cost_cw":7.7,"cost_out":7.98,"cost_inp":0.0},{"key":"research","label":"Research","agents":4,"cost":6.87,"requests":149,"inp":300,"out":96519,"cr":13625049,"cw":442064,"cost_cr":2.73,"cost_cw":2.21,"cost_out":1.93,"cost_inp":0.0}],"milestones":[{"name":"Spec, plans, M0","end":"2026-12-01T18:48:00Z","coord":26.49,"subs":42.22,"hours":4.8},{"name":"M1 sources","end":"2026-12-01T22:54:00Z","coord":30.33,"subs":88.86,"hours":4.1},{"name":"M2 chat + M3 notes","end":"2026-12-02T01:40:00Z","coord":23.88,"subs":152.76,"hours":2.8},{"name":"M4 audio","end":"2026-12-02T03:56:00Z","coord":2.44,"subs":34.83,"hours":2.3},{"name":"M5 studio","end":"2026-12-02T05:01:00Z","coord":3.69,"subs":47.07,"hours":1.1},{"name":"M6 limits, polish","end":"2026-12-02T06:16:00Z","coord":1.58,"subs":32.21,"hours":1.2},{"name":"M7 security","end":"2026-12-02T09:23:00Z","coord":8.66,"subs":103.2,"hours":3.1},{"name":"After M7: M8, polish","end":"2026-12-02T12:50:00Z","coord":16.21,"subs":127.8,"hours":3.5}],"hours":[{"h":"2026-12-01T15","coord":1.46,"subs":0.0},{"h":"2026-12-01T16","coord":5.88,"subs":2.81},{"h":"2026-12-01T17","coord":5.02,"subs":14.73},{"h":"2026-12-01T18","coord":8.28,"subs":16.14},{"h":"2026-12-01T19","coord":6.49,"subs":12.98},{"h":"2026-12-01T20","coord":9.94,"subs":24.28},{"h":"2026-12-01T21","coord":8.49,"subs":21.67},{"h":"2026-12-01T22","coord":4.61,"subs":18.72},{"h":"2026-12-01T23","coord":7.25,"subs":22.26},{"h":"2026-12-02T00","coord":9.46,"subs":28.55},{"h":"2026-12-02T01","coord":11.44,"subs":69.51},{"h":"2026-12-02T02","coord":2.57,"subs":57.11},{"h":"2026-12-02T03","coord":0,"subs":0},{"h":"2026-12-02T04","coord":2.36,"subs":31.84},{"h":"2026-12-02T05","coord":3.57,"subs":45.13},{"h":"2026-12-02T06","coord":0.96,"subs":28.16},{"h":"2026-12-02T07","coord":2.37,"subs":13.16},{"h":"2026-12-02T08","coord":3.66,"subs":57.02},{"h":"2026-12-02T09","coord":0.73,"subs":25.8},{"h":"2026-12-02T10","coord":5.68,"subs":39.44},{"h":"2026-12-02T11","coord":3.49,"subs":47.64},{"h":"2026-12-02T12","coord":4.64,"subs":38.46},{"h":"2026-12-02T13","coord":4.92,"subs":13.52}],"tasks":[{"desc":"M6 task 6.3: example notebooks","cost":30.71,"out":220276,"requests":301},{"desc":"M7 7.5 fixes from exploration","cost":30.69,"out":185171,"requests":356},{"desc":"M5 task 5.4: presentation","cost":29.14,"out":244251,"requests":291},{"desc":"M8 8.2+8.3: YouTube and audio","cost":28.55,"out":212529,"requests":287},{"desc":"M2 task 2.5: chat UI","cost":23.74,"out":210287,"requests":293},{"desc":"M6 tasks 6.1+6.2: budget, quotas","cost":20.46,"out":186874,"requests":214},{"desc":"M6 task 6.4: UI polish","cost":18.68,"out":151704,"requests":218},{"desc":"YouTube via Gemini fallback","cost":17.32,"out":185478,"requests":204},{"desc":"M7 fixes: limits group","cost":16.95,"out":131665,"requests":202},{"desc":"M4 task 4.3: audio job","cost":16.4,"out":134754,"requests":183}],"task_count":74,"task_median":6.68},"gemini":{"reviews_ccusage":81,"reviews_json_only":2,"unreadable":3,"sandbox":9,"builds":1,"inp":11304207,"cr":185421069,"out":399533,"thinking_known":575981,"json_files":13,"ratio":5.29,"cost_ccusage":116.19,"cost_reviews":114.67,"median_review":0.91,"median_minutes":11.0,"thinking_est":2113745},"prod":{"features":[{"feature":"ingest","label":"source ingested (ingest job)","items":106,"calls":367,"cost":1.8261,"est":2.5664,"per_item":0.0172,"models":["docler","gemini-3.5-flash-lite","gemini-embedding-2"],"docler":1.166,"model_cost":0.6601,"per_item_models":0.0062},{"feature":"studio-audio","label":"audio overview","items":8,"calls":25,"cost":0.6482,"est":1.8792,"per_item":0.081,"models":["gemini-3.8-flash","gemini-3.8-flash-tts"],"docler":0,"model_cost":0.6482,"per_item_models":0.081},{"feature":"studio-presentation","label":"presentation","items":6,"calls":6,"cost":0.3982,"est":0.8829,"per_item":0.0664,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.3982,"per_item_models":0.0664},{"feature":"studio-quiz","label":"quiz","items":6,"calls":6,"cost":0.3119,"est":0.7328,"per_item":0.052,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.3119,"per_item_models":0.052},{"feature":"studio-mind-map","label":"mind map","items":7,"calls":7,"cost":0.3084,"est":0.801,"per_item":0.0441,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.3084,"per_item_models":0.0441},{"feature":"studio-report","label":"report","items":5,"calls":5,"cost":0.2662,"est":0.4043,"per_item":0.0532,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.2662,"per_item_models":0.0532},{"feature":"studio-infographic","label":"infographic","items":1,"calls":2,"cost":0.0845,"est":0.1655,"per_item":0.0845,"models":["gemini-3.8-flash","gemini-nano-banana-2.1"],"docler":0,"model_cost":0.0845,"per_item_models":0.0845},{"feature":"chat","label":"chat answer","items":16,"calls":64,"cost":0.0801,"est":0.4455,"per_item":0.005,"models":["gemini-3.8-flash","gemini-embedding-2"],"docler":0,"model_cost":0.0801,"per_item_models":0.005},{"feature":"studio-flashcards","label":"flashcard deck","items":2,"calls":2,"cost":0.0628,"est":0.2037,"per_item":0.0314,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.0628,"per_item_models":0.0314},{"feature":"studio-video","label":"video overview","items":1,"calls":10,"cost":0.0387,"est":0.2026,"per_item":0.0387,"models":["gemini-3.8-flash","gemini-3.8-flash-tts"],"docler":0,"model_cost":0.0387,"per_item_models":0.0387},{"feature":"studio-data-table","label":"data table","items":1,"calls":1,"cost":0.0385,"est":0.1155,"per_item":0.0385,"models":["gemini-3.8-flash"],"docler":0,"model_cost":0.0385,"per_item_models":0.0385},{"feature":"notebook-summary","label":"notebook summary","items":28,"calls":21,"cost":0.0196,"est":0.0669,"per_item":0.0007,"models":["gemini-3.5-flash-lite"],"docler":0,"model_cost":0.0196,"per_item_models":0.0007},{"feature":"discover-sources","label":"web search for sources","items":2,"calls":2,"cost":0.0063,"est":0.0185,"per_item":0.0032,"models":["gemini-3.5-flash-lite"],"docler":0,"model_cost":0.0063,"per_item_models":0.0032}],"models":[{"model":"gemini-3.8-flash","calls":81,"cost":1.7835,"inp":1999613,"out":75677,"units":0},{"model":"docler","calls":27,"cost":1.166,"inp":0,"out":0,"units":2332},{"model":"gemini-3.5-flash-lite","calls":141,"cost":0.4082,"inp":1097407,"out":30792,"units":0},{"model":"gemini-3.8-flash-tts","calls":23,"cost":0.4039,"inp":5450,"out":44576,"units":0},{"model":"gemini-embedding-2","calls":245,"cost":0.2779,"inp":1154103,"out":0,"units":0},{"model":"gemini-nano-banana-2.1","calls":1,"cost":0.05,"inp":467,"out":4045,"units":1}],"total":4.09,"calls":518,"est":8.48,"since_cet":"2026-12-02 05:25","until_cet":"2026-12-02 13:49","docler":1.17,"model_total":2.92,"docler_pages":2332,"docler_calls":27}}</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const C = D.claude, G = D.gemini, P = D.prod;
+const SVGNS = "http://www.w3.org/2000/svg";
+
+const usd = (v, d) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: d ?? 2, maximumFractionDigits: d ?? 2 });
+const usdSmall = (v) => v >= 1 ? usd(v) : v >= 0.01 ? usd(v, 3) : usd(v, 4);
+const compact = (v) => v >= 1e9 ? (v / 1e9).toFixed(2) + "B" : v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1e4 ? (v / 1e3).toFixed(0) + "K" : v.toLocaleString("en-US");
+const int = (v) => v.toLocaleString("en-US");
+const pct = (v) => Math.round(v * 100) + "%";
+
+function el(tag, attrs, text) {
+  const e = tag.startsWith("svg:") ? document.createElementNS(SVGNS, tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// Tiles
+function tiles(id, list) {
+  const box = document.getElementById(id);
+  for (const t of list) {
+    const d = el("div", { class: "tile" + (t.hero ? " hero" : "") });
+    d.append(el("div", { class: "label" }, t.label), el("div", { class: "value" }, t.value));
+    if (t.detail) d.append(el("div", { class: "detail" }, t.detail));
+    box.append(d);
+  }
+}
+const T = C.total;
+const tokAll = T.inp + T.out + T.cr + T.cw5 + T.cw1h;
+const subagents = C.roles.filter((r) => r.key !== "coordinator").reduce((a, r) => a + r.agents, 0);
+const coord = C.roles.find((r) => r.key === "coordinator");
+tiles("tiles-top", [
+  { label: "Claude, building it", value: usd(T.cost), detail: "API-price equivalent, " + compact(tokAll) + " tokens", hero: true },
+  { label: "Gemini, reviewing it", value: (G.reviews_ccusage + G.reviews_json_only) + " reviews", detail: "on a subscription: no per-token bill" },
+  { label: "Production model calls", value: usd(P.model_total), detail: int(P.calls - P.docler_calls) + " calls, 05:25 to 13:49 CET" },
+  { label: "Elapsed", value: "22 hours", detail: "first prompt to these numbers" },
+]);
+const fill = { subagents: int(subagents), crShareTok: pct(T.cr / tokAll), crShareCost: pct(T.cost_by.cr / T.cost),
+  inpCost: usd(T.cost_by.inp), prodCalls: int(P.calls - P.docler_calls), docler: usd(P.docler), pages: int(P.docler_pages) };
+for (const s of document.querySelectorAll("[data-k]")) s.textContent = fill[s.dataset.k];
+
+// Tooltip
+const tip = document.getElementById("tip");
+function showTip(ev, title, rows) {
+  tip.replaceChildren(el("div", { class: "t" }, title));
+  for (const r of rows) {
+    const row = el("div", { class: "r" });
+    if (r.color) { const i = el("i"); i.style.background = r.color; row.append(i); }
+    row.append(el("b", {}, r.value), el("span", {}, r.label));
+    tip.append(row);
+  }
+  tip.style.display = "block";
+  let x, y;
+  if (ev.type === "focus") { const b = ev.target.getBoundingClientRect(); x = b.right + 8; y = b.top; }
+  else { x = ev.clientX + 14; y = ev.clientY + 14; }
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  if (x + w > innerWidth - 8) x = Math.max(8, x - w - 28);
+  if (y + h > innerHeight - 8) y = Math.max(8, y - h - 28);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+function hover(node, title, rows, label) {
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("class", "mark");
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", label);
+  node.addEventListener("pointermove", (e) => showTip(e, title, rows));
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("focus", (e) => showTip(e, title, rows));
+  node.addEventListener("blur", hideTip);
+}
+const cssVar = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
+
+function legend(id, series) {
+  const box = document.getElementById(id);
+  for (const s of series) {
+    const sp = el("span"); const i = el("i"); i.style.background = `var(${s.color})`;
+    sp.append(i, document.createTextNode(s.label)); box.append(sp);
+  }
+}
+
+// A bar or column segment: square at the baseline side, 4px round at the data end when `end`.
+function segPath(x, y, w, h, horizontal, end) {
+  const r = end ? Math.min(4, horizontal ? w : h, horizontal ? h / 2 : w / 2) : 0;
+  if (horizontal) return `M${x},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x}Z`;
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+function niceTicks(max, n) {
+  const raw = max / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const ticks = []; for (let v = 0; v <= max + step * 0.001; v += step) ticks.push(+v.toFixed(10));
+  if (ticks[ticks.length - 1] < max) ticks.push(ticks[ticks.length - 1] + step);
+  return ticks;
+}
+const tickFmt = (v, max) => max >= 10 ? "$" + int(Math.round(v)) : max >= 0.1 ? "$" + v.toFixed(2) : "$" + v.toFixed(3);
+
+// Horizontal (stacked) bars: rows [{label, values:[...], title}], series [{label, color}].
+function hbars(id, rows, series, opts = {}) {
+  const box = document.getElementById(id);
+  const draw = () => {
+    box.replaceChildren();
+    const W = box.clientWidth, labW = Math.min(opts.labW ?? 150, Math.round(W * 0.42)), valW = 64, bar = 20, band = opts.band ?? 34, top = 4;
+    const H = top + rows.length * band + 24;
+    const plotW = Math.max(80, W - labW - valW);
+    const max = Math.max(...rows.map((r) => r.values.reduce((a, b) => a + b, 0)));
+    const ticks = niceTicks(max, Math.max(2, Math.min(5, Math.floor(plotW / 90))));
+    const tmax = ticks[ticks.length - 1], sx = (v) => (v / tmax) * plotW;
+    const svg = el("svg:svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "group", "aria-label": opts.aria || "" });
+    for (const t of ticks) {
+      const x = labW + sx(t);
+      svg.append(el("svg:line", { x1: x, x2: x, y1: top, y2: H - 20, stroke: t === 0 ? cssVar("--axis") : cssVar("--grid"), "stroke-width": 1, "shape-rendering": "crispEdges" }));
+      svg.append(el("svg:text", { x, y: H - 5, "text-anchor": "middle" }, tickFmt(t, tmax)));
+    }
+    rows.forEach((r, i) => {
+      const y = top + i * band + (band - bar) / 2;
+      svg.append(el("svg:text", { x: labW - 10, y: y + bar / 2 + 4, "text-anchor": "end", class: "lab" }, r.label));
+      let x0 = labW; const total = r.total ?? r.values.reduce((a, b) => a + b, 0);
+      const last = r.values.reduce((li, v, j) => (v > 0 ? j : li), -1);
+      r.values.forEach((v, j) => {
+        if (v <= 0) return;
+        const w = sx(v), gap = j < last ? 2 : 0;
+        const p = el("svg:path", { d: segPath(x0, y, Math.max(0.5, w - gap), bar, true, j === last), fill: `var(${series[j].color})` });
+        const rowsTip = series.map((s, k) => ({ color: `var(${s.color})`, value: (opts.fmt || usd)(r.values[k]), label: s.label }));
+        if (series.length > 1) rowsTip.push({ value: (opts.fmt || usd)(total), label: "total" });
+        hover(p, r.title || r.label, series.length > 1 ? rowsTip : [{ value: (opts.fmt || usd)(v), label: r.note || "" }],
+          `${r.label}, ${series[j].label}: ${(opts.fmt || usd)(v)}`);
+        svg.append(p); x0 += w;
+      });
+      svg.append(el("svg:text", { x: labW + sx(total) + 6, y: y + bar / 2 + 4, class: "val" }, (opts.fmt || usd)(total)));
+    });
+    box.append(svg);
+  };
+  draw(); new ResizeObserver(draw).observe(box);
+}
+
+// Stacked columns.
+function columns(id, cols, series) {
+  const box = document.getElementById(id);
+  const draw = () => {
+    box.replaceChildren();
+    const W = box.clientWidth, H = 240, left = 44, bottom = 34, top = 8, right = 6;
+    const plotW = W - left - right, plotH = H - top - bottom;
+    const max = Math.max(...cols.map((c) => c.values.reduce((a, b) => a + b, 0)));
+    const ticks = niceTicks(max, 4), tmax = ticks[ticks.length - 1], sy = (v) => (v / tmax) * plotH;
+    const svg = el("svg:svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "group", "aria-label": "Cost by hour" });
+    for (const t of ticks) {
+      const y = top + plotH - sy(t);
+      svg.append(el("svg:line", { x1: left, x2: W - right, y1: y, y2: y, stroke: t === 0 ? cssVar("--axis") : cssVar("--grid"), "stroke-width": 1, "shape-rendering": "crispEdges" }));
+      svg.append(el("svg:text", { x: left - 6, y: y + 4, "text-anchor": "end" }, "$" + int(t)));
+    }
+    const slot = plotW / cols.length, cw = Math.min(24, slot - 2);
+    cols.forEach((c, i) => {
+      const x = left + i * slot + (slot - cw) / 2;
+      let y0 = top + plotH; const total = c.values.reduce((a, b) => a + b, 0);
+      const last = c.values.reduce((li, v, j) => (v > 0 ? j : li), -1);
+      c.values.forEach((v, j) => {
+        if (v <= 0) return;
+        const h = sy(v), gap = j < last ? 2 : 0;
+        const p = el("svg:path", { d: segPath(x, y0 - h + gap, cw, Math.max(0.5, h - gap), false, j === last), fill: `var(${series[j].color})` });
+        const rows = series.map((s, k) => ({ color: `var(${s.color})`, value: usd(c.values[k]), label: s.label }));
+        rows.push({ value: usd(total), label: "total" });
+        hover(p, c.title, rows, `${c.title}, ${series[j].label}: ${usd(v)}`);
+        svg.append(p); y0 -= h;
+      });
+      if (c.tick) svg.append(el("svg:text", { x: x + cw / 2, y: H - bottom + 16, "text-anchor": "middle" }, c.tick));
+      if (c.tick2) svg.append(el("svg:text", { x: x + cw / 2, y: H - bottom + 30, "text-anchor": "middle" }, c.tick2));
+    });
+    box.append(svg);
+  };
+  draw(); new ResizeObserver(draw).observe(box);
+}
+
+function table(id, head, rows, numeric) {
+  const t = document.getElementById(id);
+  const tr = el("tr");
+  head.forEach((h, i) => tr.append(el("th", numeric[i] ? { class: "n" } : {}, h)));
+  const thead = el("thead"); thead.append(tr); t.append(thead);
+  const tb = el("tbody");
+  for (const r of rows) {
+    const row = el("tr");
+    r.forEach((c, i) => row.append(el("td", numeric[i] ? { class: "n" } : {}, c)));
+    tb.append(row);
+  }
+  t.append(tb);
+}
+
+// Claude: roles by token type
+const tokSeries = [{ label: "Cache reads", color: "--s1" }, { label: "Cache writes", color: "--s2" }, { label: "Output", color: "--s3" }];
+legend("lg-roles", tokSeries);
+const roleLabel = (r) => r.key === "coordinator" ? r.label : `${r.label} (${r.agents})`;
+hbars("ch-roles", C.roles.map((r) => ({ label: roleLabel(r), values: [r.cost_cr, r.cost_cw, r.cost_out], total: r.cost })), tokSeries, { labW: 170, aria: "Claude cost by role and token type" });
+table("tb-roles", ["Who", "Agents", "Requests", "Input", "Cache reads", "Cache writes", "Output", "Cost"],
+  [...C.roles.map((r) => [r.label, int(r.agents), int(r.requests), int(r.inp), compact(r.cr), compact(r.cw), compact(r.out), usd(r.cost)]),
+   ["All", int(subagents + 1), int(T.requests), int(T.inp), compact(T.cr), compact(T.cw5 + T.cw1h), compact(T.out), usd(T.cost)]],
+  [0, 1, 1, 1, 1, 1, 1, 1]);
+const tbr = document.getElementById("tb-roles");
+const cb = T.cost_by;
+tbr.after(el("p", { class: "note" }, `Cost by token type, all: input ${usd(cb.inp)}, cache reads ${usd(cb.cr)}, cache writes ${usd(cb.cw5 + cb.cw1h)} (${usd(cb.cw1h)} of it for 1-hour writes), output ${usd(cb.out)}.`));
+
+// Claude: milestones
+const roleSeries = [{ label: "Coordinator", color: "--s1" }, { label: "Subagents", color: "--s2" }];
+legend("lg-ms", roleSeries); legend("lg-hr", roleSeries);
+hbars("ch-ms", C.milestones.map((m) => ({ label: m.name, values: [m.coord, m.subs], title: `${m.name} (${m.hours} h)` })), roleSeries, { labW: 150, band: 30, aria: "Claude cost by milestone window" });
+const cet = (iso) => { const d = new Date(Date.parse(iso) + 3600e3); return d.toISOString().slice(5, 16).replace("T", " ").replace("-", "-"); };
+table("tb-ms", ["Window", "Ends (CET)", "Hours", "Coordinator", "Subagents", "Total", "Per hour"],
+  C.milestones.map((m) => [m.name, cet(m.end), m.hours.toFixed(1), usd(m.coord), usd(m.subs), usd(m.coord + m.subs), usd((m.coord + m.subs) / m.hours)]),
+  [0, 1, 1, 1, 1, 1, 1]);
+
+// Claude: hours
+columns("ch-hr", C.hours.map((h, i) => {
+  const hh = h.h.slice(11, 13), day = h.h.slice(8, 10) === "01" ? "Dec 1" : "Dec 2";
+  return { values: [h.coord, h.subs], title: `${day}, ${hh}:00 to ${hh}:59 CET`, tick: i % 3 === 0 ? hh : "", tick2: (i === 0 || hh === "00") ? day : "" };
+}), roleSeries);
+table("tb-hr", ["Hour (CET)", "Coordinator", "Subagents", "Total"],
+  C.hours.map((h) => [h.h.replace("T", " ") + ":00", usd(h.coord), usd(h.subs), usd(h.coord + h.subs)]), [0, 1, 1, 1]);
+
+// Claude: tasks
+document.getElementById("tasks-note").textContent = `${C.task_count} subagents in all; the median one cost ${usd(C.task_median)}. The coordinator, for comparison: ${usd(coord.cost)} over the whole session.`;
+table("tb-tasks", ["Subagent (its task)", "Requests", "Output tokens", "Cost"], C.tasks.map((t) => [t.desc, int(t.requests), int(t.out), usd(t.cost)]), [0, 1, 1, 1]);
+
+// Gemini
+const reviews = G.reviews_ccusage + G.reviews_json_only;
+tiles("tiles-gem", [
+  { label: "Review runs", value: int(reviews), detail: `plus ${G.unreadable} conversations that couldn't be read` },
+  { label: "Input tokens", value: compact(G.inp + G.cr), detail: `${compact(G.cr)} of them cache reads` },
+  { label: "Output tokens", value: compact(G.out), detail: `plus about ${compact(G.thinking_est)} thinking (extrapolated)` },
+  { label: "API-price equivalent", value: usd(G.cost_reviews), detail: `ccusage, ${G.reviews_ccusage} runs, thinking not included; not billed` },
+]);
+table("tb-gem", ["What", "Count", "Where it comes from"], [
+  ["Review runs with token counts", int(G.reviews_ccusage), "Antigravity's local conversation store, read by ccusage (agy runs matched to LaptopLM by their worktree)"],
+  ["Review runs known from their saved output", int(G.reviews_json_only), "their review JSON (the store has no steps for them)"],
+  ["Conversations that couldn't be read", int(G.unreadable), "same time span; probably reviews, not counted above"],
+  ["Saved review outputs that still exist", int(G.json_files), "review-*.json; the rest were deleted once their review file was written"],
+  ["Thinking tokens in those saved outputs", int(G.thinking_known), `${G.ratio} times their visible output; the store leaves thinking out`],
+  ["Thinking tokens, all runs (extrapolation)", "about " + compact(G.thinking_est), `visible output of all runs times ${G.ratio}`],
+  ["Median review run", usd(G.median_review), `API-price equivalent; a saved run took ${G.median_minutes} minutes (median)`],
+  ["Sandbox checks and one build", `${G.sandbox} and ${G.builds}`, "setting up the worker's sandbox; the docler page-number fix (docler 2.5.3)"],
+  ["Review files in docs/reviews", "65", "one per review; some hold several runs (a re-review of the fixes)"],
+], [0, 1, 0]);
+
+// Production
+tiles("tiles-prod", [
+  { label: "Model calls", value: usd(P.model_total), detail: `${int(P.calls - P.docler_calls)} calls, billed or priced` },
+  { label: "Document conversions", value: usd(P.docler), detail: `${int(P.docler_pages)} pages, notional (own server)` },
+  { label: "Reserved before the calls", value: usd(P.est), detail: "the budget's estimates, then settled to the real cost" },
+]);
+const F = P.features.filter((f) => f.model_cost > 0);
+const byItem = [...F].sort((a, b) => b.per_item_models - a.per_item_models);
+const one = [{ label: "Cost", color: "--s1" }];
+hbars("ch-item", byItem.map((f) => ({ label: f.label.replace(" (ingest job)", ""), values: [f.per_item_models], title: f.label, note: `per item, ${f.items} ${f.items === 1 ? "item" : "items"}` })), one,
+  { labW: 160, band: 28, fmt: usdSmall, aria: "Production cost per item" });
+table("tb-item", ["Item", "Items", "Calls", "Per item"], byItem.map((f) => [f.label, int(f.items), int(f.calls), usdSmall(f.per_item_models)]), [0, 1, 1, 1]);
+const byFeat = [...F].sort((a, b) => b.model_cost - a.model_cost);
+hbars("ch-feat", byFeat.map((f) => ({ label: f.feature, values: [f.model_cost], note: `${f.calls} calls` })), one,
+  { labW: 160, band: 28, fmt: usdSmall, aria: "Production cost per feature" });
+table("tb-feat", ["Feature", "Calls", "Models", "Model cost", "docler (notional)", "Estimates"],
+  byFeat.map((f) => [f.feature, int(f.calls), f.models.join(", "), usdSmall(f.model_cost), f.docler ? usdSmall(f.docler) : "", usdSmall(f.est)]), [0, 1, 0, 1, 1, 1]);
+table("tb-models", ["Model", "Calls", "Input tokens", "Output tokens", "Cost"],
+  P.models.map((m) => [m.model === "docler" ? "docler (pages; notional)" : m.model, int(m.calls), m.model === "docler" ? int(m.units) + " pages" : int(m.inp), m.out ? int(m.out) : "", usdSmall(m.cost)]),
+  [0, 1, 1, 1, 1]);
+</script>
+</body>
+</html>
