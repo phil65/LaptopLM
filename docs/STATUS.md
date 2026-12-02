@@ -104,7 +104,8 @@ notebooks); guest sign-ins are limited to 5 per IP and hour.
 - Polish left after 6.4 (expanded viewers are built): the studio list
   polls every ~4 s instead of 2 (SWR dedupe, suspected). The presentation's
   outline isn't editable before rendering (spec says it can be; not built).
-  The worker runs one job at a time: a second studio output waits.
+  The worker runs one job at a time in its main lane (a second studio output
+  waits), plus quick jobs (text, pages, notes, summaries) in a second lane.
 - Bun 1.4.6: switch `bun lint` from the oxlint script to Bun's own linter.
 - The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is

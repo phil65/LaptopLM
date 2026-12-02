@@ -28,7 +28,8 @@ whose sources include this repository's own spec and reviews (source lists in
   highlighted. Invented markers are dropped before the answer is stored. Answers
   can be saved as notes.
 - **Notes:** written by hand in a Markdown editor, saved from the chat, or made by
-  the studio; a ticked note is searched like a source.
+  the studio. As in NotebookLM they stay apart from the sources: unticked when
+  made, a note ticked on purpose is searched like a source.
 - **Studio** (every output takes a "customize" instruction):
   - reports: FAQ, study guide, briefing doc, timeline, or a format you describe,
     streamed into a note with citations;

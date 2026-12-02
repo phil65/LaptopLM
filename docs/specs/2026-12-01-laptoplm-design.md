@@ -153,10 +153,15 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   English or German), start and end character offsets, page number (the
   physical PDF page, which is what docling counts) and the printed page
   label where the PDF has one (`/PageLabels`): citations say "p. 17 (PDF
-  p. 23)", or "PDF p. 23" without a label.
+  p. 23)", or "PDF p. 23" without a label. Also the page the chunk ends on:
+  a chat citation of a chunk across a page break says "pp. 17–18 (PDF pp.
+  23–24)".
 - `note`: notebook, `kind` (manual, saved_answer, studio), studio type,
   title, Markdown, citations (JSONB). Each note has a `source` row of kind
-  `note`, so a ticked note is searched like any source. Saving a note
+  `note`, so a ticked note is searched like any source; it starts unticked
+  (NotebookLM keeps notes apart: answers and studio outputs mustn't cite the
+  model's own briefing doc back), and "select all" covers the sources only.
+  Saving a note
   re-indexes it (a deduplicated job, so quick edits make one); a studio note
   is indexed once it has finished streaming. Notes don't count toward the
   source limit (NotebookLM keeps them apart too); at most 100 per notebook.
@@ -361,7 +366,10 @@ Columns can be collapsed; on mobile they are tabs. Home is a grid of notebooks
   Values are settings.
 - The worker takes turns between owners: the next job is the oldest of the
   owner whose last claimed job is the longest ago, so one user's queue doesn't
-  hold up everyone else's.
+  hold up everyone else's. Within a turn, quick jobs (pasted text, pages,
+  notes, notebook summaries: `job.quick`) go first, and a second lane in the
+  worker runs only those, so they don't wait minutes behind a long PDF's
+  conversion.
 - Global daily budget: before a model call, a `reserved` row with an
   estimated cost is inserted in a transaction that first checks the day's
   total (an advisory lock makes concurrent checks wait for each other); after
