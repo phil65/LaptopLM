@@ -146,8 +146,8 @@ export type ReserveOptions = { limits?: BudgetLimits; ttlMs?: number };
 
 /**
  * Reserves the estimate against today's budget and the user's share: the row's ID, or a
- * LimitError when either has no room for it. A user that no longer exists (a guest that
- * signed in meanwhile) counts as nobody's.
+ * LimitError when either has no room for it, or the user no longer exists. A call for
+ * nobody (no user named) counts against the day's total only.
  */
 export async function reserve(
   call: Reservation,
@@ -161,7 +161,13 @@ export async function reserve(
     // A statement after the lock: under READ COMMITTED it sees every reservation
     // committed by those that held the lock before.
     const tier = await tierOf(tx, call.userId, true);
-    const userId = tier.known ? call.userId : null;
+    // Named, but gone: a guest who signed in (their notebooks moved, and the calls'
+    // owner lookup finds the account) or was deleted, and what the calls were for is
+    // gone too. Counted to nobody, they would skip every share (review: Gemini #3).
+    if (call.userId !== null && !tier.known) {
+      throw new LimitError("spend", MESSAGES.gone);
+    }
+    const userId = call.userId;
     const spent = await spentToday(userId, tx);
     // Nothing reserves past a budget of 0, not even a call estimated at nothing.
     const refused =

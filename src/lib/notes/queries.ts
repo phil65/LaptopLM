@@ -15,7 +15,8 @@ import {
   requireNotebook,
 } from "@/lib/notebooks/access";
 import { displayTitle, firstLineTitle } from "@/lib/sources/queries";
-import { takeRate } from "@/lib/usage/limits";
+import { MESSAGES } from "@/lib/usage/errors";
+import { quotasFor, takeQuota, takeRate, userTier } from "@/lib/usage/limits";
 
 // Notes (the spec's Data model): written by the user, saved from a chat answer, or written
 // by the studio. Each ready note has a `source` row of kind note holding the indexed copy
@@ -419,10 +420,16 @@ export async function failStudioNote(id: string): Promise<boolean> {
  * for a new text of a note that isn't hand-written, and for a studio note that isn't
  * ready.
  */
+// Edits that index a note again, a minute, per request the routes allow: the editor saves
+// after each pause in typing, so well above what a person types, and far below the
+// thousands a script could make across a notebook's notes (security review, Gemini #4).
+const EDITS_PER_REQUEST = 6;
+
 export async function updateNote(
   userId: string,
   id: string,
   input: z.input<typeof updateInput>,
+  options: { editsPerMinute?: number } = {},
 ): Promise<schema.Note> {
   const { title, markdown } = updateInput.parse(input);
   const existing = await requireNote(userId, id);
@@ -462,6 +469,19 @@ export async function updateNote(
       return linked!;
     }
     const reindex = text !== current.markdown;
+    if (reindex) {
+      // In the transaction: an edit refused here isn't saved (the editor keeps it
+      // unsaved and sends it with the next save).
+      const max =
+        options.editsPerMinute ??
+        quotasFor(await userTier(userId, tx)).requestsPerMinute * EDITS_PER_REQUEST;
+      await takeQuota(
+        userId,
+        "rate:note-edits",
+        { max, windowMs: 60_000, message: MESSAGES.rate, kind: "rate" },
+        tx,
+      );
+    }
     await tx
       .update(source)
       .set({

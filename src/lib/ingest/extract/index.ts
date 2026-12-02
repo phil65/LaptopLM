@@ -13,7 +13,7 @@ import {
   isolatedPageLabels,
 } from "../isolated";
 import type { DoclerClient } from "./docler";
-import { converterFor, docler, isTimeout } from "./docler";
+import { converterFor, DOCLER_MAX_PAGES, docler, isTimeout } from "./docler";
 import type { Generate } from "./image";
 import { isTranscribable, transcribeImage } from "./image";
 import type { Extraction, RawMeta } from "./meta";
@@ -220,7 +220,10 @@ async function convertBytes(
       // it held docler (and the worker) for minutes, and docler may still be at it, so it
       // counts as guessed: slow documents use up the user's share instead of being free
       // to send again and again (security review LIMITS-3).
-      (error) => ({ cost: isTimeout(error) ? estimate : 0 }),
+      // At least the pages docling may read: a small file can hold slow pages too.
+      (error) => ({
+        cost: isTimeout(error) ? Math.max(estimate, pagesCost(DOCLER_MAX_PAGES)) : 0,
+      }),
     );
     pageLabels = await labelsWithin(labels, labelsTimeoutMs, options.signal);
   } finally {

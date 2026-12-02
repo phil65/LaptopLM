@@ -1,5 +1,5 @@
 // Background jobs: `bun worker`, the compose `worker`. The loop is src/lib/jobs/worker.ts.
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 
 import type { Scope, Span } from "@sentry/bun";
 
@@ -147,6 +147,10 @@ function touch(): void {
     console.error("worker: can't write the heartbeat file", error);
   });
 }
+// A restarted container keeps its /tmp: the last run's heartbeat would look 90 s stale
+// to the healthcheck, which kills the worker then (compose.yml). Gone, it's only
+// "not healthy yet" until the loop's first sign.
+await rm(HEARTBEAT, { force: true });
 const toucher = setInterval(touch, TOUCH_EVERY_MS);
 
 console.log("worker up");

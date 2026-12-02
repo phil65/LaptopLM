@@ -11,7 +11,10 @@ import { mockEmbedding, mockModels } from "@/lib/ai/mock";
 import { chatResponse } from "@/lib/chat/answer";
 import { getDb, schema } from "@/lib/db";
 import { extract } from "@/lib/ingest/extract";
-import { MESSAGES as DOCLER_MESSAGES } from "@/lib/ingest/extract/docler";
+import {
+  DOCLER_MAX_PAGES,
+  MESSAGES as DOCLER_MESSAGES,
+} from "@/lib/ingest/extract/docler";
 import { ExtractionError } from "@/lib/ingest/extract/meta";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { claim, enqueue } from "@/lib/jobs/queue";
@@ -629,7 +632,7 @@ describe("document conversions", () => {
 
   // Security review LIMITS-3: a conversion that times out held docler for minutes (and
   // docler may go on), so it counts as guessed; one docler refuses costs nothing.
-  test("timed out: counts its estimate; failed otherwise: nothing", async () => {
+  test("timed out: counts at least the page cap; failed otherwise: nothing", async () => {
     const pdf = new Uint8Array(
       await readFile(
         new URL("../../../test/fixtures/pages/front-matter.pdf", import.meta.url),
@@ -664,7 +667,11 @@ describe("document conversions", () => {
     }
     expect(settled).toHaveLength(2);
     expect(settled[0]!.estimate).toBeGreaterThan(0);
-    expect(settled[0]!.settlement).toEqual({ cost: settled[0]!.estimate });
+    // At least the pages docling may read (a small file can hold slow pages).
+    expect(settled[0]!.settlement).toEqual({
+      cost: Math.max(settled[0]!.estimate, DOCLER_MAX_PAGES * 0.0005),
+    });
+    expect(settled[0]!.settlement!.cost).toBeGreaterThan(settled[0]!.estimate);
     expect(settled[1]!.settlement).toEqual({ cost: 0 });
   });
 });

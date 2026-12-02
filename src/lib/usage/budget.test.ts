@@ -82,8 +82,12 @@ describe("reservations", () => {
     ).rejects.toBeInstanceOf(LimitError);
   });
 
-  test("a user that no longer exists counts as nobody's", async () => {
-    const id = await reserve(call(0.1, crypto.randomUUID()), { limits: LIMITS });
+  // Counted to nobody, such calls skipped every share (review of the M7 fixes, #3).
+  test("a user that no longer exists is refused; a call for nobody isn't", async () => {
+    await expect(
+      reserve(call(0.1, crypto.randomUUID()), { limits: LIMITS }),
+    ).rejects.toMatchObject({ kind: "spend", message: MESSAGES.gone });
+    const id = await reserve(call(0.1), { limits: LIMITS });
     expect((await row(id)).userId).toBeNull();
   });
 });

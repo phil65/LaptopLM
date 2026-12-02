@@ -255,18 +255,26 @@ describe("creating notes", () => {
 
 // Security review (Gemini limits #5): every new note is an indexing job.
 describe("the rate of new notes", () => {
-  test("new notes and saved answers count against the per-minute rate; edits don't", async () => {
+  test("new notes count against the per-minute rate", async () => {
     const { user, notebook } = await setup();
-    const note = await createNote(
-      user.id,
-      notebook.id,
-      { markdown: "one" },
-      { requestsPerMinute: 1 },
-    );
+    await createNote(user.id, notebook.id, { markdown: "one" }, { requestsPerMinute: 1 });
     await expect(
       createNote(user.id, notebook.id, { markdown: "two" }, { requestsPerMinute: 1 }),
     ).rejects.toMatchObject({ kind: "rate", message: MESSAGES.rate });
-    await updateNote(user.id, note.id, { markdown: "one, edited" });
+  });
+
+  test("edits that index again have their own rate; a refused one isn't saved", async () => {
+    const { user, notebook } = await setup();
+    const note = await createNote(user.id, notebook.id, { markdown: "one" });
+    const limit = { editsPerMinute: 2 };
+    await updateNote(user.id, note.id, { markdown: "two" }, limit);
+    // A title alone indexes nothing: not counted.
+    await updateNote(user.id, note.id, { title: "Renamed" }, limit);
+    await updateNote(user.id, note.id, { markdown: "three" }, limit);
+    await expect(
+      updateNote(user.id, note.id, { markdown: "four" }, limit),
+    ).rejects.toMatchObject({ kind: "rate" });
+    expect((await getNote(user.id, note.id)).markdown).toBe("three");
   });
 });
 

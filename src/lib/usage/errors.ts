@@ -39,6 +39,7 @@ export const MESSAGES = {
   guestsBudget: `Guests have used up today's AI budget for guests. ${SIGN_IN}, or try again tomorrow.`,
   userSpend: "You've used your share of today's AI budget. Try again tomorrow.",
   rate: "Too many requests at once. Wait a moment and try again.",
+  gone: "The account this was for no longer exists.",
   signIn: SIGN_IN,
 };
 
