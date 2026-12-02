@@ -25,6 +25,7 @@ import {
   MAX_INPUT_CHARS,
   MESSAGES,
   notebookPrompt,
+  withoutMetaOpening,
   type GenerateNotebookSummary,
   type SummarySource,
 } from "./notebook-summary";
@@ -714,6 +715,50 @@ describe("cleaning", () => {
     });
     const long = cleanNotebookSummary({ ...ANSWER, summary: "a ".repeat(5000) });
     expect(Array.from(long.summary).length).toBe(2000);
+  });
+
+  test("instructions forbid an opening about the sources", () => {
+    const text = instructions("3f9a0c1d2e4b5a69");
+    expect(text).toContain("This collection of sources");
+    expect(text).toContain("The provided texts");
+  });
+
+  test("a meta sentence at the start goes when two sentences are left", () => {
+    const rest =
+      "**Plate tectonics** moves continents. Plates sink at **subduction zones**.";
+    for (const opening of [
+      "This collection of sources explores how the Earth's surface changes.",
+      "These sources examine plate tectonics from several angles.",
+      "The provided texts discuss the movement of the lithosphere.",
+      "Taken together, these five documents describe the theory of plate motion.",
+      "**These sources** collectively cover geology and its history in depth.",
+      "These sources are all about the slow movement of continents.",
+      "Diese Quellen behandeln die Bewegung der Kontinente im Detail.",
+      "Die vorliegenden Texte beschreiben die Plattentektonik ausführlich.",
+    ]) {
+      expect(withoutMetaOpening(`${opening} ${rest}`)).toBe(rest);
+      expect(
+        cleanNotebookSummary({ ...ANSWER, summary: `${opening} ${rest}` }).summary,
+      ).toBe(rest);
+    }
+  });
+
+  test("the opening stays: too little would be left, or it's about the subject", () => {
+    // One sentence left: the meta sentence carries too much of the summary.
+    const short = "These sources explore plate tectonics in depth. Plates move.";
+    expect(withoutMetaOpening(short)).toBe(short);
+    for (const text of [
+      // A subject that happens to be called sources, papers or documents.
+      "The sources of the Nile puzzled explorers for centuries. Speke found one. Others disagreed.",
+      "The documents released in 2016 revealed offshore companies. Many resigned. Laws changed.",
+      "The Federalist Papers argued for the Constitution. Hamilton wrote most. Madison wrote some.",
+      "Die Quellen des Nils waren lange unbekannt. Speke fand eine. Andere widersprachen.",
+      // Too short to be a whole sentence: an abbreviation cut it.
+      "These sources describe Dr. Smith's work on plates. It is new. It is good.",
+      "Plate tectonics explains earthquakes. These sources agree. Plates move.",
+    ]) {
+      expect(withoutMetaOpening(text)).toBe(text);
+    }
   });
 
   test("the cut never frees a URL from its code span (M1 review)", () => {

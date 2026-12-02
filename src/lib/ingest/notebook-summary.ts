@@ -80,8 +80,10 @@ export function instructions(
     "Write in the language most of the sources are written in.",
     "summary: 4 to 6 sentences, one paragraph, on what the sources together are about and",
     "what they say. Put the 3 to 6 key terms in bold with Markdown's double asterisks",
-    "(**term**); no other Markdown, no links. Start with the subject, never with the",
-    "sources themselves ('These sources', 'These texts', 'The notebook').",
+    "(**term**); no other Markdown, no links. Begin with the subject itself, as an",
+    "encyclopedia article does; never open with or mention the sources, texts, collection",
+    "or notebook as such (not 'This collection of sources…', 'These sources…', 'The",
+    "provided texts…', 'Diese Quellen…').",
     "questions: exactly 3 questions the sources answer, each one short sentence.",
     "emoji: one emoji that fits the notebook's subject.",
     ...(options.title
@@ -194,6 +196,53 @@ export function cleanEmoji(value: string): string | null {
   return first;
 }
 
+// An opening about the sources instead of their subject ("This collection of sources
+// explores…"), which models write despite the instructions: a determiner, maybe a word
+// like "provided", the sources by some name, maybe "together", then a verb that says what
+// they do. The verb keeps a subject that merely has such a name ("The sources of the
+// Nile…", "The documents released in 2016…"). English and German, the sources' usual
+// languages; "the" only with a word that marks the sources as given, or with a noun no
+// subject is likely to be called alone.
+const META_VERBS = String.raw`(?:explor|examin|discuss|describ|cover|provid|present|offer|focus|detail|address|deal|cent(?:er|re)|outlin|highlight|delv|investigat|analy[sz]|trac|compil|consist|compris|span|includ|concern|revolv|introduc|review|survey|look|rang|bring|draw|paint|giv|shed|touch|illuminat|captur|collect|gather|contain|featur|form|tell|show|reveal|demonstrat|emphasi[sz]|underscor|are\b|is\b)\p{L}*`;
+const META_NOUNS = String.raw`(?:sources?|texts?|documents?|materials?|excerpts?|articles?|papers?|readings?|notebook|collection|compilation|selection)`;
+const GIVEN = String.raw`(?:provided|given|selected|uploaded|attached|following|accompanying|above|combined|various|several|two|three|four|five|six|seven|eight|nine|ten|\d+)`;
+const META_EN = new RegExp(
+  String.raw`^(?:(?:taken together|together|collectively|overall),?\s+)?` +
+    String.raw`(?:(?:this|these|all|both)\s+(?:${GIVEN}\s+){0,2}|the\s+(?:${GIVEN}\s+){1,2}|the\s+(?=(?:sources|excerpts|notebook|collection|readings)\b))` +
+    String.raw`(?:(?:collection|set|selection|compilation|body|group)\s+of\s+(?:[\p{L}-]+\s+){0,2}?)?` +
+    String.raw`${META_NOUNS}` +
+    String.raw`(?:,?\s+(?:here|provided|together|collectively|taken together|all|combined|presented|at hand),?)*\s+` +
+    META_VERBS,
+  "iu",
+);
+const META_DE = new RegExp(
+  String.raw`^(?:(?:zusammen|zusammengenommen|insgesamt),?\s+)?` +
+    String.raw`(?:diese|die|alle|beide)\s+(?:(?:vorliegenden|bereitgestellten|ausgewählten|hochgeladenen|folgenden|angegebenen|genannten)\s+)?` +
+    String.raw`(?:sammlung\s+(?:von|aus)\s+(?:[\p{L}-]+\s+)?)?` +
+    String.raw`(?:quellen|texte|dokumente|materialien|auszüge|sammlung|artikel)` +
+    String.raw`(?:,?\s+(?:hier|zusammen|gemeinsam|insgesamt),?)*\s+` +
+    String.raw`(?:behandel|beschreib|untersuch|befass|beleucht|thematisier|erläuter|biet|geb|zeig|diskutier|stell|dokumentier|erklär|dreh|umfass|enthalt|enthält|liefer|konzentrier|widm|bild|sind\b|ist\b|geh)\p{L}*`,
+  "iu",
+);
+// Fewer words than this, and the "sentence" likely ended at an abbreviation ("Dr.").
+const MIN_META_WORDS = 5;
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
+/**
+ * The text without its first sentence when that one is about the sources rather than
+ * their subject, and at least two sentences are left (else it carries too much of the
+ * summary to lose); otherwise the text as it is.
+ */
+export function withoutMetaOpening(text: string): string {
+  const [first, ...rest] = Array.from(sentences.segment(text), (part) => part.segment);
+  if (first === undefined) return text;
+  const plain = first.replaceAll(/[*_]/g, "").trim();
+  if (!META_EN.test(plain) && !META_DE.test(plain)) return text;
+  if (plain.split(/\s+/).length < MIN_META_WORDS) return text;
+  if (rest.filter((part) => part.trim() !== "").length < 2) return text;
+  return rest.join("").trim();
+}
+
 // Printable first (dropping a zero-width character between `]` and `(` would make a link
 // after the sanitizing), then sanitized and reduced to emphasis, and only then cut and
 // trimmed: cut first, half a link or image could stay behind as raw syntax. Generous before
@@ -203,7 +252,8 @@ export function cleanEmoji(value: string): string | null {
 function cleanSummaryMarkdown(value: string): string {
   const printable = cleanText(value, 4 * MAX_SUMMARY);
   if (printable === null) return "";
-  const full = inlineEmphasisOnly(sanitizeMarkdown(printable));
+  // Before the sanitizing, which then sees only what stays.
+  const full = inlineEmphasisOnly(sanitizeMarkdown(withoutMetaOpening(printable)));
   let budget = MAX_SUMMARY;
   for (;;) {
     const cut = cleanText(full, budget) ?? "";
