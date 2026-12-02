@@ -55,6 +55,8 @@ type EnqueueOptions = {
   dedupeKey?: string;
   runAfter?: Date;
   maxAttempts?: number;
+  // Takes seconds: ahead of the owner's slow jobs, and in the worker's quick lane.
+  quick?: boolean;
   // The caller's transaction, so the job exists exactly when the rows it works on do; the
   // notification then goes out on commit.
   tx?: Tx;
@@ -78,6 +80,7 @@ export async function enqueue(
       dedupeKey: options.dedupeKey,
       runAfter: options.runAfter,
       maxAttempts: options.maxAttempts,
+      quick: options.quick,
     })
     .onConflictDoUpdate({
       target: job.dedupeKey,
@@ -106,18 +109,28 @@ const ownersLastClaim = sql`(SELECT max(claimed.claimed_at) FROM ${job} AS claim
 //
 // Owners take turns (security review LIMITS-3): the next job is the oldest of the owner
 // whose last claim is the longest ago (never claimed: first), so one user's hundred queued
-// jobs hold up someone else's new source for one job, not a hundred.
+// jobs hold up someone else's new source for one job, not a hundred. Within the owner's
+// turn, quick jobs first: pasted text added with a long PDF doesn't wait minutes for its
+// conversion (exploration F9). `quickOnly` is the worker's quick lane, which runs while
+// the other lane is busy with a slow job.
 export async function claim(
-  options: { leaseMs?: number } = {},
+  options: { leaseMs?: number; quickOnly?: boolean } = {},
 ): Promise<ClaimedJob | null> {
   const leaseMs = options.leaseMs ?? LEASE_MS;
   const db = getDb();
   const next = db
     .select({ id: job.id })
     .from(job)
-    .where(and(eq(job.status, "queued"), lte(job.runAfter, sql`now()`)))
+    .where(
+      and(
+        eq(job.status, "queued"),
+        lte(job.runAfter, sql`now()`),
+        options.quickOnly ? eq(job.quick, true) : undefined,
+      ),
+    )
     .orderBy(
       sql`${ownersLastClaim} ASC NULLS FIRST`,
+      desc(job.quick),
       asc(job.runAfter),
       asc(job.createdAt),
     )

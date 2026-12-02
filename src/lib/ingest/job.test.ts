@@ -551,7 +551,7 @@ describe("failures", () => {
       .update(schema.job)
       .set({ status: "failed" })
       .where(sql`${schema.job.payload} ->> 'sourceId' = ${added.id}`);
-    await getDb().transaction((tx) => enqueueIngest(tx, added.id));
+    await getDb().transaction((tx) => enqueueIngest(tx, added));
     await getDb()
       .update(schema.source)
       .set({ status: "processing" })

@@ -245,6 +245,41 @@ describe("owners take turns", () => {
   });
 });
 
+describe("quick jobs (exploration F9)", () => {
+  test("within an owner's turn, quick jobs go before slow ones", async () => {
+    const notebookId = await owner();
+    await enqueue("noop", { notebookId, name: "pdf" });
+    await enqueue("noop", { notebookId, name: "text" }, { quick: true });
+    await enqueue("noop", { notebookId, name: "url" }, { quick: true });
+    const order: unknown[] = [];
+    for (let job = await claim(); job; job = await claim())
+      order.push(job.payload["name"]);
+    expect(order).toEqual(["text", "url", "pdf"]);
+  });
+
+  test("the owners' turns still come first", async () => {
+    const heavy = await owner();
+    const light = await owner();
+    await enqueue("noop", { notebookId: heavy, name: "heavy-text" }, { quick: true });
+    await enqueue("noop", { notebookId: heavy, name: "heavy-text-2" }, { quick: true });
+    await enqueue("noop", { notebookId: light, name: "light-pdf" });
+    const order: unknown[] = [];
+    for (let job = await claim(); job; job = await claim())
+      order.push(job.payload["name"]);
+    expect(order).toEqual(["heavy-text", "light-pdf", "heavy-text-2"]);
+  });
+
+  test("the quick lane claims only quick jobs", async () => {
+    const notebookId = await owner();
+    await enqueue("noop", { notebookId, name: "pdf" });
+    expect(await claim({ quickOnly: true })).toBeNull();
+    await enqueue("noop", { notebookId, name: "text" }, { quick: true });
+    expect((await claim({ quickOnly: true }))?.payload["name"]).toBe("text");
+    expect(await claim({ quickOnly: true })).toBeNull();
+    expect((await claim())?.payload["name"]).toBe("pdf");
+  });
+});
+
 describe("fencing", () => {
   test("a stale worker can't touch a job after it was reclaimed", async () => {
     await enqueue("noop", {});

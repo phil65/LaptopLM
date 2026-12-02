@@ -360,7 +360,7 @@ async function addSources(
       .returning();
     for (const row of rows) {
       // oxlint-disable-next-line no-await-in-loop -- one statement after another in the transaction
-      await enqueueIngest(tx, row.id);
+      await enqueueIngest(tx, row);
     }
     return rows;
   });
@@ -444,7 +444,7 @@ export async function retrySource(userId: string, id: string): Promise<schema.So
       if (!current) throw new SourceNotFoundError();
       return current;
     }
-    await enqueueIngest(tx, row.id);
+    await enqueueIngest(tx, row);
     return row;
   });
 }

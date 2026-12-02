@@ -432,6 +432,10 @@ export const job = pgTable(
     ownerId: text("owner_id"),
     // When it was last claimed: the owner whose last claim is the oldest goes next.
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    // A job that takes seconds (pasted text, a page, a note, a notebook summary): within
+    // an owner's turn it goes before slow ones (a long PDF's conversion), and the worker's
+    // quick lane runs only these (src/lib/jobs/queue.ts, exploration F9).
+    quick: boolean("quick").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()

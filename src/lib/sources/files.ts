@@ -466,7 +466,7 @@ export async function createFileSource(
             fileKey: stored.key,
           })
           .returning();
-        await enqueueIngest(tx, row!.id);
+        await enqueueIngest(tx, row!);
         return row!;
       });
     } catch (error) {

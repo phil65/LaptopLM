@@ -55,6 +55,10 @@ const CLEANUP_MS = 2000;
 
 export type WorkerOptions = {
   registry: Registry;
+  // "quick": the lane that claims only quick jobs (src/lib/jobs/queue.ts), next to the
+  // main one, so a long conversion doesn't hold up pasted text (exploration F9). It leaves
+  // the reaping and the sweeps to the main lane.
+  lane?: "all" | "quick";
   // Shutdown: ends the loop; the running job's handler is aborted and the job released.
   signal: AbortSignal;
   leaseMs?: number;
@@ -147,7 +151,10 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     })();
     return reaping;
   }
-  const reaper = setInterval(() => void reap(), options.reapEveryMs ?? REAP_EVERY_MS);
+  const housekeeping = options.lane !== "quick";
+  const reaper = housekeeping
+    ? setInterval(() => void reap(), options.reapEveryMs ?? REAP_EVERY_MS)
+    : undefined;
 
   let sweeping: Promise<void> | undefined;
   function sweep(): Promise<void> {
@@ -164,13 +171,17 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     })();
     return sweeping;
   }
-  const sweeper = setInterval(() => void sweep(), options.sweepEveryMs ?? SWEEP_EVERY_MS);
+  const sweeper = housekeeping
+    ? setInterval(() => void sweep(), options.sweepEveryMs ?? SWEEP_EVERY_MS)
+    : undefined;
 
   try {
-    // Jobs a stopped worker left behind.
-    await reap();
-    // After the reap: jobs it failed for good have had their onFailed.
-    await sweep();
+    if (housekeeping) {
+      // Jobs a stopped worker left behind.
+      await reap();
+      // After the reap: jobs it failed for good have had their onFailed.
+      await sweep();
+    }
     let failures = 0;
     while (!signal.aborted) {
       options.onTick?.();
@@ -178,7 +189,10 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
       wakeup.reset();
       try {
         // oxlint-disable-next-line no-await-in-loop -- the loop: one job after another
-        const job = await claim({ leaseMs: options.leaseMs });
+        const job = await claim({
+          leaseMs: options.leaseMs,
+          quickOnly: options.lane === "quick",
+        });
         // oxlint-disable-next-line no-await-in-loop -- the loop: one job after another
         if (job) await runJob(job, options, abandoned);
         // oxlint-disable-next-line no-await-in-loop -- the loop: one wait after another

@@ -170,9 +170,13 @@ async function noteCount(tx: Tx, notebookId: string): Promise<number> {
 }
 
 function queueIndexing(tx: Tx, sourceId: string): Promise<string | null> {
-  return enqueueIngest(tx, sourceId, {
-    runAfter: new Date(Date.now() + REINDEX_DELAY_MS),
-  });
+  return enqueueIngest(
+    tx,
+    { id: sourceId, kind: "note" },
+    {
+      runAfter: new Date(Date.now() + REINDEX_DELAY_MS),
+    },
+  );
 }
 
 // A new source for a ready note, queued for indexing. Not selected: as in NotebookLM,

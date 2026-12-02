@@ -629,6 +629,60 @@ describe("runWorker", () => {
     }
   });
 
+  test("the quick lane runs a quick job while the main lane holds a slow one (exploration F9)", async () => {
+    const slow = controlled();
+    const quickDone: number[] = [];
+    const registry = createRegistry([
+      slow.definition,
+      defineJob({
+        type: "quick",
+        payload: z.object({ n: z.number() }),
+        async run(payload) {
+          quickDone.push(payload.n);
+        },
+      }),
+    ]);
+    const shutdown = new AbortController();
+    const started = slow.nextStart();
+    await enqueue("controlled", { n: 1 });
+    const main = runWorker(options({ registry, signal: shutdown.signal, idleMs: 50 }));
+    const quick = runWorker(
+      options({ registry, signal: shutdown.signal, idleMs: 50, lane: "quick" }),
+    );
+    try {
+      await started;
+      const id = await enqueue("quick", { n: 2 }, { quick: true });
+      for (let i = 0; i < 50 && (await row(id!)).status !== "done"; i++) await sleep(20);
+      expect(quickDone).toEqual([2]);
+      // The slow one is still the main lane's.
+      expect(slow.starts).toHaveLength(1);
+      slow.finish();
+    } finally {
+      shutdown.abort();
+      await Promise.all([main, quick]);
+    }
+  });
+
+  test("the quick lane leaves expired leases to the main lane", async () => {
+    const id = await enqueue("noop", {});
+    const stale = await claimed();
+    await getDb()
+      .update(schema.job)
+      .set({ lockedUntil: sql`now() - interval '1 second'` })
+      .where(eq(schema.job.id, stale.id));
+    const shutdown = new AbortController();
+    const worker = runWorker(
+      options({ signal: shutdown.signal, idleMs: 50, reapEveryMs: 20, lane: "quick" }),
+    );
+    try {
+      await sleep(200);
+      expect((await row(id!)).status).toBe("running");
+    } finally {
+      shutdown.abort();
+      await worker;
+    }
+  });
+
   test("reaps leases a stopped worker left behind", async () => {
     const id = await enqueue("noop", {});
     const stale = await claimed();

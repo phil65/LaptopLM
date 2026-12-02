@@ -104,8 +104,9 @@ describe("adding sources", () => {
     for (const row of rows) {
       // oxlint-disable-next-line no-await-in-loop -- one look after another
       const jobs = await jobsFor(INGEST, "sourceId", row.id);
-      expect(jobs.map((job) => [job.status, job.dedupeKey])).toEqual([
-        ["queued", `ingest:${row.id}`],
+      // A page is a quick job (exploration F9).
+      expect(jobs.map((job) => [job.status, job.dedupeKey, job.quick])).toEqual([
+        ["queued", `ingest:${row.id}`, true],
       ]);
     }
   });

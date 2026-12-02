@@ -222,6 +222,8 @@ describe("upload", () => {
       type: "ingest",
       status: "queued",
       payload: { sourceId: body.id },
+      // A conversion: not a quick job (exploration F9).
+      quick: false,
     });
   });
 

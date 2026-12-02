@@ -155,49 +155,79 @@ const toucher = setInterval(touch, TOUCH_EVERY_MS);
 
 console.log("worker up");
 let exitCode = 0;
-try {
-  await runWorker({
-    registry: jobs,
-    signal: shutdown.signal,
-    // Sources, notebook summaries and studio outputs no job will settle any more (a crash
-    // between a job's failure and its onFailed, a job type this worker doesn't know), each
-    // on its own (one that fails doesn't keep the other from running); then a batch of
-    // done jobs past their retention.
-    async sweep() {
-      const [ingestion, studio] = await Promise.allSettled([
-        reconcileIngestion(),
-        reconcileStudioOutputs(),
-      ]);
-      const counts = {
-        ...(ingestion.status === "fulfilled" && ingestion.value),
-        outputs: studio.status === "fulfilled" ? studio.value : 0,
-      };
-      if ((counts.sources ?? 0) + (counts.summaries ?? 0) + counts.outputs > 0) {
-        console.log(`worker: reconciled ${JSON.stringify(counts)}`);
-      }
-      const pruned = await pruneDone();
-      if (pruned > 0) console.log(`worker: deleted ${pruned} old jobs`);
-      const errors = [ingestion, studio].flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (errors.length > 0)
-        throw errors.length === 1
-          ? errors[0]
-          : new AggregateError(errors, "Sweeps failed");
-    },
-    onTick() {
-      // The first sign touches at once: healthy as soon as the loop runs.
-      const first = lastSign === 0;
-      lastSign = Date.now();
-      if (first) touch();
-    },
-    onError(error, job) {
-      console.error("worker:", error);
-      report(error, job);
-    },
-    traceJob,
-    log: console.log,
+// Two lanes: the main one takes any job, the quick one only jobs that take seconds
+// (pasted text, pages, notes, summaries), so those don't wait minutes behind a long PDF's
+// conversion (exploration F9). One lane failing ends the other: the process exits and
+// Docker restarts it.
+const lanes = new AbortController();
+const signal = AbortSignal.any([shutdown.signal, lanes.signal]);
+function lane(run: Promise<void>): Promise<void> {
+  return run.catch((error: unknown) => {
+    lanes.abort();
+    throw error;
   });
+}
+const onError: WorkerOptions["onError"] = (error, job) => {
+  console.error("worker:", error);
+  report(error, job);
+};
+
+try {
+  const quick = lane(
+    runWorker({
+      registry: jobs,
+      lane: "quick",
+      signal,
+      onError,
+      traceJob,
+      log: console.log,
+    }),
+  );
+  const main = lane(
+    runWorker({
+      registry: jobs,
+      signal,
+      // Sources, notebook summaries and studio outputs no job will settle any more (a crash
+      // between a job's failure and its onFailed, a job type this worker doesn't know), each
+      // on its own (one that fails doesn't keep the other from running); then a batch of
+      // done jobs past their retention.
+      async sweep() {
+        const [ingestion, studio] = await Promise.allSettled([
+          reconcileIngestion(),
+          reconcileStudioOutputs(),
+        ]);
+        const counts = {
+          ...(ingestion.status === "fulfilled" && ingestion.value),
+          outputs: studio.status === "fulfilled" ? studio.value : 0,
+        };
+        if ((counts.sources ?? 0) + (counts.summaries ?? 0) + counts.outputs > 0) {
+          console.log(`worker: reconciled ${JSON.stringify(counts)}`);
+        }
+        const pruned = await pruneDone();
+        if (pruned > 0) console.log(`worker: deleted ${pruned} old jobs`);
+        const errors = [ingestion, studio].flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (errors.length > 0)
+          throw errors.length === 1
+            ? errors[0]
+            : new AggregateError(errors, "Sweeps failed");
+      },
+      onTick() {
+        // The first sign touches at once: healthy as soon as the loop runs.
+        const first = lastSign === 0;
+        lastSign = Date.now();
+        if (first) touch();
+      },
+      onError,
+      traceJob,
+      log: console.log,
+    }),
+  );
+  // Both settled: the other lane has released its job before the process ends.
+  const settled = await Promise.allSettled([main, quick]);
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 } catch (error) {
   // Reported here, not as an uncaught exception: the flush below must still run.
   console.error("worker: crashed", error);
