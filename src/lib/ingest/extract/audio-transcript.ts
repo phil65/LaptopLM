@@ -38,3 +38,26 @@ export const MOCK_AUDIO_SEGMENTS = [
   const start = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   return { start, text: said };
 });
+
+// A YouTube video read by Gemini under AI_MOCK (./youtube-gemini.ts, the mock video model
+// in src/lib/ai/mock.ts, the mock YouTube in ./youtube-mock.ts): a four-minute talk on
+// volcanoes, a segment every 30 seconds. Two videos answer otherwise: one is two hours
+// long, one is private (oEmbed and Gemini refuse it).
+export const MOCK_VIDEO_SECONDS = 240;
+export const MOCK_LONG_VIDEO = "longVideo00";
+export const MOCK_LONG_VIDEO_SECONDS = 2 * 60 * 60;
+export const MOCK_PRIVATE_VIDEO = "privateVid0";
+export const MOCK_VIDEO_SEGMENTS = [
+  "Hello, and welcome to this short talk about volcanoes.",
+  "A volcano is an opening in the crust where molten rock reaches the surface.",
+  "Below ground that rock is called magma; once it erupts it is called lava.",
+  "Most volcanoes sit where tectonic plates pull apart or push under one another.",
+  "The Pacific Ring of Fire holds about three quarters of the active volcanoes on Earth.",
+  "Runny basalt lava builds broad shield volcanoes, like those of Hawaii.",
+  "Sticky, gas-rich magma explodes instead and builds steep cones of ash.",
+  "Thank you for listening to this talk about volcanoes.",
+].map((text, index) => {
+  const seconds = index * 30;
+  const start = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  return { start, seconds, text: Array.from({ length: 4 }, () => text).join(" ") };
+});

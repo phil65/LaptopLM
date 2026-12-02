@@ -352,6 +352,7 @@ describe("generateMindMap", () => {
     });
     const ai = createAi({
       language: { chat: model, generate: model, fast: model },
+      video: undefined as never,
       embedding: undefined as never,
       speech: undefined as never,
       image: undefined as never,

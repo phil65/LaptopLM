@@ -61,6 +61,10 @@ export const schemas = {
       MODEL_GENERATE: z.string().min(1).default("gemini-3.8-flash"),
       // Summaries, transcription: fast and cheap.
       MODEL_FAST: z.string().min(1).default("gemini-3.5-flash-lite"),
+      // A YouTube video without readable captions, read by Gemini directly with either
+      // provider (src/lib/ingest/extract/youtube-gemini.ts): Gemini fetches the video
+      // itself, OpenRouter's chat API has no part for it. A Gemini model ID.
+      MODEL_VIDEO: z.string().min(1).default("gemini-3.5-flash-lite"),
       MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
       // Who serves the embeddings: the language models' provider unless set.
       // gemini-embedding-2 answers with the same vectors from either (measured

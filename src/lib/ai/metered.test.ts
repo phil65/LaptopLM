@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { APICallError, isStepCount, tool } from "ai";
+import { APICallError, isStepCount, RetryError, tool } from "ai";
 import {
   MockLanguageModelV4,
   type MockImageModelV4,
@@ -23,6 +23,8 @@ import {
   languageSettlement,
   meterModels,
   spokenChars,
+  UNCLIPPED_VIDEO_SECONDS,
+  unbilled,
   wavSeconds,
   WEB_SEARCH_FEE_USD,
   webSearchFee,
@@ -319,6 +321,34 @@ function audio(data: Uint8Array | string): number {
   });
 }
 
+const video = (videoMetadata?: { [key: string]: string | string[] }) =>
+  estimateInputTokens({
+    prompt: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "file",
+            mediaType: "video/mp4",
+            data: {
+              type: "url",
+              url: new URL("https://www.youtube.com/watch?v=aircAruvnKk"),
+            },
+            providerOptions: videoMetadata ? { google: { videoMetadata } } : undefined,
+          },
+        ],
+      },
+    ],
+  });
+
+const status = (statusCode: number) =>
+  new APICallError({
+    message: "x",
+    url: "https://example.invalid",
+    requestBodyValues: {},
+    statusCode,
+  });
+
 describe("estimates and settlements", () => {
   test("an image: IMAGE_PRICE_USD each", async () => {
     const { calls, meter } = recorder();
@@ -478,6 +508,34 @@ describe("estimates and settlements", () => {
     expect(languageSettlement("gemini-3.8-flash", none, undefined, 0.5)).toEqual({
       cost: 0.5,
     });
+  });
+
+  test("input: a video by its URL by its clip's seconds, audio alone at 32 a second", () => {
+    expect(video({ endOffset: "3601s", contentLayers: ["AUDIO"] })).toBe(3601 * 32);
+    expect(
+      video({ startOffset: "600s", endOffset: "601s", contentLayers: ["AUDIO"] }),
+    ).toBe(32);
+    // With frames: Gemini's default resolution's rate, which errs high.
+    expect(video({ endOffset: "10s" })).toBe(3000);
+    // Unclipped: its length is unknown.
+    expect(video()).toBe(UNCLIPPED_VIDEO_SECONDS * 300);
+  });
+
+  test("unbilled: an error status or the budget's refusal; not an abort", () => {
+    expect(unbilled(status(503))).toBe(true);
+    expect(unbilled(status(403))).toBe(true);
+    expect(unbilled(new LimitError("budget", MESSAGES.budget))).toBe(true);
+    expect(
+      unbilled(
+        new RetryError({
+          message: "x",
+          reason: "maxRetriesExceeded",
+          errors: [status(503), status(429)],
+        }),
+      ),
+    ).toBe(true);
+    expect(unbilled(new DOMException("Aborted", "AbortError"))).toBe(false);
+    expect(unbilled(new Error("socket hang up"))).toBe(false);
   });
 
   test("a provider's error status costs nothing; an abort or a cut stream the estimate", () => {

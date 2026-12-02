@@ -12,6 +12,7 @@ import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
 import { LimitError, MESSAGES } from "./errors";
 import {
   admitAiRequest,
+  audioMinutesLeft,
   DAY_MS,
   quotasFor,
   releaseQuota,
@@ -162,6 +163,23 @@ describe("units", () => {
     // Given back when the transcription fails.
     await releaseQuota(taken);
     expect(await events(guest.id, "audio-minutes")).toBe(3);
+  });
+
+  test("audio minutes left: the day's limit less what's counted; a YouTube video's count can't be refused", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    expect(await audioMinutesLeft(guest.id)).toEqual({
+      left: 30,
+      max: 30,
+      tier: "guest",
+    });
+    await takeAudioMinutes(guest.id, 25 * 60);
+    expect(await audioMinutesLeft(guest.id)).toEqual({ left: 5, max: 30, tier: "guest" });
+    // Counted after Gemini read it (src/lib/ingest/extract/youtube-gemini.ts): whatever
+    // is left, as a video added at the same time may have taken some.
+    await takeAudioMinutes(guest.id, 10 * 60, { max: Number.POSITIVE_INFINITY });
+    expect(await audioMinutesLeft(guest.id)).toMatchObject({ left: 0 });
+    const user = await createTestUser();
+    expect((await audioMinutesLeft(user.id)).tier).toBe("user");
   });
 
   test("audio minutes for a user that's gone: refused, nothing written (review)", async () => {

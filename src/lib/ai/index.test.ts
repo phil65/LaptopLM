@@ -139,6 +139,7 @@ function models(
       fast: replying("fast"),
       ...overrides,
     },
+    video: replying("video"),
     embedding,
     speech,
     image,
@@ -1366,5 +1367,127 @@ describe("streamGenerate with the mock", () => {
     const deltas: string[] = [];
     for await (const delta of result.textStream) deltas.push(delta);
     expect(deltas.join("")).toBe("Mock response from mock-fast.");
+  });
+});
+
+// Gemini's answer to generateContent, with the usage it reports for a video.
+function geminiStub(requests: { url: string; body: Record<string, unknown> }[]) {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+    return Response.json({
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [{ text: '{"segments":[{"start":"00:00","text":"Hi."}]}' }],
+          },
+          finishReason: "STOP",
+        },
+      ],
+      usageMetadata: {
+        promptTokenCount: 3079,
+        candidatesTokenCount: 785,
+        totalTokenCount: 3864,
+        promptTokensDetails: [
+          { modality: "VIDEO", tokenCount: 3001 },
+          { modality: "TEXT", tokenCount: 78 },
+        ],
+      },
+    });
+  }) as typeof fetch;
+}
+
+describe("a YouTube video, read by Gemini", () => {
+  test("its watch URL only, clipped, its audio at low resolution, Gemini directly with OpenRouter", async () => {
+    const requests: { url: string; body: Record<string, unknown> }[] = [];
+    const calls: { model: string; estimate: number; settled?: Settlement }[] = [];
+    const meter: Meter = {
+      async start(call) {
+        const entry: (typeof calls)[number] = {
+          model: call.model,
+          estimate: call.estimate,
+        };
+        calls.push(entry);
+        return {
+          async settle(settlement) {
+            entry.settled = settlement;
+          },
+        };
+      },
+    };
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: geminiStub(requests) }), { meter });
+    const answer = await ai.readVideo({
+      videoId: "aircAruvnKk",
+      endSeconds: 120,
+      instructions: "Transcribe.",
+      prompt: "Transcribe this video.",
+      schema: z.object({
+        segments: z.array(z.object({ start: z.string(), text: z.string() })),
+      }),
+      name: "audio_transcript",
+      maxOutputTokens: 2048,
+    });
+    expect(answer).toEqual({
+      output: { segments: [{ start: "00:00", text: "Hi." }] },
+      videoTokens: 3001,
+    });
+    // One request, to Gemini: the SDK didn't fetch the video itself.
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    );
+    const body = requests[0]!.body as {
+      contents: { parts: Record<string, unknown>[] }[];
+      generationConfig: Record<string, unknown>;
+    };
+    expect(body.contents[0]!.parts[1]).toEqual({
+      fileData: {
+        mimeType: "video/mp4",
+        fileUri: "https://www.youtube.com/watch?v=aircAruvnKk",
+      },
+      mediaResolution: { level: "MEDIA_RESOLUTION_LOW" },
+      videoMetadata: { endOffset: "120s", contentLayers: ["AUDIO"] },
+    });
+    expect(body.generationConfig).toMatchObject({
+      mediaResolution: "MEDIA_RESOLUTION_LOW",
+    });
+    // Estimated by the clip's seconds (32 tokens a second, Gemini's documented rate),
+    // settled by what it billed: 3,079 tokens in, 785 out at gemini-3.5-flash-lite's price.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.model).toBe("gemini-3.5-flash-lite");
+    expect(calls[0]!.estimate).toBeGreaterThan((120 * 32 * 0.3 + 2048 * 2.5) / 1e6);
+    expect(calls[0]!.settled).toMatchObject({ inputTokens: 3079, outputTokens: 785 });
+    expect(calls[0]!.settled!.cost).toBeCloseTo((3079 * 0.3 + 785 * 2.5) / 1e6, 10);
+  });
+
+  test("anything but a video ID is refused before a request", async () => {
+    const requests: { url: string; body: Record<string, unknown> }[] = [];
+    const env = parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "gemini-key" });
+    const ai = createAi(createModels(env, { fetch: geminiStub(requests) }), {
+      meter: freeMeter,
+    });
+    for (const videoId of [
+      "https://evil.example/x",
+      "aircAruvnKk&list=1",
+      "aircAruvnKk/../x",
+      "short",
+      "",
+    ]) {
+      await expect(
+        ai.readVideoText({
+          videoId,
+          endSeconds: 1,
+          instructions: "x",
+          prompt: "x",
+          maxOutputTokens: 8,
+        }),
+      ).rejects.toThrow(/Not a YouTube video ID/);
+    }
+    expect(requests).toHaveLength(0);
   });
 });

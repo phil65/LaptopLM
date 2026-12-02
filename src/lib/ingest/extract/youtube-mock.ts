@@ -3,6 +3,8 @@ import "server-only";
 import type { FetchedResource, GuardedFetchOptions } from "@/lib/fetch/guarded";
 import { FetchRefused } from "@/lib/fetch/guarded";
 
+import { MOCK_LONG_VIDEO, MOCK_PRIVATE_VIDEO } from "./audio-transcript";
+
 // YouTube under AI_MOCK (E2E runs, local work without the network): the player's answer
 // and a caption track, deterministic, in the shapes YouTube sends (./youtube.ts parses
 // them as it parses the real ones). Never in production: AI_MOCK is refused there
@@ -10,6 +12,10 @@ import { FetchRefused } from "@/lib/fetch/guarded";
 
 // A video whose caption track comes back empty, as YouTube's token wall answers.
 export const MOCK_NO_CAPTIONS_VIDEO = "noCaptions0";
+// Videos the player answers with its bot check, as it answers the production server:
+// Gemini reads them (./youtube-gemini.ts, the mock video model in src/lib/ai/mock.ts).
+export const MOCK_BOT_CHECK_VIDEO = "botCheck000";
+const BOT_CHECKED = new Set([MOCK_BOT_CHECK_VIDEO, MOCK_LONG_VIDEO, MOCK_PRIVATE_VIDEO]);
 
 // Three minutes of a talk about tides, a cue every 10 seconds.
 export const MOCK_CAPTIONS = [
@@ -44,6 +50,14 @@ function answer(url: string, body: unknown): FetchedResource {
 }
 
 function playerAnswer(url: string, videoId: string): FetchedResource {
+  if (BOT_CHECKED.has(videoId)) {
+    return answer(url, {
+      playabilityStatus: {
+        status: "LOGIN_REQUIRED",
+        reason: "Sign in to confirm you’re not a bot",
+      },
+    });
+  }
   const base = `https://www.youtube.com/api/timedtext?v=${videoId}&caps=asr&fmt=srv3`;
   return answer(url, {
     playabilityStatus: { status: "OK" },
@@ -98,6 +112,22 @@ export async function mockYouTubeFetch(
   if (parsed.pathname === "/youtubei/v1/player" && options.post) {
     const { videoId } = JSON.parse(options.post.body) as { videoId: string };
     return playerAnswer(url, videoId);
+  }
+  if (parsed.pathname === "/oembed") {
+    const videoId = new URL(parsed.searchParams.get("url") ?? "").searchParams.get("v");
+    if (videoId === MOCK_PRIVATE_VIDEO) {
+      throw new FetchRefused(
+        "http-error",
+        "The site answered with an error (HTTP 401).",
+        401,
+      );
+    }
+    return answer(url, {
+      title: `Mock video ${videoId}`,
+      author_name: "Mock Channel",
+      type: "video",
+      provider_name: "YouTube",
+    });
   }
   if (parsed.pathname === "/api/timedtext") {
     if (parsed.searchParams.get("v") === MOCK_NO_CAPTIONS_VIDEO) {

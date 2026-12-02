@@ -2,6 +2,7 @@ import "server-only";
 
 import {
   APICallError,
+  RetryError,
   wrapEmbeddingModel,
   wrapImageModel,
   wrapLanguageModel,
@@ -14,6 +15,7 @@ import {
   type SpeechModel,
 } from "ai";
 
+import { findLimitError } from "@/lib/usage/errors";
 import type { ResolvedScope } from "@/lib/usage/scope";
 import { metered, type Meter } from "@/lib/usage/meter";
 import {
@@ -21,6 +23,7 @@ import {
   AUDIO_INPUT_TOKENS_PER_SECOND,
   AUDIO_TOKENS_PER_SECOND,
   tokenCost,
+  VIDEO_TOKENS_PER_SECOND,
 } from "@/lib/usage/prices";
 import type { Settlement } from "@/lib/usage/budget";
 
@@ -106,13 +109,55 @@ function fileChars(data: FilePart["data"]): number {
   }
 }
 
+// A video by its URL that the call doesn't clip (ours always do: the part's
+// `videoMetadata.endOffset`, src/lib/ai/index.ts' readVideo): its length is unknown, the
+// estimate takes this many seconds.
+export const UNCLIPPED_VIDEO_SECONDS = 4 * 60 * 60;
+
+// Gemini's clip offsets as the provider takes them: seconds with an "s" ("90s", "1.5s").
+function offsetSeconds(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d+(?:\.\d+)?)s$/.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * The input tokens of a video Gemini fetches by its URL (a YouTube video): the seconds of
+ * its clip (the whole video's are unknown), its audio only at Gemini's documented audio
+ * rate when the part asks for the audio layer alone, with its frames otherwise.
+ */
+export function videoTokens(part: Pick<FilePart, "providerOptions">): number {
+  const metadata = (
+    part.providerOptions?.google as
+      | {
+          videoMetadata?: {
+            startOffset?: unknown;
+            endOffset?: unknown;
+            contentLayers?: unknown;
+          };
+        }
+      | undefined
+  )?.videoMetadata;
+  const start = offsetSeconds(metadata?.startOffset) ?? 0;
+  const end = offsetSeconds(metadata?.endOffset);
+  const seconds = end === undefined ? UNCLIPPED_VIDEO_SECONDS : Math.max(0, end - start);
+  const layers = metadata?.contentLayers;
+  const audioOnly =
+    Array.isArray(layers) &&
+    layers.length > 0 &&
+    layers.every((layer) => layer === "AUDIO");
+  const perSecond = audioOnly ? AUDIO_INPUT_TOKENS_PER_SECOND : VIDEO_TOKENS_PER_SECOND;
+  return Math.ceil(seconds * perSecond);
+}
+
 // The prompt's input tokens, roughly: its text, tool calls and results as JSON, a fixed
 // count per image (a file's bytes, base64 or not, say nothing about its tokens), audio by
-// its length.
+// its length, a video by its URL by its clip's length.
 export function estimateInputTokens(params: CallOptions): number {
   let chars = jsonLength(params.tools) + jsonLength(params.responseFormat);
   let images = 0;
   let audio = 0;
+  let video = 0;
   for (const message of params.prompt) {
     if (typeof message.content === "string") {
       chars += message.content.length;
@@ -121,7 +166,9 @@ export function estimateInputTokens(params: CallOptions): number {
     for (const part of message.content) {
       if (part.type === "file") {
         if (part.mediaType.startsWith("image/")) images++;
-        else if (part.mediaType.startsWith("audio/")) {
+        else if (part.mediaType.startsWith("video/") && part.data.type === "url") {
+          video += videoTokens(part);
+        } else if (part.mediaType.startsWith("audio/")) {
           const seconds = fileBytes(part.data) / AUDIO_INPUT_BYTES_PER_SECOND;
           audio += Math.ceil(seconds * AUDIO_INPUT_TOKENS_PER_SECOND);
         } else chars += fileChars(part.data);
@@ -132,7 +179,7 @@ export function estimateInputTokens(params: CallOptions): number {
       }
     }
   }
-  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS + audio;
+  return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS + audio + video;
 }
 
 // OpenRouter's web plugin (searchWeb in ./index.ts): Parallel's fee, $0.001 a request for
@@ -222,6 +269,18 @@ export function failedSettlement(error: unknown, estimate: number): Settlement {
     if (status !== undefined && status >= 400) return { cost: 0 };
   }
   return { cost: estimate };
+}
+
+/**
+ * Whether a failed call cost nothing: the budget refused it before it went out, or the
+ * provider answered with an error status (failedSettlement's rule). What's counted for
+ * the work (a recording's minutes) is given back for such a call, and kept for one that
+ * may have been billed.
+ */
+export function unbilled(error: unknown): boolean {
+  if (findLimitError(error)) return true;
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  return failedSettlement(cause, 1).cost === 0;
 }
 
 function bodyCode(data: unknown): number | undefined {
@@ -487,6 +546,7 @@ export function meterModels(models: Models, meter: Meter, scope: Scope): Models 
       generate: language(models.language.generate),
       fast: language(models.language.fast),
     },
+    video: language(models.video),
     embedding: present(models.embedding, (found: EmbeddingModel) =>
       wrapEmbeddingModel({
         model: v4<EmbeddingModelV4>(found, "embedding"),

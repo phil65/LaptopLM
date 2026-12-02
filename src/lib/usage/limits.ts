@@ -229,6 +229,39 @@ export async function takeRate(
   });
 }
 
+const AUDIO_MINUTES = "audio-minutes";
+
+/** A recording's minutes as they're counted: whole, rounded up, a second's slack. */
+export function audioMinutes(seconds: number): number {
+  return Math.max(1, Math.ceil((seconds - 1) / 60));
+}
+
+/**
+ * What's left of the user's daily minutes of transcription, and the day's limit (for a
+ * YouTube video, whose length is known only once it's read: src/lib/ingest/extract/
+ * youtube-gemini.ts). A read without a lock: takeAudioMinutes still decides.
+ */
+export async function audioMinutesLeft(
+  userId: string,
+  options: { max?: number } = {},
+): Promise<{ left: number; max: number; tier: Tier }> {
+  const tier = await userTier(userId);
+  const max = options.max ?? quotasFor(tier).audioMinutesPerDay;
+  if (userId === EXAMPLE_OWNER_ID) return { left: max, max, tier };
+  const { quotaEvent } = schema;
+  const [row] = await getDb()
+    .select({ count: count() })
+    .from(quotaEvent)
+    .where(
+      and(
+        eq(quotaEvent.userId, userId),
+        eq(quotaEvent.kind, AUDIO_MINUTES),
+        gt(quotaEvent.createdAt, sql`now() - ${`${DAY_MS} milliseconds`}::interval`),
+      ),
+    );
+  return { left: Math.max(0, max - (row?.count ?? 0)), max, tier };
+}
+
 /**
  * Counts an audio file's minutes (whole, rounded up, a second's slack for the encoder's
  * padding) against the user's daily minutes of transcription, before its pieces go to
@@ -242,7 +275,7 @@ export async function takeAudioMinutes(
   seconds: number,
   options: { max?: number } = {},
 ): Promise<string[] | null> {
-  const minutes = Math.max(1, Math.ceil((seconds - 1) / 60));
+  const minutes = audioMinutes(seconds);
   return getDb().transaction(async (tx) => {
     const [row] = await tx
       .select({ isAnonymous: schema.user.isAnonymous })
@@ -256,7 +289,7 @@ export async function takeAudioMinutes(
     const max = options.max ?? quotasFor(tier).audioMinutesPerDay;
     return takeQuota(
       userId,
-      "audio-minutes",
+      AUDIO_MINUTES,
       {
         max,
         windowMs: DAY_MS,

@@ -27,6 +27,10 @@ import { fetchUrl } from "./url";
 //
 // Everything in both answers is the video's (untrusted): parsed with bounds, the track's
 // URL accepted only on YouTube's own caption path, the text cleaned like any other.
+//
+// Captions that can't be read (YouTube's bot check, which answers most requests from the
+// production server, an empty track, none at all) throw CaptionsUnreadable: Gemini reads
+// the video then (./youtube-gemini.ts).
 
 export const YOUTUBE_MESSAGES = {
   // The answer came, without captions in it (YouTube's token wall, or a damaged track).
@@ -36,6 +40,36 @@ export const YOUTUBE_MESSAGES = {
     "This video isn't available (it may be private, removed or age-restricted).",
   busy: "YouTube didn't answer as expected, try again later.",
 } as const;
+
+/** No captions to read; what the player said of the video, for Gemini to read it. */
+export class CaptionsUnreadable extends ExtractionError {
+  constructor(
+    message: string,
+    readonly video: {
+      seconds: number | null;
+      title: string | null;
+      author: string | null;
+    },
+    options: { cause?: unknown } = {},
+  ) {
+    super(message, options);
+    this.name = "CaptionsUnreadable";
+  }
+}
+
+const NOTHING_KNOWN = { seconds: null, title: null, author: null };
+
+// The video's length, title and channel from a player's answer that played.
+function knownOf(answer: PlayerResponse): CaptionsUnreadable["video"] {
+  const details = answer.videoDetails;
+  const seconds = Number(details?.lengthSeconds);
+  return {
+    // Zero is a live stream's (or nothing said).
+    seconds: Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null,
+    title: details?.title ?? null,
+    author: details?.author ?? null,
+  };
+}
 
 const PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 // The Android app's client, as youtube-transcript-api sends it: a current app version
@@ -279,12 +313,12 @@ export async function youtubeTranscript(
     // bot"), for most videos asked for from a data-center address (the production
     // server's, measured 2026-12-02): the video is there, we just can't read it.
     const botCheck = BOT_CHECK.test(answer.playabilityStatus?.reason ?? "");
-    throw new ExtractionError(
-      UNPLAYABLE.has(status) && !botCheck
-        ? YOUTUBE_MESSAGES.unavailable
-        : YOUTUBE_MESSAGES.unreadable,
-    );
+    if (UNPLAYABLE.has(status) && !botCheck) {
+      throw new ExtractionError(YOUTUBE_MESSAGES.unavailable);
+    }
+    throw new CaptionsUnreadable(YOUTUBE_MESSAGES.unreadable, NOTHING_KNOWN);
   }
+  const known = knownOf(answer);
   const list = answer.captions?.playerCaptionsTracklistRenderer;
   // YouTube's default track, by its index in the list as YouTube sent it.
   const defaultIndex =
@@ -296,10 +330,10 @@ export async function youtubeTranscript(
   );
   if ((list?.captionTracks?.length ?? 0) > 0 && tracks.length === 0) {
     console.warn(`YouTube video ${videoId}: no caption track on the caption path`);
-    throw new ExtractionError(YOUTUBE_MESSAGES.unreadable);
+    throw new CaptionsUnreadable(YOUTUBE_MESSAGES.unreadable, known);
   }
   const track = chooseTrack(tracks, { language: options.language, defaultTrack });
-  if (!track) throw new ExtractionError(YOUTUBE_MESSAGES.noCaptions);
+  if (!track) throw new CaptionsUnreadable(YOUTUBE_MESSAGES.noCaptions, known);
 
   let body: string;
   try {
@@ -317,7 +351,7 @@ export async function youtubeTranscript(
       (error.reason === "unsupported-type" || error.reason === "bad-redirect")
     ) {
       console.warn(`YouTube video ${videoId}: no caption track (${error.reason})`);
-      throw new ExtractionError(YOUTUBE_MESSAGES.unreadable, { cause: error });
+      throw new CaptionsUnreadable(YOUTUBE_MESSAGES.unreadable, known, { cause: error });
     }
     if (error instanceof FetchRefused) {
       throw new ExtractionError(YOUTUBE_MESSAGES.busy, { retryable: true, cause: error });
@@ -327,16 +361,15 @@ export async function youtubeTranscript(
   const cues = parseJson3(body);
   if (cues === null || cues.length === 0) {
     console.warn(`YouTube video ${videoId}: no cues in the caption track`);
-    throw new ExtractionError(YOUTUBE_MESSAGES.unreadable);
+    throw new CaptionsUnreadable(YOUTUBE_MESSAGES.unreadable, known);
   }
   const markdown = transcriptMarkdown(cues);
-  if (markdown === "") throw new ExtractionError(YOUTUBE_MESSAGES.unreadable);
-  const details = answer.videoDetails;
+  if (markdown === "") throw new CaptionsUnreadable(YOUTUBE_MESSAGES.unreadable, known);
   return {
     markdown,
     meta: {
-      title: details?.title ?? null,
-      author: details?.author ?? null,
+      title: known.title,
+      author: known.author,
       site: "YouTube",
       language: track.languageCode,
     },

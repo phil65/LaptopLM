@@ -3,7 +3,7 @@ import "server-only";
 import { setTimeout as sleep } from "node:timers/promises";
 import { crc32, deflateSync } from "node:zlib";
 
-import { simulateReadableStream, type JSONSchema7 } from "ai";
+import { APICallError, simulateReadableStream, type JSONSchema7 } from "ai";
 import {
   MockEmbeddingModelV4,
   MockImageModelV4,
@@ -24,6 +24,11 @@ import { DISCOVER_OUTPUT_NAME } from "@/lib/sources/discover-contract";
 import {
   AUDIO_TRANSCRIPT_OUTPUT_NAME,
   MOCK_AUDIO_SEGMENTS,
+  MOCK_LONG_VIDEO,
+  MOCK_LONG_VIDEO_SECONDS,
+  MOCK_PRIVATE_VIDEO,
+  MOCK_VIDEO_SECONDS,
+  MOCK_VIDEO_SEGMENTS,
 } from "@/lib/ingest/extract/audio-transcript";
 import { DATA_TABLE_OUTPUT_NAME } from "@/lib/studio-outputs/data-table-content";
 import { MIND_MAP_OUTPUT_NAME } from "@/lib/studio/mind-map-tree";
@@ -489,6 +494,93 @@ function languageModel(modelId: string): MockLanguageModelV4 {
   });
 }
 
+// Gemini reading a YouTube video (src/lib/ai/index.ts' readVideo), as it answers: the
+// clip's audio billed as VIDEO tokens, 25 a second (measured); a clip that starts past the
+// video's end refused as empty media (400); a video it can't fetch (private, live)
+// refused with 403. The video is the file part's watch URL; MOCK_VIDEO_SEGMENTS within
+// the clip are its transcript.
+const VIDEO_TOKENS_PER_SECOND = 25;
+
+function videoError(statusCode: number, message: string): APICallError {
+  return new APICallError({
+    message,
+    url: "https://generativelanguage.googleapis.com/mock",
+    requestBodyValues: {},
+    statusCode,
+    responseBody: JSON.stringify({ error: { code: statusCode, message } }),
+    isRetryable: false,
+  });
+}
+
+function videoAnswer(options: CallOptions): GenerateResult {
+  type Part = Extract<CallOptions["prompt"][number], { role: "user" }>["content"][number];
+  const parts: Part[] = options.prompt.flatMap((message) =>
+    message.role === "user" ? message.content : [],
+  );
+  const part = parts.find((entry) => entry.type === "file" && entry.data.type === "url");
+  if (part?.type !== "file" || part.data.type !== "url") {
+    throw videoError(400, "Mock video model: no video in the prompt.");
+  }
+  const videoId = part.data.url.searchParams.get("v") ?? "";
+  if (videoId === MOCK_PRIVATE_VIDEO) {
+    throw videoError(403, "The caller does not have permission");
+  }
+  const metadata = (
+    part.providerOptions?.google as
+      { videoMetadata?: { startOffset?: string; endOffset?: string } } | undefined
+  )?.videoMetadata;
+  const length =
+    videoId === MOCK_LONG_VIDEO ? MOCK_LONG_VIDEO_SECONDS : MOCK_VIDEO_SECONDS;
+  const start = Number.parseFloat(metadata?.startOffset ?? "0");
+  const end = Math.min(length, Number.parseFloat(metadata?.endOffset ?? `${length}`));
+  if (start >= length) {
+    throw videoError(
+      400,
+      "Unable to process input: the file or media data is empty, corrupted, or malformed.",
+    );
+  }
+  const format = options.responseFormat;
+  const text =
+    format?.type === "json"
+      ? JSON.stringify({
+          segments: MOCK_VIDEO_SEGMENTS.filter(
+            (segment) => segment.seconds >= start && segment.seconds < end,
+          ).map(({ start: at, text: said }) => ({ start: at, text: said })),
+        })
+      : "OK";
+  const videoTokens = Math.ceil((end - start) * VIDEO_TOKENS_PER_SECOND);
+  return {
+    content: [{ type: "text", text }],
+    finishReason: { unified: "stop", raw: undefined },
+    usage: {
+      inputTokens: { ...USAGE.inputTokens, total: videoTokens + 80 },
+      outputTokens: { ...USAGE.outputTokens, total: Math.ceil(text.length / 4) },
+    },
+    providerMetadata: {
+      google: {
+        usageMetadata: {
+          promptTokensDetails: [
+            { modality: "VIDEO", tokenCount: videoTokens },
+            { modality: "TEXT", tokenCount: 80 },
+          ],
+        },
+      },
+    },
+    warnings: [],
+  };
+}
+
+function videoModel(): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    provider: "mock",
+    modelId: "mock-video",
+    // As Google's provider: a YouTube watch URL goes to the model as a URL. Without it the
+    // AI SDK would download the page itself.
+    supportedUrls: { "*": [/^https:\/\/www\.youtube\.com\/watch\?v=[\w-]+$/] },
+    doGenerate: async (options) => videoAnswer(options),
+  });
+}
+
 // FNV-1a: a stable hash, the same in every process.
 function hash(text: string): number {
   let value = 0x811c9dc5;
@@ -641,6 +733,7 @@ export function mockModels({
       generate: languageModel("mock-generate"),
       fast: languageModel("mock-fast"),
     },
+    video: videoModel(),
     embedding: new MockEmbeddingModelV4({
       provider: "mock",
       modelId: "mock-embedding",

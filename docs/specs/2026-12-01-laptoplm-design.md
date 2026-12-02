@@ -206,14 +206,27 @@ A job per source:
      need no proof-of-origin token), then the chosen track as JSON cues. The
      uploader's captions before automatic ones, in the notebook's language
      (its sources' most common) if the video has it, else the video's own.
-     Title and channel from the video. An empty track (YouTube's token wall)
-     or its bot check fails the source with "We couldn't read this video's
-     captions."
+     Title and channel from the video. When the captions can't be read
+     (YouTube's bot check, which answers most of the production server's
+     requests; an empty track; none at all), Gemini reads the video
+     (`youtube-gemini.ts`): Gemini directly with either provider
+     (`MODEL_VIDEO`, it fetches a public video by its watch URL itself;
+     OpenRouter's chat API has no part for it), the audio only at low
+     resolution, about $0.0015 a minute (measured). Title and channel from
+     YouTube's oEmbed endpoint (no bot check there). The length limits of an
+     audio upload apply: at most an hour, and the user's daily audio minutes;
+     YouTube gives no length behind its bot check, so Gemini is asked about
+     the one second at the limit first (it refuses a clip past the video's
+     end), and the transcription is clipped there. The minutes are counted
+     by what Gemini billed for the video. Private, removed, age-restricted and
+     live videos fail with "This video can't be read (…)".
    - Audio uploads (task 8.3, `src/lib/ingest/extract/audio.ts`): MP3, M4A,
      WAV, OGG, WebM, at most an hour (ffprobe, then the decoded length);
      ffmpeg decodes to MP3 pieces of ten minutes, the fast model transcribes
      them three at a time (Gemini through OpenRouter takes audio; about
-     $0.0015 a minute with gemini-3.5-flash-lite, measured).
+     $0.0015 a minute with gemini-3.5-flash-lite, measured). The minutes are
+     counted before; a failed transcription gives back those of the pieces
+     the model never got (or refused with an error status, unbilled).
    - A recording's transcript keeps its times in the text: paragraphs of up
      to a minute, each opened by "[m:ss]" (`src/lib/ingest/transcript.ts`).
    - Text and notes: as is.

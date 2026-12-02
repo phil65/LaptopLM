@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { GenerateObjectOptions } from "@/lib/ai";
-import { generateObject } from "@/lib/ai";
+import { generateObject, unbilled } from "@/lib/ai";
 import { AudioJoinError, runProcess } from "@/lib/audio/join";
 import { JobError } from "@/lib/jobs/registry";
 import type { SniffedType } from "@/lib/sniff";
 import { parseTimestamp } from "@/lib/timestamps";
 import { findLimitError } from "@/lib/usage/errors";
-import { releaseQuota, takeAudioMinutes } from "@/lib/usage/limits";
+import { audioMinutes, releaseQuota, takeAudioMinutes } from "@/lib/usage/limits";
 import { AUDIO_INPUT_BYTES_PER_SECOND } from "@/lib/usage/prices";
 import { captureScope } from "@/lib/usage/scope";
 
@@ -39,6 +39,9 @@ import { ExtractionError } from "./meta";
 //   to the fast model a few at a time, each a metered call (src/lib/ai).
 //
 // A retry transcribes every piece again: what the model wrote isn't kept between attempts.
+// A failed transcription gives back the minutes of the pieces the model never got (or
+// refused unbilled); those it may have billed stay counted, as their cost stays in the
+// budget.
 
 export const AUDIO_TYPES: ReadonlySet<SniffedType> = new Set([
   "mp3",
@@ -404,6 +407,16 @@ async function transcribePiece(
   }
 }
 
+/**
+ * Of the minutes taken for a recording, those to keep when its transcription failed: the
+ * minutes of the pieces that reached the model (their seconds, rounded as
+ * takeAudioMinutes rounds), none when none did.
+ */
+export function minutesReached(reachedSeconds: number, taken: number): number {
+  if (reachedSeconds <= 0) return 0;
+  return Math.min(taken, audioMinutes(reachedSeconds));
+}
+
 /** The recording's transcript as Markdown with times, for the source's text. */
 export async function transcribeAudio(
   bytes: Uint8Array,
@@ -426,20 +439,36 @@ export async function transcribeAudio(
     }
   }
   const generate = options.generate ?? generateObject<AudioTranscript>;
+  // The pieces sent to the model, less those it refused unbilled.
+  const reached = new Set<Piece>();
   let cues: Cue[];
   try {
     cues = (
-      await inBatches(pieces, CONCURRENCY, options.signal, (piece, signal) =>
-        transcribePiece(piece, generate, signal),
-      )
+      await inBatches(pieces, CONCURRENCY, options.signal, async (piece, signal) => {
+        reached.add(piece);
+        try {
+          return await transcribePiece(piece, generate, signal);
+        } catch (error) {
+          // Stopped for another piece's failure: it may have been billed. Refused itself
+          // with an error status (or by the budget): it wasn't.
+          const cause = error instanceof JobError ? error.cause : error;
+          if (!signal.aborted && unbilled(cause)) reached.delete(piece);
+          throw error;
+        }
+      })
     ).flat();
   } catch (error) {
-    // Not transcribed: the minutes weren't used, and a retry counts them again
-    // (review: a busy model on one piece would otherwise use up a guest's day). What the
-    // model calls cost before the failure stays counted in the budget.
-    await (options.releaseMinutes ?? releaseQuota)(taken).catch((release: unknown) => {
-      console.warn("Could not release the audio minutes", release);
-    });
+    // Not transcribed: the minutes of the pieces the model never got weren't used, and a
+    // retry counts them again (review: a busy model on one piece would otherwise use up a
+    // guest's day). Those it got may have been billed: they stay, as their cost stays in
+    // the budget (security review).
+    if (taken !== null) {
+      const sent = [...reached].reduce((sum, piece) => sum + piece.end - piece.start, 0);
+      const back = taken.slice(minutesReached(sent, taken.length));
+      await (options.releaseMinutes ?? releaseQuota)(back).catch((release: unknown) => {
+        console.warn("Could not release the audio minutes", release);
+      });
+    }
     throw error;
   }
   const markdown = transcriptMarkdown(cues);

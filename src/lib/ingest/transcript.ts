@@ -18,9 +18,12 @@ export type Cue = { start: number; text: string };
 
 // The extraction paths whose Markdown is a transcript (src/lib/ingest/job.ts).
 export const YOUTUBE_EXTRACTION = "youtube:captions";
+// A video without readable captions, transcribed by Gemini (extract/youtube-gemini.ts).
+export const YOUTUBE_GEMINI_EXTRACTION = "youtube:gemini";
 export const AUDIO_EXTRACTION = "audio:transcript";
 export const TIMED_EXTRACTIONS: ReadonlySet<string> = new Set([
   YOUTUBE_EXTRACTION,
+  YOUTUBE_GEMINI_EXTRACTION,
   AUDIO_EXTRACTION,
 ]);
 

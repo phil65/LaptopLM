@@ -5,6 +5,7 @@ import { FetchRefused } from "@/lib/fetch/guarded";
 
 import { ExtractionError } from "./meta";
 import {
+  CaptionsUnreadable,
   YOUTUBE_MESSAGES,
   captionUrl,
   chooseTrack,
@@ -338,5 +339,54 @@ describe("youtubeTranscript", () => {
       youtubeTranscript(MOCK_NO_CAPTIONS_VIDEO, { fetch: mockYouTubeFetch }),
     );
     expect(error.message).toBe(YOUTUBE_MESSAGES.unreadable);
+  });
+
+  test("captions that can't be read hand the video on to Gemini, with what the player knew", async () => {
+    const bot = youtube({
+      playabilityStatus: {
+        status: "LOGIN_REQUIRED",
+        reason: "Sign in to confirm you’re not a bot",
+      },
+    });
+    const botError = await failure(youtubeTranscript(ID, { fetch: bot.fetch }));
+    expect(botError).toBeInstanceOf(CaptionsUnreadable);
+    expect((botError as CaptionsUnreadable).video).toEqual({
+      seconds: null,
+      title: null,
+      author: null,
+    });
+
+    const none = youtube({
+      playabilityStatus: { status: "OK" },
+      videoDetails: {
+        videoId: ID,
+        title: "A talk",
+        author: "A channel",
+        lengthSeconds: "754",
+      },
+    });
+    const noneError = await failure(youtubeTranscript(ID, { fetch: none.fetch }));
+    expect(noneError).toBeInstanceOf(CaptionsUnreadable);
+    expect((noneError as CaptionsUnreadable).video).toEqual({
+      seconds: 754,
+      title: "A talk",
+      author: "A channel",
+    });
+
+    // A live stream's length is 0: unknown.
+    const live = youtube(
+      playable([track("en")], { lengthSeconds: "0" }),
+      new FetchRefused("unsupported-type"),
+    );
+    const liveError = await failure(youtubeTranscript(ID, { fetch: live.fetch }));
+    expect((liveError as CaptionsUnreadable).video.seconds).toBeNull();
+
+    // A video that can't be played isn't Gemini's either.
+    const gone = youtube({
+      playabilityStatus: { status: "ERROR", reason: "Video unavailable" },
+    });
+    expect(
+      await failure(youtubeTranscript(ID, { fetch: gone.fetch })),
+    ).not.toBeInstanceOf(CaptionsUnreadable);
   });
 });

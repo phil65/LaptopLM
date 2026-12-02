@@ -311,7 +311,11 @@ function WebsitesTab() {
         className="grid list-disc gap-1 pl-4 text-xs text-muted-foreground"
       >
         <li>One URL per line, up to {limits.maxUrls} at once.</li>
-        <li>YouTube videos come in as their captions, with times to cite.</li>
+        <li>
+          YouTube videos come in as their captions, with times to cite; without captions,
+          Gemini transcribes the video (up to an hour, counted in your daily audio
+          minutes).
+        </li>
         <li>
           Only the page's visible text is imported; paywalled articles aren't supported.
         </li>

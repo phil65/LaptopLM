@@ -12,7 +12,11 @@ import {
   isolatedMarkdown,
   isolatedPageLabels,
 } from "../isolated";
-import { AUDIO_EXTRACTION, YOUTUBE_EXTRACTION } from "../transcript";
+import {
+  AUDIO_EXTRACTION,
+  YOUTUBE_EXTRACTION,
+  YOUTUBE_GEMINI_EXTRACTION,
+} from "../transcript";
 import type { AudioOptions } from "./audio";
 import { isAudio, transcribeAudio } from "./audio";
 import type { DoclerClient } from "./docler";
@@ -33,7 +37,9 @@ import { decodeText, normalizeText } from "./text";
 import { documentTitle, earlyTitle } from "./title";
 import type { Fetcher } from "./url";
 import { TOO_LARGE, extractHtml, fetchUrl, hostOf } from "./url";
-import { youtubeTranscript } from "./youtube";
+import { CaptionsUnreadable, youtubeFetcher, youtubeTranscript } from "./youtube";
+import type { GeminiVideoOptions } from "./youtube-gemini";
+import { geminiTranscript } from "./youtube-gemini";
 import { youtubeVideoId } from "@/lib/youtube";
 
 export { documentTitle, earlyTitle } from "./title";
@@ -45,7 +51,8 @@ export { ExtractionError } from "./meta";
 // by the sniffed type. Files: PDF and Office through docler, images through Gemini, text
 // as is, audio transcribed (./audio.ts). URLs: the guarded fetch, then the same by what
 // came back, with HTML through Readability; a YouTube video's captions instead of its
-// page (./youtube.ts). Failures the user should see are ExtractionErrors; a cancelled job's signal
+// page (./youtube.ts), or Gemini's transcript of it when there are none to read
+// (./youtube-gemini.ts). Failures the user should see are ExtractionErrors; a cancelled job's signal
 // rejects with its own reason.
 
 export type ExtractInput =
@@ -74,6 +81,8 @@ export type ExtractOptions = {
   isolation?: { timeoutMs?: number; maxRssBytes?: number };
   // The transcription's seams (its model, the minutes' count, the decoders).
   audio?: Omit<AudioOptions, "signal">;
+  // Gemini's reading of a YouTube video (its model calls, the minutes).
+  youtube?: Omit<GeminiVideoOptions, "signal" | "known" | "fetch">;
 };
 
 // pdf.js reads the labels while docler converts, which takes longer; a crafted PDF can keep
@@ -344,13 +353,28 @@ export async function extract(
     case "url": {
       const videoId = youtubeVideoId(input.url);
       if (videoId !== null) {
-        const video = await youtubeTranscript(videoId, {
-          signal: options.signal,
-          language: input.language,
-          fetch: options.fetch,
-        });
+        const fetch = options.fetch ?? youtubeFetcher();
+        let video;
+        let extraction = YOUTUBE_EXTRACTION;
+        try {
+          video = await youtubeTranscript(videoId, {
+            signal: options.signal,
+            language: input.language,
+            fetch,
+          });
+        } catch (error) {
+          if (!(error instanceof CaptionsUnreadable)) throw error;
+          console.warn(`YouTube video ${videoId}: ${error.message} Gemini reads it.`);
+          video = await geminiTranscript(videoId, {
+            ...options.youtube,
+            signal: options.signal,
+            known: error.video,
+            fetch,
+          });
+          extraction = YOUTUBE_GEMINI_EXTRACTION;
+        }
         return finish(
-          { markdown: video.markdown, meta: video.meta, extraction: YOUTUBE_EXTRACTION },
+          { markdown: video.markdown, meta: video.meta, extraction },
           "text",
           video.finalUrl,
           options,

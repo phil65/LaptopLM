@@ -16,6 +16,7 @@ import { withUsage } from "@/lib/usage/scope";
 import {
   AUDIO_MESSAGES,
   decodeAudio,
+  minutesReached,
   parseProbe,
   parseSegmentList,
   piecesCues,
@@ -198,6 +199,14 @@ describe("decodeAudio", () => {
   });
 });
 
+const busy = () =>
+  new APICallError({
+    message: "busy",
+    url: "https://example.invalid",
+    requestBodyValues: {},
+    statusCode: 503,
+  });
+
 describe("transcribeAudio", () => {
   test("each piece to the model, a few at a time; the times add up", async () => {
     const model = transcriber();
@@ -287,6 +296,54 @@ describe("transcribeAudio", () => {
     );
     expect(error.message).toBe(AUDIO_MESSAGES.busy);
     expect(released).toEqual([["row-1", "row-2"]]);
+  });
+
+  test("a failure gives back only the minutes of pieces the model never got (security review)", async () => {
+    // Piece 1 is refused unbilled; pieces 0 and 2 reached the model: a minute stays.
+    const released: string[][] = [];
+    const model = transcriber((_call, index) => {
+      if (index === 1) throw busy();
+      return { segments: [{ start: "00:00", text: "Fine." }] };
+    });
+    await failure(
+      withUsage({ feature: "ingest-source", userId: "user-1" }, () =>
+        transcribeAudio(fixture("tone.mp3"), "mp3", {
+          generate: model.generate,
+          pieceSeconds: 0.25,
+          takeMinutes: async () => ["row-1", "row-2"],
+          releaseMinutes: async (taken) => {
+            released.push(taken ?? []);
+          },
+        }),
+      ),
+    );
+    expect(released).toEqual([["row-2"]]);
+
+    // A failure that may have been billed (a dropped connection): nothing comes back.
+    const kept: string[][] = [];
+    const dropped = transcriber(() => {
+      throw new Error("socket hang up");
+    });
+    await failure(
+      withUsage({ feature: "ingest-source", userId: "user-1" }, () =>
+        transcribeAudio(fixture("tone.wav"), "wav", {
+          generate: dropped.generate,
+          takeMinutes: async () => ["row-1"],
+          releaseMinutes: async (taken) => {
+            kept.push(taken ?? []);
+          },
+        }),
+      ),
+    );
+    expect(kept).toEqual([[]]);
+  });
+
+  test("minutesReached: the reached pieces' minutes, rounded as they were taken", () => {
+    expect(minutesReached(0, 5)).toBe(0);
+    expect(minutesReached(0.5, 5)).toBe(1);
+    expect(minutesReached(61, 5)).toBe(1);
+    expect(minutesReached(125, 5)).toBe(3);
+    expect(minutesReached(3600, 2)).toBe(2);
   });
 
   test("a failed piece stops the others and fails as the model's failure", async () => {

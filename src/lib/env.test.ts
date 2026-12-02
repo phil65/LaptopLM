@@ -84,6 +84,7 @@ describe("ai", () => {
       MODEL_CHAT: "gemini-3.8-flash",
       MODEL_GENERATE: "gemini-3.8-flash",
       MODEL_FAST: "gemini-3.5-flash-lite",
+      MODEL_VIDEO: "gemini-3.5-flash-lite",
       MODEL_EMBEDDING: "gemini-embedding-2",
       MODEL_SPEECH: "gemini-3.8-flash-tts",
       MODEL_IMAGE: "gemini-nano-banana-2.1",

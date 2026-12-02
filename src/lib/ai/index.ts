@@ -22,6 +22,7 @@ import type { z } from "zod";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, observabilityEnv, type AiEnv } from "@/lib/env";
 import { tracesModelCalls } from "@/lib/observability";
+import { isVideoId, youtubeWatchUrl } from "@/lib/youtube";
 import { dbMeter, type Meter } from "@/lib/usage/meter";
 import { bindScope, captureScope, currentTrace } from "@/lib/usage/scope";
 
@@ -38,6 +39,7 @@ import type { Models, Role } from "./types";
 
 export type { Models, Role } from "./types";
 export { openRouterModelId } from "./openrouter";
+export { unbilled } from "./metered";
 
 // Every model call goes through this module, and every call it makes is metered
 // (./metered.ts): reserved against the daily budget before it goes out, settled with its
@@ -57,8 +59,9 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
     (env.EMBEDDING_PROVIDER ?? env.LANGUAGE_PROVIDER) === "openrouter"
       ? openRouterEmbeddingModel(env, options)
       : google.embeddingModel(env.MODEL_EMBEDDING);
-  // Speech stays on Gemini with either provider.
+  // Speech stays on Gemini with either provider, and so does reading a YouTube video.
   const speech = google.speech(env.MODEL_SPEECH);
+  const video = google(env.MODEL_VIDEO);
   const image =
     (env.IMAGE_PROVIDER ?? env.LANGUAGE_PROVIDER) === "openrouter"
       ? openRouterImageModel(env, options)
@@ -70,12 +73,13 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
         generate: google(env.MODEL_GENERATE),
         fast: google(env.MODEL_FAST),
       },
+      video,
       embedding,
       speech,
       image,
     };
   }
-  return { language: openRouterModels(env, options), embedding, speech, image };
+  return { language: openRouterModels(env, options), video, embedding, speech, image };
 }
 
 type Signal = { abortSignal?: AbortSignal };
@@ -153,6 +157,94 @@ export type StreamGenerateOptions = {
   // Without it the SDK logs every stream error itself; the caller logs its own way.
   onError?: StreamTextOnErrorCallback;
 };
+
+// A public YouTube video, read by Gemini from its URL (models.video): Gemini fetches it
+// itself, nothing of it passes through us. Only the video's ID is taken, checked, and made
+// into its watch URL here: no other URL reaches the model (the AI SDK would download one
+// it doesn't pass on as a URL). Clipped to `startSeconds`..`endSeconds` (billed for that
+// alone, and what the estimate counts), its audio only, at low resolution.
+export type VideoOptions = Signal & {
+  videoId: string;
+  startSeconds?: number;
+  endSeconds: number;
+  instructions: string;
+  prompt: string;
+  maxOutputTokens: number;
+  temperature?: number;
+};
+
+export type VideoObjectOptions<T> = VideoOptions & {
+  schema: z.ZodType<T>;
+  name?: string;
+};
+
+// `videoTokens`: what Gemini billed for the video (its usage's VIDEO and AUDIO tokens),
+// when it said.
+export type VideoAnswer<T> = { output: T; videoTokens: number | undefined };
+
+// Gemini's clip offsets: whole seconds as the provider takes them.
+function offset(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new RangeError(
+      `A video offset must be a finite number of seconds, got ${seconds}`,
+    );
+  }
+  return `${Math.ceil(seconds)}s`;
+}
+
+function videoPrompt(options: VideoOptions): ModelMessage[] {
+  if (!isVideoId(options.videoId)) {
+    throw new Error(
+      `Not a YouTube video ID: ${JSON.stringify(options.videoId.slice(0, 40))}`,
+    );
+  }
+  return [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: options.prompt },
+        {
+          type: "file",
+          mediaType: "video/mp4",
+          data: new URL(youtubeWatchUrl(options.videoId)),
+          providerOptions: {
+            google: {
+              mediaResolution: { level: "MEDIA_RESOLUTION_LOW" },
+              videoMetadata: {
+                ...(options.startSeconds
+                  ? { startOffset: offset(options.startSeconds) }
+                  : {}),
+                endOffset: offset(options.endSeconds),
+                contentLayers: ["AUDIO"],
+              },
+            },
+          },
+        },
+      ],
+    },
+  ];
+}
+
+// The video's tokens in Gemini's usage (its prompt's details by modality).
+export function videoTokensOf(metadata: unknown): number | undefined {
+  const details = (
+    metadata as
+      { google?: { usageMetadata?: { promptTokensDetails?: unknown } } } | undefined
+  )?.google?.usageMetadata?.promptTokensDetails;
+  if (!Array.isArray(details)) return undefined;
+  let tokens = 0;
+  for (const detail of details as { modality?: unknown; tokenCount?: unknown }[]) {
+    if (
+      (detail?.modality === "VIDEO" || detail?.modality === "AUDIO") &&
+      typeof detail.tokenCount === "number"
+    ) {
+      tokens += detail.tokenCount;
+    }
+  }
+  return tokens;
+}
+
+const VIDEO_CALL = { google: { mediaResolution: "MEDIA_RESOLUTION_LOW" } } as const;
 
 // Speech from a transcript (the audio overview). Gemini's TTS takes its input as `turns`
 // (text, speaker, style) in the provider's options, the top-level text then stays empty.
@@ -314,6 +406,50 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
       return result.output;
     },
 
+    // A short answer about a YouTube video (whether it goes on past a moment).
+    async readVideoText(options: VideoOptions): Promise<VideoAnswer<string>> {
+      const result = await sdkGenerateText({
+        model: metered().video,
+        instructions: options.instructions,
+        prompt: videoPrompt(options),
+        maxOutputTokens: options.maxOutputTokens,
+        temperature: options.temperature,
+        abortSignal: options.abortSignal,
+        providerOptions: VIDEO_CALL,
+        ...traced(),
+      });
+      return { output: result.text, videoTokens: videoTokensOf(result.providerMetadata) };
+    },
+
+    // A YouTube video's content as JSON for the schema (its transcript).
+    async readVideo<T>(options: VideoObjectOptions<T>): Promise<VideoAnswer<T>> {
+      const result = await sdkGenerateText({
+        model: metered().video,
+        instructions: options.instructions,
+        prompt: videoPrompt(options),
+        maxOutputTokens: options.maxOutputTokens,
+        temperature: options.temperature,
+        abortSignal: options.abortSignal,
+        output: Output.object({ schema: options.schema, name: options.name }),
+        providerOptions: VIDEO_CALL,
+        ...traced(),
+      });
+      // As generateObject: a refusal without text says so.
+      if (result.finishReason === "content-filter" && result.text === "") {
+        throw new NoObjectGeneratedError({
+          message: "The provider's content filter refused the request",
+          text: "",
+          response: result.response,
+          usage: result.usage,
+          finishReason: result.finishReason,
+        });
+      }
+      return {
+        output: result.output,
+        videoTokens: videoTokensOf(result.providerMetadata),
+      };
+    },
+
     // Whether searchWeb can run: before a search is counted to the user's day.
     canSearchWeb(model: Role = "fast"): boolean {
       return searchesWeb(metered().language[model]);
@@ -430,6 +566,14 @@ export function generateText(options: GenerateOptions): Promise<string> {
 
 export function generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
   return ai().generateObject(options);
+}
+
+export function readVideoText(options: VideoOptions): Promise<VideoAnswer<string>> {
+  return ai().readVideoText(options);
+}
+
+export function readVideo<T>(options: VideoObjectOptions<T>): Promise<VideoAnswer<T>> {
+  return ai().readVideo(options);
 }
 
 export function canSearchWeb(model?: Role): boolean {

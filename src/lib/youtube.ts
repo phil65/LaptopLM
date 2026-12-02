@@ -20,6 +20,11 @@ function asId(value: string | null | undefined): string | null {
   return value && VIDEO_ID.test(value) ? value : null;
 }
 
+/** Whether `value` is a video ID (and nothing else: no path, query or host in it). */
+export function isVideoId(value: string): boolean {
+  return VIDEO_ID.test(value);
+}
+
 /**
  * The video's ID for a link to it (`watch?v=`, `youtu.be/`, `shorts/`, `live/`,
  * `embed/`, with or without a timestamp), null for anything else: a channel, a playlist

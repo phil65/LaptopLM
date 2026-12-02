@@ -49,6 +49,7 @@ test("the models the settings name by default are priced", () => {
     env.MODEL_CHAT,
     env.MODEL_GENERATE,
     env.MODEL_FAST,
+    env.MODEL_VIDEO,
     env.MODEL_EMBEDDING,
     env.MODEL_SPEECH,
   ]) {
@@ -65,5 +66,6 @@ test("the mock models cost what the models they stand in for would", () => {
   const at = new Date("2026-12-02T12:00:00Z");
   expect(tokenPrice("mock-chat", at)).toEqual(tokenPrice("gemini-3.8-flash", at));
   expect(tokenPrice("mock-fast", at)).toEqual(tokenPrice("gemini-3.5-flash-lite", at));
+  expect(tokenPrice("mock-video", at)).toEqual(tokenPrice("gemini-3.5-flash-lite", at));
   expect(tokenPrice("mock-speech", at)).toEqual(tokenPrice("gemini-3.8-flash-tts", at));
 });

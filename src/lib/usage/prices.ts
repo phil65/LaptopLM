@@ -70,12 +70,23 @@ export const AUDIO_TOKENS_PER_SECOND = 25;
 export const AUDIO_INPUT_TOKENS_PER_SECOND = 32;
 export const AUDIO_INPUT_BYTES_PER_SECOND = 4000;
 
+// A public YouTube video Gemini reads itself (src/lib/ingest/extract/youtube-gemini.ts),
+// its audio only: Gemini's docs say 32 tokens a second of audio (the estimate takes
+// those, AUDIO_INPUT_TOKENS_PER_SECOND); measured on 2026-12-02, it bills 25 a second of
+// a YouTube video's audio, counted as VIDEO (3,001 tokens for two minutes, 26 for one
+// second). The video's length is read back from what it billed, at that rate.
+export const YOUTUBE_AUDIO_TOKENS_PER_SECOND = 25;
+// A video with its frames (none is sent today): 258 tokens a frame at Gemini's default
+// resolution, a frame a second, with its audio; the estimate errs high.
+export const VIDEO_TOKENS_PER_SECOND = 300;
+
 // The mock models (AI_MOCK: E2E runs, local work) cost what the models they stand in for
 // would, so the budget behaves in an E2E run as it does on the server.
 const MOCKS: Record<string, string> = {
   "mock-chat": "gemini-3.8-flash",
   "mock-generate": "gemini-3.8-flash",
   "mock-fast": "gemini-3.5-flash-lite",
+  "mock-video": "gemini-3.5-flash-lite",
   "mock-embedding": "gemini-embedding-2",
   "mock-speech": "gemini-3.8-flash-tts",
 };

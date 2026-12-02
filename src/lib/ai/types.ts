@@ -12,6 +12,8 @@ export type Models = {
   embedding: EmbeddingModel;
   // Text to speech (the audio overview); Gemini with either language provider.
   speech: SpeechModel;
+  // A public YouTube video by its URL (Gemini fetches it): Gemini with either provider.
+  video: LanguageModel;
   // The infographic's image; IMAGE_PROVIDER's (the language models' by default).
   image: ImageModel;
 };
