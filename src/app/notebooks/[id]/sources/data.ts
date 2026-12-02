@@ -72,6 +72,11 @@ export async function settleChange(
   if (done && !leaves) close();
 }
 
+/** The panel without a source (removed: shown gone before the list reloads). */
+export function withoutSource(data: PanelData, sourceId: string): PanelData {
+  return { ...data, sources: data.sources.filter((source) => source.id !== sourceId) };
+}
+
 export function isPending(status: SourceStatus): boolean {
   return status === "queued" || status === "processing";
 }

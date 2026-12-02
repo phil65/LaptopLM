@@ -14,6 +14,7 @@ import {
   topicPrompt,
   urlLines,
   withAllSelected,
+  withoutSource,
   type NoteItem,
   type PanelData,
   type SourceItem,
@@ -311,5 +312,14 @@ describe("settleChange", () => {
     const { calls, ...callbacks } = recorder();
     await settleChange({ ok: false, error: "Too long" }, { leaves: true, ...callbacks });
     expect(calls).toEqual(["refresh"]);
+  });
+});
+
+describe("withoutSource", () => {
+  test("drops the one source, keeps the rest", () => {
+    const data = panel(["ready", "failed"]);
+    const [a, b] = data.sources;
+    expect(withoutSource(data, a!.id).sources).toEqual([b!]);
+    expect(data.sources).toHaveLength(2);
   });
 });

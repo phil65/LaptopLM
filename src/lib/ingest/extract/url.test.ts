@@ -382,6 +382,32 @@ describe("extractHtml: short pages", () => {
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
   });
 
+  test("many inline scripts don't add up to text (Gemini review 2)", async () => {
+    const pushes = Array.from(
+      { length: 120 },
+      () => `<script>self.__next_f.push([1,"x"])</script>`,
+    ).join("\n");
+    const html = `<html><body><p>Loading…</p>\n${pushes}</body></html>`;
+    const error = await rejected(() => extractHtml(page(html)));
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
+  test("an app root with only a loading line beside a long menu (review 3)", async () => {
+    const html = `<html><head><script src="/main.js"></script></head><body>
+      <nav>${"Products Pricing Docs Blog Company Careers ".repeat(4)}</nav>
+      <div id="root"><p>Loading…</p></div></body></html>`;
+    const error = await rejected(() => extractHtml(page(html)));
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
+  test("a short page answered with 202 is a bot check (review 3)", async () => {
+    const html = `<html><body><p>${"Checking your browser before you go on. ".repeat(4)}</p></body></html>`;
+    const error = await rejected(() =>
+      extractHtml(page(html, "https://waf.example/", 202)),
+    );
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
   test("a page without text says so", async () => {
     const error = await rejected(() =>
       extractHtml(page("<html><head><title>Nothing</title></head><body></body></html>")),

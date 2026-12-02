@@ -74,6 +74,7 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   const [current, setCurrent] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const thumbnails = useRef<(HTMLButtonElement | null)[]>([]);
 
   const count = images.length;
@@ -82,7 +83,17 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   const image = images[index];
 
   useEffect(() => {
-    const onChange = () => setFullscreen(document.fullscreenElement === stage.current);
+    const onChange = () => {
+      setFullscreen(document.fullscreenElement === stage.current);
+      // The toggle moves between the row below the slide and the fullscreen bar: the
+      // focus follows it instead of falling to the page, and the keys with it (Gemini
+      // review 7).
+      requestAnimationFrame(() => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          toggle.current?.focus();
+        }
+      });
+    };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
@@ -152,9 +163,11 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   const label = (position: number) =>
     deck?.slides[position]?.heading ?? `Slide ${position + 1}`;
 
+  // Opaque over the slide in fullscreen; outlined in the row below it.
+  const controlVariant = fullscreen ? "secondary" : "outline";
   const previous = (
     <Button
-      variant="outline"
+      variant={controlVariant}
       size="icon-sm"
       aria-label="Previous slide"
       // Not `disabled`: a disabled button loses the focus, and the keys with it.
@@ -168,7 +181,7 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   );
   const next = (
     <Button
-      variant="outline"
+      variant={controlVariant}
       size="icon-sm"
       aria-label="Next slide"
       aria-disabled={index === count - 1}
@@ -181,7 +194,8 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   );
   const fullscreenToggle = (
     <Button
-      variant="outline"
+      ref={toggle}
+      variant={controlVariant}
       size="icon-sm"
       aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
       onClick={toggleFullscreen}
@@ -219,10 +233,12 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
             )}
           />
         </button>
-        {/* In fullscreen the controls sit at the bottom edge and show when the pointer
-            or the focus gets there: the slide fills the screen, they'd cover its text. */}
+        {/* In fullscreen the controls sit at the bottom edge, as small as they are (a
+            click beside them still goes on). With a mouse they show when the pointer or
+            the focus gets there: the slide fills the screen, they'd cover its text. A
+            touch screen has no pointer to show them: there they stay. */}
         {fullscreen && (
-          <div className="absolute inset-x-0 bottom-0 flex justify-center gap-2 p-4 opacity-0 transition-opacity focus-within:opacity-100 hover:opacity-100">
+          <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 gap-2 rounded-full p-2 opacity-90 transition-opacity pointer-fine:opacity-0 pointer-fine:focus-within:opacity-100 pointer-fine:hover:opacity-100">
             {previous}
             {next}
             {fullscreenToggle}

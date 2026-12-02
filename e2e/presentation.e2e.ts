@@ -94,8 +94,17 @@ test("a presentation is rendered, shown slide by slide, and downloads as PDF and
 
   // Fullscreen: the keys work with the focus anywhere (review 5.4 #5).
   await viewer.getByRole("button", { name: "Fullscreen" }).click();
-  await expect(viewer.getByRole("button", { name: "Exit fullscreen" })).toBeVisible();
+  const exit = viewer.getByRole("button", { name: "Exit fullscreen" });
+  await expect(exit).toBeVisible();
+  // The focus follows the toggle into the fullscreen bar, which shows while it's there.
+  await expect(exit).toBeFocused();
+  const bar = exit.locator("..");
+  const opacity = () => bar.evaluate((element) => getComputedStyle(element).opacity);
+  await expect.poll(opacity).toBe("1");
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Without the pointer or the focus there, it's out of the slide's way.
+  await page.mouse.move(5, 5);
+  await expect.poll(opacity).toBe("0");
   await page.keyboard.press("ArrowRight");
   await expect(viewer.getByText("Slide 4 of 4")).toBeVisible();
   // Next takes the viewer to the last slide and keeps the focus there (aria-disabled,
@@ -109,8 +118,8 @@ test("a presentation is rendered, shown slide by slide, and downloads as PDF and
   await expect(next).toBeFocused();
   await page.keyboard.press("Home");
   await expect(viewer.getByText("Slide 1 of 4")).toBeVisible();
-  await viewer.getByRole("button", { name: "Exit fullscreen" }).click();
-  await expect(viewer.getByRole("button", { name: "Fullscreen" })).toBeVisible();
+  await exit.click();
+  await expect(viewer.getByRole("button", { name: "Fullscreen" })).toBeFocused();
 
   // The files through the owner-checked route.
   for (const [name, type, magic] of [

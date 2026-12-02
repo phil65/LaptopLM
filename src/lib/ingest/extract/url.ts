@@ -209,7 +209,8 @@ const REMOVED = [
   "svg",
 ].join(", ");
 
-// A body with scripts and at most this much text of its own is a shell ("Loading…").
+// A body with scripts and at most this much text of its own is a shell ("Loading…"); so
+// is an app root with no more than that.
 const SHELL_TEXT_CHARS = 100;
 // The elements single-page apps mount into (React, Next.js, Nuxt, Gatsby, Angular, Vue).
 const APP_ROOTS = ["#root", "#app", "#__next", "#__nuxt", "#___gatsby", "app-root"].join(
@@ -217,16 +218,37 @@ const APP_ROOTS = ["#root", "#app", "#__next", "#__nuxt", "#___gatsby", "app-roo
 );
 // Script types that hold data, not code (JSON-LD, import maps, templates).
 const DATA_SCRIPT = /json|template|importmap|speculationrules/i;
+const REMOVED_TAGS = new Set(REMOVED.split(", ").map((tag) => tag.toUpperCase()));
 
-function outermost(document: ParentNode, selector: string): Element[] {
-  return Array.from(document.querySelectorAll(selector)).filter(
-    (element) => !element.parentElement?.closest(selector),
-  ) as unknown as Element[];
+type DomNode = { nodeType: number; nodeName: string; nodeValue: string | null };
+
+// The text outside REMOVED elements, in one walk that skips their subtrees: an
+// `element.closest` per removed element would be O(elements × depth) on a hostile page
+// (Gemini review 1), and summing their lengths apart counts the spaces between them
+// (review 2).
+function ownText(root: DomNode): string {
+  const parts: string[] = [];
+  const stack: DomNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.nodeType === 3) {
+      parts.push(node.nodeValue ?? "");
+    } else if (node.nodeType === 1 && !REMOVED_TAGS.has(node.nodeName.toUpperCase())) {
+      const children = (node as unknown as { childNodes: ArrayLike<DomNode> }).childNodes;
+      for (let index = children.length - 1; index >= 0; index--)
+        stack.push(children[index]!);
+    }
+  }
+  return parts.join(" ");
+}
+
+function isShell(node: unknown): boolean {
+  return collapsedLength(ownText(node as DomNode)) <= SHELL_TEXT_CHARS;
 }
 
 // Signs that a script fills the page in: a <noscript> that asks for JavaScript, or code
-// with an empty app root or a body without text of its own. Read before Readability
-// changes the document; only asked about pages with too little article text.
+// with an app root or a body that has (almost) no text of its own. Read before
+// Readability changes the document; only asked about pages with too little article text.
 function clientRendered(document: ReturnType<typeof parseHTML>["document"]): boolean {
   const asksForScript = Array.from(document.querySelectorAll("noscript")).some(
     (element) => /javascript/i.test(element.textContent ?? ""),
@@ -236,17 +258,8 @@ function clientRendered(document: ReturnType<typeof parseHTML>["document"]): boo
     (element) => !DATA_SCRIPT.test(element.getAttribute("type") ?? ""),
   );
   if (!code) return false;
-  const emptyRoot = Array.from(document.querySelectorAll(APP_ROOTS)).some(
-    (element) => collapsedLength(element.textContent) === 0,
-  );
-  if (emptyRoot) return true;
-  const body = document.body;
-  if (!body) return true;
-  const hidden = outermost(body as unknown as ParentNode, REMOVED).reduce(
-    (sum, element) => sum + collapsedLength(element.textContent),
-    0,
-  );
-  return collapsedLength(body.textContent) - hidden <= SHELL_TEXT_CHARS;
+  if (Array.from(document.querySelectorAll(APP_ROOTS)).some(isShell)) return true;
+  return !document.body || isShell(document.body);
 }
 
 // A wiki's editing and citation chrome inside the article (MediaWiki's classes).
@@ -500,7 +513,10 @@ export async function extractHtml(
   });
   const result = await convertPage(html, resource.finalUrl);
   if (result.textLength >= MIN_TEXT_CHARS) return result;
-  if (result.clientRendered) throw new ExtractionError(NEEDS_JAVASCRIPT);
+  // 202 Accepted for a page: a bot check's answer (AWS WAF), whatever its HTML shows.
+  if (result.clientRendered || resource.status === 202) {
+    throw new ExtractionError(NEEDS_JAVASCRIPT);
+  }
   if (result.textLength === 0 || result.markdown.trim() === "") {
     throw new ExtractionError(EMPTY_PAGE);
   }

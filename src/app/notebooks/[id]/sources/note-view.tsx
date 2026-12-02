@@ -242,7 +242,14 @@ function NoteMenu({
     startDownload(noteMarkdownUrl(noteId));
   }
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      // Opened again before the last close's animation ended (and its onCloseAutoFocus
+      // ran): that Rename is over (Gemini review 8).
+      onOpenChange={(open) => {
+        if (open) renaming.current = false;
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"

@@ -82,10 +82,15 @@ export function SourceView({
       ])
     : null;
   const shown = useRef(version);
+  // Gone from the list (removed here or in another tab): nothing to reload, a request
+  // would only get a 404 (issue #2, Gemini review 6).
+  const [dropped, setDropped] = useState(false);
   useEffect(() => {
     if (version === shown.current) return;
+    const before = shown.current;
     shown.current = version;
-    void mutate();
+    if (version === null && before !== null) setDropped(true);
+    else void mutate();
   }, [mutate, version]);
   const [dialog, setDialog] = useState<SourceDialog | null>(null);
   const [retrying, startRetry] = useTransition();
@@ -114,7 +119,7 @@ export function SourceView({
     }
   }
 
-  const gone = error instanceof FetchError && error.status === 404;
+  const gone = dropped || (error instanceof FetchError && error.status === 404);
 
   // The passage in the full text: found (highlighted, scrolled to) or not, per target.
   const scroller = useRef<HTMLDivElement>(null);
