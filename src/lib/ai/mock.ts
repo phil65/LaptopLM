@@ -1,5 +1,7 @@
 import "server-only";
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { simulateReadableStream, type JSONSchema7 } from "ai";
 import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
 
@@ -78,7 +80,12 @@ function mockNumber(schema: JSONSchema7, integer: boolean): number {
 export function mockValue(schema: JSONSchema7 | boolean, label = "value"): unknown {
   if (typeof schema === "boolean") return null;
   if (schema.const !== undefined) return schema.const;
-  if (schema.enum?.length) return schema.enum[0];
+  if (schema.enum?.length) {
+    // In an array's item, the choices take turns by its position ("speaker 2": the
+    // second one), so a script's lines alternate between its speakers.
+    const position = Number(/ (\d+)$/.exec(label)?.[1] ?? 1);
+    return schema.enum[(position - 1) % schema.enum.length];
+  }
   const variant = schema.anyOf?.[0] ?? schema.oneOf?.[0];
   if (variant !== undefined) return mockValue(variant, label);
   const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
@@ -368,6 +375,9 @@ type SpeechCall = Parameters<MockSpeechModelV4["doGenerate"]>[0];
 const MOCK_CHARS_PER_SECOND = 15;
 const MOCK_TURN_SECONDS = { min: 0.3, max: 2 };
 const MOCK_TONES = { host: 220, other: 330 };
+// The studio's list polls every 2 s, and a poll right after another is deduplicated (up to
+// 4 s apart, seen in E2E): longer than that, so a recording is seen.
+const MOCK_SPEECH_MS = 4500;
 
 export function mockSpeech(options: Pick<SpeechCall, "text" | "providerOptions">) {
   const google = options.providerOptions?.google;
@@ -403,7 +413,10 @@ export function mockSpeech(options: Pick<SpeechCall, "text" | "providerOptions">
   return pcmToWav(pcm, { sampleRate: SAMPLE_RATE, channels: 1, bitsPerSample: 16 });
 }
 
-export function mockModels(): Models {
+// `speechMs`: how long a recording takes (unit tests take 0).
+export function mockModels({
+  speechMs = MOCK_SPEECH_MS,
+}: { speechMs?: number } = {}): Models {
   return {
     language: {
       chat: languageModel("mock-chat"),
@@ -423,11 +436,17 @@ export function mockModels(): Models {
     speech: new MockSpeechModelV4({
       provider: "mock",
       modelId: "mock-speech",
-      doGenerate: async (options) => ({
-        audio: mockSpeech(options),
-        warnings: [],
-        response: { timestamp: new Date(0), modelId: "mock-speech" },
-      }),
+      doGenerate: async (options) => {
+        // A recording takes a while: long enough for the studio's list to show the step
+        // (the E2E test checks it).
+        if (speechMs > 0)
+          await sleep(speechMs, undefined, { signal: options.abortSignal });
+        return {
+          audio: mockSpeech(options),
+          warnings: [],
+          response: { timestamp: new Date(0), modelId: "mock-speech" },
+        };
+      },
     }),
   };
 }

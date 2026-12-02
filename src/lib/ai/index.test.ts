@@ -15,7 +15,7 @@ import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
 import { createAi, createModels, openRouterModelId, type Models } from "./index";
-import { mockEmbedding, mockReport, mockSpeech, mockValue } from "./mock";
+import { mockEmbedding, mockModels, mockReport, mockSpeech, mockValue } from "./mock";
 import { asJsonOutput } from "./openrouter";
 
 const USAGE = {
@@ -450,7 +450,8 @@ const speechCall = (text: string) => ({
 
 describe("speech with the mock", () => {
   test("a WAV as Gemini's: 16-bit mono at 24 kHz, a tone as long as each turn", async () => {
-    const ai = createAi(createModels(MOCK_ENV));
+    // Without the recording's wait (E2E's).
+    const ai = createAi(mockModels({ speechMs: 0 }));
     const turns = [
       { text: "a".repeat(15), speechMetadata: { speaker: "host" } },
       { text: "b".repeat(30), speechMetadata: { speaker: "guest" } },

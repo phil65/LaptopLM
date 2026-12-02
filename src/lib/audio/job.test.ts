@@ -13,7 +13,7 @@ import {
 } from "../../../test/studio-outputs";
 
 import { createAi } from "@/lib/ai";
-import { mockModels } from "@/lib/ai/mock";
+import { mockModels, mockSpeech } from "@/lib/ai/mock";
 import { getDb, schema } from "@/lib/db";
 import { createRegistry, JobError, type JobDefinition } from "@/lib/jobs/registry";
 import { runJob } from "@/lib/jobs/worker";
@@ -33,7 +33,7 @@ import { speakPart, type SpeakOptions } from "./speech";
 const roots = storageRoots();
 afterAll(roots.cleanUp);
 
-const mockAi = createAi(mockModels());
+const mockAi = createAi(mockModels({ speechMs: 0 }));
 const mockDeps: AudioDeps = {
   generateScript: (options) =>
     generateAudioScript(options, { generate: (call) => mockAi.generateObject(call) }),
@@ -80,12 +80,9 @@ async function runOnce(
   });
 }
 
-const wav = (seconds: number) => {
-  const { generateSpeech } = mockAi;
-  return generateSpeech({ text: "x".repeat(Math.round(seconds * 15)) }).then(
-    (speech) => speech.audio,
-  );
-};
+// A part's WAV, without the mock model's wait.
+const wav = async (seconds: number) =>
+  mockSpeech({ text: "x".repeat(Math.round(seconds * 15)) });
 
 const script = (lines: number): AudioScript => ({
   title: "Plates and volcanoes",

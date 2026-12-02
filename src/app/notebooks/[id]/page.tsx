@@ -123,7 +123,8 @@ function Workspace({
   studio: ReactNode;
 }) {
   return (
-    <div className="flex flex-1 flex-col lg:h-dvh lg:min-h-0 lg:flex-none">
+    // Above the audio player's bar, when it's shown (./studio/audio-player.tsx).
+    <div className="flex flex-1 flex-col lg:h-[calc(100dvh-var(--audio-player-space,0px))] lg:min-h-0 lg:flex-none">
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
         <Button variant="ghost" size="icon" asChild className="shrink-0 rounded-full">
           <Link href="/" aria-label="Back to notebooks">

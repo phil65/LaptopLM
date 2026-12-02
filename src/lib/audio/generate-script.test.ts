@@ -408,10 +408,21 @@ describe("finishScript", () => {
   });
 });
 
+// The mock's script: two hosts take turns (its choices go by position); The Brief is one
+// voice.
+const mockScript = (speakers: string[]) => ({
+  title: "Mock title",
+  lines: [1, 2, 3].map((n) => ({
+    speaker: speakers[n - 1],
+    text: `Mock text ${n}`,
+    style: `Mock style ${n}`,
+  })),
+});
+
 describe("generateAudioScript", () => {
   test("with the mock model: a valid, deterministic script for every option", async () => {
     const ai = createAi(mockModels());
-    const scripts = [];
+    const scripts = { brief: new Set<string>(), dialogue: new Set<string>() };
     for (const format of AUDIO_FORMATS) {
       for (const length of AUDIO_LENGTHS) {
         // oxlint-disable-next-line no-await-in-loop -- one option set after another
@@ -419,18 +430,15 @@ describe("generateAudioScript", () => {
           generate: ai.generateObject,
         });
         expect(audioScriptSchema.parse(script)).toEqual(script);
-        scripts.push(script);
+        scripts[format === "brief" ? "brief" : "dialogue"].add(JSON.stringify(script));
       }
     }
-    expect(scripts[0]).toEqual({
-      title: "Mock title",
-      lines: [1, 2, 3].map((n) => ({
-        speaker: "host",
-        text: `Mock text ${n}`,
-        style: `Mock style ${n}`,
-      })),
-    });
-    expect(new Set(scripts.map((script) => JSON.stringify(script))).size).toBe(1);
+    expect([...scripts.dialogue].map((text) => JSON.parse(text))).toEqual([
+      mockScript(["host", "guest", "host"]),
+    ]);
+    expect([...scripts.brief].map((text) => JSON.parse(text))).toEqual([
+      mockScript(["host", "host", "host"]),
+    ]);
   });
 
   test("the call: the generate model, the instructions and prompt for the options", async () => {

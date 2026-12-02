@@ -39,6 +39,10 @@ export type AudioPlayer = {
   close: (outputId?: string) => void;
 };
 
+// A CSS variable on the document: the height the bar covers at the bottom of the window
+// (0 without it). The notebook's frame (../page.tsx) subtracts it.
+export const PLAYER_SPACE = "--audio-player-space";
+
 const PlayerContext = createContext<AudioPlayer | null>(null);
 
 /** The notebook's player, or null outside <AudioPlayerProvider>. */
@@ -48,6 +52,7 @@ export function useAudioPlayer(): AudioPlayer | null {
 
 export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   const audio = useRef<HTMLAudioElement>(null);
+  const bar = useRef<HTMLElement>(null);
   const [track, setTrack] = useState<Track | null>(null);
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -102,6 +107,32 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // The room the bar takes at the bottom of the window, for the page to keep free
+  // (PLAYER_SPACE): the notebook's frame ends above it on wide screens, a spacer after the
+  // content does on phones, so the bar never covers a column's last rows.
+  const shown = track !== null;
+  useEffect(() => {
+    const element = bar.current;
+    const root = document.documentElement;
+    if (!shown || !element) {
+      root.style.removeProperty(PLAYER_SPACE);
+      return;
+    }
+    const measure = () => {
+      const bottom = window.innerHeight - element.getBoundingClientRect().bottom;
+      root.style.setProperty(PLAYER_SPACE, `${element.offsetHeight + 2 * bottom}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      root.style.removeProperty(PLAYER_SPACE);
+    };
+  }, [shown]);
+
   const value = useMemo(
     () => ({ track, playing, play, pause, close }),
     [track, playing, play, pause, close],
@@ -110,9 +141,9 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   return (
     <PlayerContext value={value}>
       {children}
-      {/* Room below the page's content, so the bar never covers its end (phones scroll the page). */}
-      {track && <div aria-hidden className="h-24 lg:hidden" />}
+      {track && <div aria-hidden className="h-(--audio-player-space) lg:hidden" />}
       <section
+        ref={bar}
         aria-label="Audio player"
         hidden={!track}
         className={cn(
