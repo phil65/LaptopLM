@@ -18,8 +18,19 @@ import type { ChatCitation } from "@/lib/db/schema";
 
 export type ResolvedCitations = { text: string; citations: ChatCitation[] };
 
-// A marker, with the spaces before it (removed with an invalid one).
-const MARKER = /([ \t]*)\[(\d+(?:[ \t]*,[ \t]*\d+)*)\]/g;
+// A run of adjacent markers (`[1]`, `[1, 2]`, `[1][2]`), with the spaces before it: an
+// invalid one goes, and the run's space with it only if nothing of the run is left
+// (review 2.4 #5). One line only. The chat's answer renderer (task 2.5) matches markers
+// with the same pattern (CITATION_RUN), so both see the same markers.
+export const CITATION_RUN = /([ \t]*)((?:\[\d+(?:[ \t]*,[ \t]*\d+)*\])+)/g;
+const GROUP = /\[([^\]]*)\]/g;
+
+// The `[` at `index` escaped (`\[`): an odd number of backslashes right before it.
+function escaped(source: string, index: number): boolean {
+  let count = 0;
+  for (let at = index - 1; at >= 0 && source[at] === "\\"; at--) count += 1;
+  return count % 2 === 1;
+}
 
 function parse(markdown: string) {
   return fromMarkdown(markdown, {
@@ -86,14 +97,41 @@ export function withoutDefinitions(markdown: string): string {
  * The answer's text with only markers of this answer's passages left (invented numbers
  * removed, groups reduced to their valid numbers), no definitions, and the passages its
  * markers cite, in number order. `passages`: what this answer's searches returned.
+ *
+ * Repeated until nothing changes: removing a marker can make a definition of the line it
+ * was on (`[99][1]: https://…` becomes `[1]: https://…`, a line freed from a paragraph
+ * can start one: review 2.4 #1), and removing a definition can change what is a marker.
  */
 export function resolveCitations(
   answer: string,
   passages: ReadonlyMap<number, ChatCitation>,
 ): ResolvedCitations {
-  const text = withoutDefinitions(answer);
-  // Plain text the reader sees: text nodes outside code (code nodes have no text
-  // children; inline code is a leaf) and outside links.
+  let text = answer;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const clean = withoutDefinitions(text);
+    const resolved = resolveMarkers(clean, passages);
+    if (resolved.text === clean) {
+      const citations = [...resolved.cited]
+        .toSorted((a, b) => a - b)
+        .flatMap((n) => {
+          const passage = passages.get(n);
+          return passage ? [passage] : [];
+        });
+      return { text: clean.trimEnd(), citations };
+    }
+    text = resolved.text;
+  }
+  return { text: "", citations: [] };
+}
+
+// One pass over the plain text the reader sees: text nodes outside code (code nodes have
+// no text children; inline code is a leaf) and outside links. Matched in the Markdown
+// source, where an escaped `\[` isn't a marker's start (removing what follows it would
+// leave the backslash escaping something else: review 2.4 #2).
+function resolveMarkers(
+  text: string,
+  passages: ReadonlyMap<number, ChatCitation>,
+): { text: string; cited: Set<number> } {
   const spans = collect(parse(text), (node) => {
     if (node.type === "text") return "take";
     if (node.type === "link" || node.type === "linkReference") return "skip";
@@ -104,24 +142,24 @@ export function resolveCitations(
   let done = 0;
   for (const { start, end } of spans) {
     result += text.slice(done, start);
-    result += text
-      .slice(start, end)
-      .replaceAll(MARKER, (_marker, space: string, list: string) => {
-        const kept = list
-          .split(",")
-          .map((value) => Number(value.trim()))
-          .filter((n) => passages.has(n));
-        for (const n of kept) cited.add(n);
-        return kept.length === 0 ? "" : `${space}[${[...new Set(kept)].join(", ")}]`;
-      });
+    const source = text.slice(start, end);
+    result += source.replaceAll(
+      CITATION_RUN,
+      (run: string, space: string, groups: string, offset: number) => {
+        if (escaped(source, offset + space.length)) return run;
+        const kept = [...groups.matchAll(GROUP)].flatMap((group) => {
+          const numbers = (group[1] ?? "")
+            .split(",")
+            .map((value) => Number(value.trim()))
+            .filter((n) => passages.has(n));
+          for (const n of numbers) cited.add(n);
+          return numbers.length === 0 ? [] : [`[${[...new Set(numbers)].join(", ")}]`];
+        });
+        return kept.length === 0 ? "" : `${space}${kept.join("")}`;
+      },
+    );
     done = end;
   }
   result += text.slice(done);
-  const citations = [...cited]
-    .toSorted((a, b) => a - b)
-    .flatMap((n) => {
-      const passage = passages.get(n);
-      return passage ? [passage] : [];
-    });
-  return { text: result.trimEnd(), citations };
+  return { text: result, cited };
 }

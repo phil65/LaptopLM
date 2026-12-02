@@ -116,4 +116,32 @@ describe("reference definitions", () => {
       citations: [passages.get(2)!],
     });
   });
+
+  test("a definition that removing an invalid marker would create is removed too (review 2.4 #1)", () => {
+    for (const answer of [
+      "See [1].\n\n[99][1]: https://evil.example",
+      "See [1].\n\n[1][99]: https://evil.example",
+      "See [1].\n\n[99] [1]: https://evil.example",
+      "See [1].\n\n[99]\n[1]: https://evil.example",
+      "See [1].\n\n> [99]\n> [1]: https://evil.example",
+      "See [^1].\n\n[99][^1]: https://evil.example",
+    ]) {
+      const { text } = resolve(answer);
+      expect(text).not.toContain("evil.example");
+      expect(text).toStartWith("See [");
+    }
+  });
+});
+
+describe("escapes and spacing (review 2.4)", () => {
+  test("an escaped bracket isn't a marker: no stray backslash is left (#2)", () => {
+    expect(resolve("Value \\[99]*note* [1]").text).toBe("Value \\[99]*note* [1]");
+    // An escaped backslash before a marker: the marker is one.
+    expect(resolve("Path C:\\\\ [99] [1]").text).toBe("Path C:\\\\ [1]");
+  });
+
+  test("an invalid marker before a valid one keeps the space (#5)", () => {
+    expect(resolve("The limit is ten [99][1].").text).toBe("The limit is ten [1].");
+    expect(resolve("Ten [1][99][2] and [99][98].").text).toBe("Ten [1][2] and.");
+  });
 });
