@@ -14,8 +14,11 @@ Last updated: 2026-12-02, after the M1 milestone fixes.
 | --- | --- |
 | M0 walking skeleton | Done, live, milestone review done |
 | M1 sources and ingestion | Done: all tasks, the milestone review (39 findings: server 21 fixed, 2 rejected, 6 already handled; UI 7 fixed, 3 partly, 2 rejected) and its fixes; outcomes in `docs/reviews/2026-12-01-m1-milestone-{server,ui}.md` |
-| M2 chat with citations | Plan written and reviewed (`docs/plans/2026-12-01-m2-chat-with-citations.md`, review `docs/reviews/2026-12-01-m2-plan.md`); not started |
-| M3 to M7 | Overview only (`docs/plans/2026-12-01-overview.md`) |
+| M2 chat with citations | 2.0 to 2.4 done and pushed (`260cd0d`): schema, search, highlight, chat route, citations/loading/clearing; 2.5 (chat UI) running in `main`, then 2.6 |
+| M3 notes and reports | 3.1 (notes backend) and 3.3 (studio context) done and pushed; 3.2 (notes UI, worktree `notes-ui`) and 3.4 (reports, worktree `reports`) running; 3.5 (studio panel) open |
+| M4 audio overview | 4.2 (TTS split + ffmpeg join) done and pushed; 4.1 (script, worktree `script`) running; 4.3 (job), 4.4 (UI) open |
+| M5 more studio outputs | 5.1 (studio_output base, worktree `studio-outputs`) running; 5.2 to 5.8 open |
+| M6, M7 | Polish package (titles, summary opening, fingerprint, home count, arXiv leftovers, job housekeeping; worktree `polish`) running; the rest open |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
@@ -24,18 +27,13 @@ suggested questions appear). CI: GitHub Actions on the self-hosted runner
 
 ## In flight
 
-Goal (owner, 2026-12-02): finish the MVP (M2 to M7) without pausing.
-Implementers now run their own Gemini review (gemini-worker script), triage,
-fix and write `docs/reviews/<date>-<task>.md`; the coordinator checks and
-merges.
-
-- 2.3 (chat route) in `main` (`1e60009`, not pushed); its Gemini review runs
-  (log `/tmp/user/1000/review-2.3.log`): hand the report to a fixer, then 2.4
-  (`resolveCitations` seam, loading, clearing that bumps `chat_generation`
-  and deletes in one transaction) → 2.5 → 2.6.
-- In parallel worktrees (branches `m3-task-3.1-notes`, `m3-task-3.3-context`,
-  `m4-task-4.2-audio-join`): notes backend, studio context builder, TTS
-  splitting + ffmpeg join. Each agent reviews its own commit.
+Goal (owner, 2026-12-02): finish the MVP without pausing. Implementers run
+their own Gemini review, triage, fix and write `docs/reviews/<date>-<task>.md`;
+the coordinator checks (exit codes), merges (rebase, fast-forward), pushes,
+deploys. Worktrees under `~/dev/.laptoplm-worktrees/`: `script` (4.1),
+`polish`, `reports` (3.4), `studio-outputs` (5.1), `notes-ui` (3.2); 2.5 in
+`main`. Migrations: whoever merges second regenerates theirs after the
+newest (`0007` is notes).
 
 ## How to work here (what proved itself)
 
