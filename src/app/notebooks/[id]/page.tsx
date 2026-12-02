@@ -18,6 +18,7 @@ import { ChatPanel } from "./chat-panel";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
 import { SourcesPanel } from "./sources/sources-panel";
 import { NotebookWorkspace } from "./sources/workspace";
+import { AudioPlayerProvider } from "./studio/audio-player";
 import { StudioPanel } from "./studio/studio-panel";
 
 export const metadata: Metadata = { title: "Notebook · LaptopLM" };
@@ -68,24 +69,27 @@ async function LoadedWorkspace({ params }: Props) {
       initial={panel}
       limits={{ maxUploadMb: limits.MAX_UPLOAD_MB, maxUrls: limits.MAX_URLS_PER_ADD }}
     >
-      <Workspace
-        header={
-          <>
-            <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
-            <NotebookTitle id={notebook.id} title={notebook.title} />
-            <div className="ml-auto shrink-0">
-              <UserMenu name={user.name} isGuest={Boolean(user.isAnonymous)} />
-            </div>
-          </>
-        }
-        sources={<SourcesPanel />}
-        chat={
-          <Suspense fallback={<PanelSkeleton title="Chat" />}>
-            <LoadedChat userId={user.id} notebookId={notebook.id} />
-          </Suspense>
-        }
-        studio={<StudioPanel initial={outputs} />}
-      />
+      {/* Around the columns: playback goes on while the panels and viewers change. */}
+      <AudioPlayerProvider>
+        <Workspace
+          header={
+            <>
+              <NotebookEmoji id={notebook.id} emoji={notebook.emoji} />
+              <NotebookTitle id={notebook.id} title={notebook.title} />
+              <div className="ml-auto shrink-0">
+                <UserMenu name={user.name} isGuest={Boolean(user.isAnonymous)} />
+              </div>
+            </>
+          }
+          sources={<SourcesPanel />}
+          chat={
+            <Suspense fallback={<PanelSkeleton title="Chat" />}>
+              <LoadedChat userId={user.id} notebookId={notebook.id} />
+            </Suspense>
+          }
+          studio={<StudioPanel initial={outputs} />}
+        />
+      </AudioPlayerProvider>
     </NotebookWorkspace>
   );
 }

@@ -13,6 +13,8 @@ import type {
 
 import { retryLoad, selectionSummary } from "../sources/data";
 import { useWorkspace } from "../sources/workspace";
+import { AudioOptionsDialog } from "./audio-options";
+import { useAudioPlayer } from "./audio-player";
 import { CustomizeDialog, type SubmitResult } from "./customize-dialog";
 import {
   createOutput,
@@ -109,6 +111,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   const reportRun = useRef<AbortController | null>(null);
   useEffect(() => () => reportRun.current?.abort(), []);
   const now = useMinute();
+  const player = useAudioPlayer();
 
   // SWR's cache has no data until its first load (fallbackData isn't written into it):
   // the updaters below start from what's shown then, not from nothing (review 3.5).
@@ -199,6 +202,8 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
         return false;
       }
     }
+    // Its file is gone: a player playing it stops.
+    player?.close(entry.id);
     await mutate((list) => (list ?? outputs).filter((item) => item.id !== entry.id));
     toast.success(`Deleted “${entry.title}”`);
     return true;
@@ -358,8 +363,21 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
     >
       <h2 className="border-b px-5 py-3 text-sm font-medium">Studio</h2>
       {content}
+      {/* The audio overview's own dialog (task 4.4), the generic one for the rest. */}
+      <AudioOptionsDialog
+        open={customizing === "audio"}
+        onOpenChange={(open) => {
+          if (!open && !starting.has("audio")) setCustomizing(null);
+        }}
+        pending={starting.has("audio")}
+        onSubmit={(options) => {
+          void create("audio", options).then(() =>
+            setCustomizing((current) => (current === "audio" ? null : current)),
+          );
+        }}
+      />
       <CustomizeDialog
-        type={customizing}
+        type={customizing === "audio" ? null : customizing}
         onOpenChange={(open) => {
           if (!open) setCustomizing(null);
         }}

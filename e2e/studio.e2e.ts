@@ -192,3 +192,22 @@ test("an output deleted elsewhere: opening it goes back, and the list drops it (
   await expect(studio.getByRole("list", { name: "Studio outputs" })).toBeHidden();
   await expect(studio.getByText("Studio outputs are saved here")).toBeVisible();
 });
+
+test("the audio tile's Customize opens the audio overview's own dialog", async ({
+  page,
+}) => {
+  await guestNotebook(page);
+  const { studio } = panels(page);
+  await addTextSource(page, "Plate tectonics");
+  await studio
+    .getByRole("group", { name: "Audio overview" })
+    .getByRole("button", { name: "Customize" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Customize the audio overview" });
+  await dialog.getByText("The Brief", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Generate" }).click();
+  await expect(dialog).toBeHidden();
+  const row = studio.getByRole("list", { name: "Studio outputs" }).getByRole("listitem");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Audio overview");
+});

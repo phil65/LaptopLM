@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type ComponentType } from "react";
+import { useId } from "react";
 
 import { Textarea } from "@/components/ui/textarea";
 import type { StudioOutputType } from "@/lib/studio-outputs/options";
@@ -8,9 +8,8 @@ import { cn } from "@/lib/utils";
 
 import { fieldsFor, type OptionField, type OptionValues } from "./option-fields";
 
-// The customize dialog's fields: built from the type's options schema (./option-fields),
-// or a type's own form where it needs more than pills and a text (one line per type in
-// FORMS, its file's default export taking OptionsFormProps).
+// The customize dialog's fields, built from the type's options schema (./option-fields).
+// The audio overview has a dialog of its own (./audio-options.tsx).
 
 export type OptionsFormProps = {
   type: StudioOutputType;
@@ -21,17 +20,7 @@ export type OptionsFormProps = {
   disabled: boolean;
 };
 
-const FORMS: Partial<Record<StudioOutputType, ComponentType<OptionsFormProps>>> = {
-  // One line per type, e.g.: audio: dynamic(() => import("./audio-options")),
-};
-
-export function OptionsForm(props: OptionsFormProps) {
-  const Own = FORMS[props.type];
-  if (Own) return <Own {...props} />;
-  return <GenericOptionsForm {...props} />;
-}
-
-export function GenericOptionsForm({
+export function OptionsForm({
   type,
   values,
   onChange,
