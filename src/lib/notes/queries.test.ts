@@ -41,6 +41,7 @@ import {
   NoteLimitError,
   NoteNotFoundError,
   REINDEX_DELAY_MS,
+  StudioBusyError,
   saveAnswerAsNote,
   updateNote,
 } from "./queries";
@@ -629,5 +630,30 @@ describe("deleting and listing", () => {
     expect(await listNotes(user.id, notebook.id)).not.toContainEqual(
       expect.objectContaining({ markdown: expect.anything() }),
     );
+  });
+
+  test("one streams at a time per notebook; a stale one is failed instead", async () => {
+    const { user, notebook } = await setup();
+    const input = { studioType: "faq", title: "FAQ" };
+    const first = await createStudioNote(user.id, notebook.id, input);
+    await expect(createStudioNote(user.id, notebook.id, input)).rejects.toThrow(
+      StudioBusyError,
+    );
+    // Another notebook isn't affected.
+    const other = await createNotebook(user.id);
+    await createStudioNote(user.id, other.id, input);
+    // Concurrent: one wins.
+    expect(await failStudioNote(first.id)).toBe(true);
+    const results = await Promise.allSettled(
+      Array.from({ length: 4 }, () => createStudioNote(user.id, notebook.id, input)),
+    );
+    const won = results.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
+    );
+    expect(won).toHaveLength(1);
+    // Streaming longer than staleAfterMs: left by a crashed process.
+    const next = await createStudioNote(user.id, notebook.id, input, { staleAfterMs: 0 });
+    expect((await getNote(user.id, won[0]!.id)).status).toBe("failed");
+    expect(next.status).toBe("streaming");
   });
 });

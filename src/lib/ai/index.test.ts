@@ -8,7 +8,7 @@ import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
 import { createAi, createModels, type Models } from "./index";
-import { mockEmbedding, mockValue } from "./mock";
+import { mockEmbedding, mockReport, mockValue } from "./mock";
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -468,5 +468,34 @@ describe("real models", () => {
     expect(real.language.fast).toMatchObject({ modelId: "fast-model" });
     expect(real.language.chat).toMatchObject({ modelId: "gemini-3.8-flash" });
     expect(real.embedding).toMatchObject({ modelId: "gemini-embedding-2" });
+  });
+});
+
+// Studio reports (task 3.4): streamed text without tools.
+describe("streamGenerate with the mock", () => {
+  const ai = createAi(createModels(MOCK_ENV));
+
+  test("a prompt with numbered passages gets a report citing the first one", async () => {
+    const result = ai.streamGenerate({
+      model: "generate",
+      instructions: "Write an FAQ.",
+      prompt:
+        "<passage-abc123>[4] Title\nText\n</passage-abc123>\n\n<passage-abc123>[5] T",
+      maxOutputTokens: 4096,
+    });
+    expect(await result.text).toBe(mockReport("mock-generate", 4));
+    const generate = ai.models.language.generate as MockLanguageModelV4;
+    expect(generate.doStreamCalls[0]!.maxOutputTokens).toBe(4096);
+  });
+
+  test("any other prompt: the plain mock response, streamed", async () => {
+    const result = ai.streamGenerate({
+      model: "fast",
+      instructions: "Hi",
+      prompt: "Hello",
+    });
+    const deltas: string[] = [];
+    for await (const delta of result.textStream) deltas.push(delta);
+    expect(deltas.join("")).toBe("Mock response from mock-fast.");
   });
 });

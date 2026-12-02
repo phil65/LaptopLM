@@ -68,6 +68,17 @@ export type StreamChatOptions<TOOLS extends ToolSet> = {
   onError?: StreamTextOnErrorCallback;
 };
 
+// A studio report: plain text, streamed, no tools.
+export type StreamGenerateOptions = {
+  model: Role;
+  instructions: string;
+  prompt: string;
+  maxOutputTokens?: number;
+  abortSignal?: AbortSignal;
+  // Without it the SDK logs every stream error itself; the caller logs its own way.
+  onError?: StreamTextOnErrorCallback;
+};
+
 // Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
 // hundreds of chunks shouldn't run into the per-minute quota at once.
 const EMBED_PARALLEL_CALLS = 2;
@@ -159,6 +170,15 @@ export function createAi(models: Models) {
       // stream ends (also when it is stopped).
       return sdkStreamText<TOOLS>({ ...options, model: models.language.chat });
     },
+
+    // Streamed text without tools (a studio report). A pass-through like streamChat: the
+    // caller reads the result's stream.
+    streamGenerate(options: StreamGenerateOptions) {
+      const { model, ...rest } = options;
+      // M6: reserve the budget here, settle it with the result's totalUsage when the
+      // stream ends (also when it is stopped).
+      return sdkStreamText({ ...rest, model: models.language[model] });
+    },
   };
 }
 
@@ -192,4 +212,8 @@ export function generateObject<T>(
 
 export function streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
   return ai().streamChat(options);
+}
+
+export function streamGenerate(options: StreamGenerateOptions) {
+  return ai().streamGenerate(options);
 }

@@ -186,13 +186,39 @@ function chatTurn(options: CallOptions): Turn | undefined {
   };
 }
 
+// A studio report's prompt (src/lib/studio/reports.ts) holds numbered passages: the mock
+// report cites the first, so the studio's citations work without a key too.
+const PASSAGE_HEADER = /<passage-[0-9a-f]+>\[(\d+)\]/;
+
+export function mockReport(modelId: string, passage: number): string {
+  return `# Mock report\n\nMock response from ${modelId} [${passage}].`;
+}
+
+function reportTurn(options: CallOptions, modelId: string): Turn | undefined {
+  if (options.tools?.length) return undefined;
+  for (const message of options.prompt) {
+    if (message.role !== "user") continue;
+    for (const part of message.content) {
+      const match = part.type === "text" ? PASSAGE_HEADER.exec(part.text) : null;
+      if (match) return { type: "text", text: mockReport(modelId, Number(match[1])) };
+    }
+  }
+  return undefined;
+}
+
 function respond(options: CallOptions, modelId: string): Turn {
   const format = options.responseFormat;
   if (format?.type === "json") {
     const value = format.schema ? mockValue(format.schema) : {};
     return { type: "text", text: JSON.stringify(value) };
   }
-  return chatTurn(options) ?? { type: "text", text: `Mock response from ${modelId}.` };
+  return (
+    chatTurn(options) ??
+    reportTurn(options, modelId) ?? {
+      type: "text",
+      text: `Mock response from ${modelId}.`,
+    }
+  );
 }
 
 // One call per answer: the ID only has to be unique within it.

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq, getTableColumns } from "drizzle-orm";
+import { and, asc, count, eq, getTableColumns, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { withoutCitationMarkers } from "@/lib/chat/messages";
@@ -27,6 +27,10 @@ export const MAX_NOTES_PER_NOTEBOOK = 100;
 // About 40 pages: a long report fits, a book doesn't (that's a source to upload).
 export const MAX_NOTE_LENGTH = 100_000;
 const MAX_TITLE = 200;
+// A studio note streaming for longer than this was left by a process that died (a report
+// streams for at most two minutes, src/lib/studio/reports.ts): it no longer blocks the next
+// one, and is failed when that one starts.
+export const STUDIO_NOTE_STALE_MS = 3 * 60_000;
 // A save queues the note's indexing this much later: saves within it (an editor saving as
 // the user types) share the one queued job, deduplicated by its key.
 export const REINDEX_DELAY_MS = 3000;
@@ -52,6 +56,15 @@ export class NoteError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "NoteError";
+  }
+}
+
+// One studio note streams at a time per notebook: a second report while one is written
+// would double the model calls for what the user usually started twice by accident.
+export class StudioBusyError extends NoteError {
+  constructor() {
+    super("A report is already being written in this notebook.");
+    this.name = "StudioBusyError";
   }
 }
 
@@ -94,6 +107,7 @@ const studioInput = z.object({
 });
 
 export type NoteLimits = { maxNotes?: number };
+export type StudioNoteOptions = NoteLimits & { staleAfterMs?: number };
 
 // Text from a model (a chat answer, a studio report) is untrusted: only http(s) and
 // mailto links, images as their alt text. NUL out, as from the user's.
@@ -170,12 +184,15 @@ async function insertNote(
   notebookId: string,
   values: Omit<typeof note.$inferInsert, "notebookId" | "sourceId">,
   options: NoteLimits,
+  // Runs under the notebook's lock, before the limit check.
+  check?: (tx: Tx, notebookId: string) => Promise<void>,
 ): Promise<schema.Note> {
   const maxNotes = options.maxNotes ?? MAX_NOTES_PER_NOTEBOOK;
   const owned = await requireNotebook(userId, notebookId);
   return getDb().transaction(async (tx) => {
     // Deleted since the check above.
     if (!(await lockNotebook(tx, owned.id, userId))) throw new NotFoundError();
+    await check?.(tx, owned.id);
     if ((await noteCount(tx, owned.id)) >= maxNotes) throw new NoteLimitError(maxNotes);
     const row = { ...values, notebookId: owned.id };
     const sourceId =
@@ -293,22 +310,42 @@ export async function saveAnswerAsNote(
   );
 }
 
+// Under the notebook's lock, so two reports started at once can't both pass: stale
+// streaming notes fail, a live one refuses the new one.
+async function noOtherStreaming(
+  tx: Tx,
+  notebookId: string,
+  staleAfterMs: number,
+): Promise<void> {
+  const streaming = and(eq(note.notebookId, notebookId), eq(note.status, "streaming"));
+  const staleAfter = `${staleAfterMs} milliseconds`;
+  await tx
+    .update(note)
+    .set({ status: "failed" })
+    .where(and(streaming, lt(note.createdAt, sql`now() - ${staleAfter}::interval`)));
+  const [live] = await tx.select({ id: note.id }).from(note).where(streaming).limit(1);
+  if (live) throw new StudioBusyError();
+}
+
 /**
  * A studio note, empty and streaming: it has no source (and isn't searched) until
  * finishStudioNote. For the studio (task 3.4), which owner-checks here and then writes.
+ * Throws StudioBusyError while another studio note of the notebook is streaming.
  */
 export async function createStudioNote(
   userId: string,
   notebookId: string,
   input: z.input<typeof studioInput>,
-  options: NoteLimits = {},
+  options: StudioNoteOptions = {},
 ): Promise<schema.Note> {
   const { studioType, title } = studioInput.parse(input);
+  const staleAfterMs = options.staleAfterMs ?? STUDIO_NOTE_STALE_MS;
   return insertNote(
     userId,
     notebookId,
     { kind: "studio", studioType, title, markdown: "", status: "streaming" },
     options,
+    (tx, id) => noOtherStreaming(tx, id, staleAfterMs),
   );
 }
 
