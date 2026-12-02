@@ -2,10 +2,13 @@
 
 import { z, ZodError } from "zod";
 
+import { WebSearchUnavailableError } from "@/lib/ai";
 import { requireUser } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/notebooks/access";
 import { LimitError } from "@/lib/usage/errors";
 import { fieldIssues, urlIssues, type LineError } from "@/lib/sources/errors";
+import { discoverSources } from "@/lib/sources/discover";
+import type { DiscoveredSource } from "@/lib/sources/discover-contract";
 import {
   addTextSource,
   addUrlSources,
@@ -28,6 +31,7 @@ type Failure = { ok: false; error: string; notFound?: true };
 export type SourceActionResult = { ok: true } | Failure;
 export type AddUrlsResult =
   { ok: true; added: number } | (Failure & { lines?: LineError[] });
+export type DiscoverResult = { ok: true; results: DiscoveredSource[] } | Failure;
 export type AddTextResult =
   { ok: true; id: string } | (Failure & { fields?: { title?: string; text?: string } });
 
@@ -40,6 +44,7 @@ const INVALID = "Invalid input";
 const notebookRef = z.object({ notebookId: z.string() });
 const sourceRef = z.object({ id: z.string() });
 const urlsInput = notebookRef.extend({ urls: z.array(z.string()).max(1000) });
+const discoverInput = notebookRef.extend({ query: z.string().max(10_000) });
 const textInput = notebookRef.extend({
   title: z.string().optional(),
   text: z.string(),
@@ -95,6 +100,28 @@ export async function addUrlSourcesAction(input: unknown): Promise<AddUrlsResult
         error: general ?? "Some of the URLs can't be added.",
         lines,
       };
+    }
+    throw error;
+  }
+}
+
+// The search's own failures (the provider down, an answer that doesn't fit the schema)
+// are thrown on: logged by Next, and the dialog says the search failed.
+export async function discoverSourcesAction(input: unknown): Promise<DiscoverResult> {
+  const user = await requireUser();
+  const parsed = discoverInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: INVALID };
+  const { notebookId, query } = parsed.data;
+  try {
+    return { ok: true, results: await discoverSources(user.id, notebookId, query) };
+  } catch (error) {
+    const failure = known(error);
+    if (failure) return failure;
+    if (error instanceof ZodError) {
+      return { ok: false, error: error.issues[0]?.message ?? INVALID };
+    }
+    if (error instanceof WebSearchUnavailableError) {
+      return { ok: false, error: "Web search isn't available here." };
     }
     throw error;
   }

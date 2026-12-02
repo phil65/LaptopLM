@@ -10,6 +10,7 @@ import {
   NoObjectGeneratedError,
   Output,
   streamText as sdkStreamText,
+  type LanguageModel,
   type ModelMessage,
   type PrepareStepFunction,
   type StopCondition,
@@ -92,6 +93,39 @@ export type GenerateObjectOptions<T> = GenerateOptions & {
   schema: z.ZodType<T>;
   name?: string;
 };
+
+// A model call over a web search's results (task "Discover sources"): OpenRouter's web
+// plugin searches for the prompt's last user message and hands the results to the model,
+// which answers in JSON for the schema. `maxResults`: the search results it gets.
+export type WebSearchOptions<T> = GenerateObjectOptions<T> & { maxResults: number };
+
+// A page the search found (the answer's url_citation annotations): what the search engine
+// returned, not what the model wrote.
+export type FoundPage = { url: string; title: string };
+
+export type WebSearchResult<T> = { output: T; found: FoundPage[] };
+
+// Web search goes through OpenRouter's plugin; Gemini directly (LANGUAGE_PROVIDER=google)
+// would need its grounding tool, at about 14 times the price: not built.
+export class WebSearchUnavailableError extends Error {
+  constructor() {
+    super("Web search needs LANGUAGE_PROVIDER=openrouter (or AI_MOCK)");
+    this.name = "WebSearchUnavailableError";
+  }
+}
+
+// OpenRouter's web plugin with Parallel's "turbo" search: $0.001 a request for up to 10
+// results, the cheapest engine (Exa $0.007, Perplexity $0.005, Gemini's own grounding
+// $0.014; OpenRouter's docs, 2026-12-02). Measured: about 3 s, $0.0038 with
+// gemini-3.5-flash-lite reading the results (docs/reviews/2026-12-02-discover-sources.md).
+export function webSearchPlugin(maxResults: number) {
+  return { id: "web", engine: "parallel", mode: "turbo", max_results: maxResults };
+}
+
+function searchesWeb(model: LanguageModel): boolean {
+  if (typeof model !== "object") return false;
+  return model.provider.startsWith("openrouter") || model.provider === "mock";
+}
 
 // What the chat route sets; the model is always the chat role's.
 export type StreamChatOptions<TOOLS extends ToolSet> = {
@@ -280,6 +314,37 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
       return result.output;
     },
 
+    // Throws WebSearchUnavailableError without OpenRouter (or the mock).
+    async searchWeb<T>(options: WebSearchOptions<T>): Promise<WebSearchResult<T>> {
+      const { model, schema, name, maxResults, ...rest } = options;
+      // The metered wrapper keeps the provider's name.
+      const searching = metered().language[model];
+      if (!searchesWeb(searching)) throw new WebSearchUnavailableError();
+      const result = await sdkGenerateText({
+        ...rest,
+        model: searching,
+        output: Output.object({ schema, name }),
+        // Passed into the request body by the provider (doGenerate's providerOptions).
+        providerOptions: { openrouter: { plugins: [webSearchPlugin(maxResults)] } },
+        ...traced(),
+      });
+      if (result.finishReason === "content-filter" && result.text === "") {
+        throw new NoObjectGeneratedError({
+          message: "The provider's content filter refused the request",
+          text: "",
+          response: result.response,
+          usage: result.usage,
+          finishReason: result.finishReason,
+        });
+      }
+      const found = result.sources.flatMap((source) =>
+        source.sourceType === "url"
+          ? [{ url: source.url, title: source.title ?? "" }]
+          : [],
+      );
+      return { output: result.output, found };
+    },
+
     async generateSpeech(options: SpeechOptions): Promise<Speech> {
       const { google, ...rest } = options;
       const result = await sdkGenerateSpeech({
@@ -360,6 +425,10 @@ export function generateText(options: GenerateOptions): Promise<string> {
 
 export function generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
   return ai().generateObject(options);
+}
+
+export function searchWeb<T>(options: WebSearchOptions<T>): Promise<WebSearchResult<T>> {
+  return ai().searchWeb(options);
 }
 
 export function generateSpeech(options: SpeechOptions): Promise<Speech> {

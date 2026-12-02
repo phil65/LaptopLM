@@ -19,11 +19,19 @@ import {
 import { z } from "zod";
 
 import { formatPassagesForModel } from "@/lib/chat/contract";
+import { proposalSchema } from "@/lib/sources/discover";
+import { DISCOVER_OUTPUT_NAME } from "@/lib/sources/discover-contract";
 import { parseEnv, schemas } from "@/lib/env";
 import type { Settlement } from "@/lib/usage/budget";
 import type { Meter } from "@/lib/usage/meter";
 
-import { createAi, createModels, openRouterModelId, type Models } from "./index";
+import {
+  createAi,
+  createModels,
+  openRouterModelId,
+  WebSearchUnavailableError,
+  type Models,
+} from "./index";
 import { InvalidImageError, isImageRefusal } from "./image";
 import {
   mockEmbedding,
@@ -33,6 +41,8 @@ import {
   mockReport,
   mockSpeech,
   mockValue,
+  mockWebSearch,
+  MOCK_SEARCH_SITE,
 } from "./mock";
 import { asJsonOutput, inInputOrder } from "./openrouter";
 
@@ -383,6 +393,25 @@ describe("images", () => {
 });
 
 describe("AI_MOCK", () => {
+  test("a web search: the found pages as citations, the picks with the query, one made up", async () => {
+    const ai = createAi(createModels(MOCK_ENV), { meter: freeMeter });
+    const result = await ai.searchWeb({
+      model: "fast",
+      name: DISCOVER_OUTPUT_NAME,
+      instructions: "Pick sources.",
+      prompt: "heat islands",
+      schema: proposalSchema,
+      maxResults: 10,
+    });
+    const expected = mockWebSearch("heat islands");
+    expect(result).toEqual({ output: expected.proposals, found: expected.found });
+    expect(result.found[0]?.url).toBe(`${MOCK_SEARCH_SITE}/discover/1`);
+    expect(result.output.sources[0]?.title).toBe("Mock source 1: heat islands");
+    expect(result.output.sources.at(-1)?.url).toBe(
+      `${MOCK_SEARCH_SITE}/discover/made-up`,
+    );
+  });
+
   test("every model is a mock", () => {
     const mocked = createModels(MOCK_ENV);
     for (const model of [
@@ -1201,6 +1230,102 @@ describe("real models", () => {
     expect(requests[1]?.body.model).toBe("anthropic/some-model");
     expect(requests[1]?.body).not.toHaveProperty("reasoning");
     expect(requests[1]?.body).toMatchObject({ usage: { include: true } });
+  });
+
+  test("searchWeb: OpenRouter's web plugin (Parallel, turbo), the citations as the found pages", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchStub = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({
+        id: "gen-1",
+        model: "google/gemini-3.5-flash-lite",
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: '{"picks":["https://a.example/1"]}',
+              annotations: [
+                {
+                  type: "url_citation",
+                  url_citation: {
+                    url: "https://a.example/1",
+                    title: "Page A",
+                    content: "…",
+                    start_index: 0,
+                    end_index: 0,
+                  },
+                },
+                {
+                  type: "url_citation",
+                  url_citation: { url: "https://b.example/2", title: "Page B" },
+                },
+              ],
+            },
+            finish_reason: "stop",
+          },
+        ],
+        usage: {
+          prompt_tokens: 3000,
+          completion_tokens: 700,
+          total_tokens: 3700,
+          cost: 0.0038,
+        },
+      });
+    }) as typeof fetch;
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const settled: Settlement[] = [];
+    const meter: Meter = {
+      async start() {
+        return {
+          async settle(settlement) {
+            settled.push(settlement);
+          },
+        };
+      },
+    };
+    const ai = createAi(createModels(env, { fetch: fetchStub }), { meter });
+    const result = await ai.searchWeb({
+      model: "fast",
+      instructions: "Pick sources.",
+      prompt: "heat islands",
+      schema: z.object({ picks: z.array(z.string()) }),
+      maxResults: 10,
+    });
+    expect(result).toEqual({
+      output: { picks: ["https://a.example/1"] },
+      found: [
+        { url: "https://a.example/1", title: "Page A" },
+        { url: "https://b.example/2", title: "Page B" },
+      ],
+    });
+    expect(bodies[0]).toMatchObject({
+      plugins: [{ id: "web", engine: "parallel", mode: "turbo", max_results: 10 }],
+      response_format: { type: "json_schema" },
+      usage: { include: true },
+    });
+    // The search's price is in OpenRouter's cost, which the budget settles with.
+    expect(settled).toEqual([{ cost: 0.0038, inputTokens: 3000, outputTokens: 700 }]);
+  });
+
+  test("searchWeb needs OpenRouter: Gemini directly has no web plugin", async () => {
+    const env = parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "gemini-key" });
+    const fetchStub = (async () => {
+      throw new Error("no request expected");
+    }) as unknown as typeof fetch;
+    const ai = createAi(createModels(env, { fetch: fetchStub }), { meter: freeMeter });
+    await expect(
+      ai.searchWeb({
+        model: "fast",
+        prompt: "heat islands",
+        schema: z.object({ picks: z.array(z.string()) }),
+        maxResults: 10,
+      }),
+    ).rejects.toBeInstanceOf(WebSearchUnavailableError);
   });
 });
 

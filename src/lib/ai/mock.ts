@@ -18,6 +18,9 @@ import {
 } from "@/lib/chat/contract";
 import { pcmToWav, SAMPLE_RATE } from "@/lib/audio/join";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
+import { testSiteEnv } from "@/lib/env";
+import { E2E_SITE_HOST } from "@/lib/fetch/guarded";
+import { DISCOVER_OUTPUT_NAME } from "@/lib/sources/discover-contract";
 import { DATA_TABLE_OUTPUT_NAME } from "@/lib/studio-outputs/data-table-content";
 import { MIND_MAP_OUTPUT_NAME } from "@/lib/studio/mind-map-tree";
 
@@ -342,8 +345,72 @@ export function mockDataTable(
   return { title: "Mock data table", columns: names, rows };
 }
 
+// The web search's site: the E2E run's local one (its pages ingest: scripts/e2e.ts), else
+// a name that resolves nowhere.
+export const MOCK_SEARCH_SITE = "https://mock-search.example.invalid";
+
+function mockSearchSite(): string {
+  const port = testSiteEnv().E2E_SITE_PORT;
+  return port === undefined ? MOCK_SEARCH_SITE : `http://${E2E_SITE_HOST}:${port}`;
+}
+
+export const MOCK_FOUND_PAGES = 3;
+
+// A web search (src/lib/sources/discover.ts): the pages the "search" found, as the
+// answer's citations, and the model's picks: each found page with the query in its title,
+// and one URL the search never returned, which the server must drop.
+export function mockWebSearch(query: string, site = mockSearchSite()) {
+  const found = Array.from({ length: MOCK_FOUND_PAGES }, (_page, index) => ({
+    url: `${site}/discover/${index + 1}`,
+    title: `Mock page ${index + 1}`,
+  }));
+  const sources = [
+    ...found.map((page, index) => ({
+      url: page.url,
+      title: `Mock source ${index + 1}: ${query}`,
+      reason: `Mock reason ${index + 1}.`,
+    })),
+    {
+      url: `${site}/discover/made-up`,
+      title: "Mock made-up source",
+      reason: "Not among the search results.",
+    },
+  ];
+  return { found, proposals: { sources } };
+}
+
+function lastUserText(options: CallOptions): string {
+  const message = options.prompt.findLast((entry) => entry.role === "user");
+  if (message?.role !== "user") return "";
+  return message.content
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n")
+    .trim();
+}
+
+function isWebSearch(options: CallOptions): boolean {
+  const format = options.responseFormat;
+  return format?.type === "json" && format.name === DISCOVER_OUTPUT_NAME;
+}
+
+// The found pages as a provider hands them over: source parts next to the text.
+function foundSources(options: CallOptions) {
+  if (!isWebSearch(options)) return [];
+  return mockWebSearch(lastUserText(options)).found.map((page) => ({
+    type: "source" as const,
+    sourceType: "url" as const,
+    id: page.url,
+    url: page.url,
+    title: page.title,
+  }));
+}
+
 function respond(options: CallOptions, modelId: string): Turn {
   const format = options.responseFormat;
+  if (isWebSearch(options)) {
+    const { proposals } = mockWebSearch(lastUserText(options));
+    return { type: "text", text: JSON.stringify(proposals) };
+  }
   if (format?.type === "json" && format.name === MIND_MAP_OUTPUT_NAME) {
     return { type: "text", text: JSON.stringify(mockMindMap(promptPassages(options))) };
   }
@@ -378,7 +445,10 @@ function languageModel(modelId: string): MockLanguageModelV4 {
     doGenerate: async (options) => {
       const turn = respond(options, modelId);
       return {
-        content: [turn.type === "text" ? turn : { ...turn, toolCallId: TOOL_CALL_ID }],
+        content: [
+          turn.type === "text" ? turn : { ...turn, toolCallId: TOOL_CALL_ID },
+          ...foundSources(options),
+        ],
         finishReason: finishReason(turn),
         usage: USAGE,
         warnings: [],

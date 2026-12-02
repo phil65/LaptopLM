@@ -37,6 +37,7 @@ import { callAction } from "@/lib/call-action";
 import { cn } from "@/lib/utils";
 
 import { UPLOAD_ACCEPT, urlLines } from "./data";
+import { DiscoverSources } from "./discover-sources";
 import { useWorkspace, type AddTab } from "./workspace";
 
 const ADD_FAILED = "Couldn't add, try again";
@@ -58,7 +59,7 @@ function useShown() {
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
 export function AddSourcesDialog() {
-  const { addTab, openAdd, closeAdd, upload } = useWorkspace();
+  const { addTab, openAdd, closeAdd, upload, readOnly } = useWorkspace();
 
   return (
     <Dialog
@@ -69,8 +70,10 @@ export function AddSourcesDialog() {
           the browser would otherwise open a file dropped beside the drop zone in place of
           the app. Stopped here, so the sources panel (this portal's parent in React's
           tree) doesn't take them too. */}
+      {/* Scrolls on a short screen: the web results and a tab together are taller than
+          a phone's. */}
       <DialogContent
-        className="sm:max-w-xl"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
         onDragOver={(event) => {
           if (!hasFiles(event)) return;
           event.preventDefault();
@@ -91,6 +94,9 @@ export function AddSourcesDialog() {
             or text.
           </DialogDescription>
         </DialogHeader>
+        {/* An example can't search (the server refuses it too); its dialog isn't offered
+            anyway. */}
+        {!readOnly && <DiscoverSources onAdded={closeAdd} />}
         <Tabs
           value={addTab ?? "upload"}
           onValueChange={(tab) => openAdd(tab as AddTab)}

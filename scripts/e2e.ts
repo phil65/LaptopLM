@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { E2E_EXAMPLE } from "../e2e/example-notebook";
 import { convertResponse, json, startDoclerMock } from "../test/docler-mock";
+import { startE2eSite } from "../test/e2e-site";
 
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
@@ -147,6 +148,8 @@ docler.reply((request, res) => {
     ),
   );
 });
+// The web the mock search finds (test/e2e-site.ts): its pages ingest as URL sources.
+const site = await startE2eSite();
 try {
   storageDir = await mkdtemp(join(tmpdir(), "laptoplm-e2e-"));
   const url = databaseUrl(serverUrl, name);
@@ -157,6 +160,7 @@ try {
     STORAGE_DIR: storageDir,
     AI_MOCK: "1",
     DOCLER_URL: docler.url,
+    E2E_SITE_PORT: String(site.port),
   });
   await seedE2eExample();
   await closeDb();
@@ -164,6 +168,7 @@ try {
     E2E_DATABASE_URL: url,
     E2E_STORAGE_DIR: storageDir,
     E2E_PORT: String(await freePort()),
+    E2E_SITE_PORT: String(site.port),
   });
 } finally {
   if (worker) await stopWorker(worker);
@@ -173,6 +178,7 @@ try {
     );
   }
   await docler.close();
+  await site.close();
   await closeDb();
   await dropDatabase(serverUrl, name).catch((error: unknown) => {
     console.error(`Could not drop ${name}:`, error);

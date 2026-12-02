@@ -198,10 +198,33 @@ export const schemas = {
     // and a PPTX: megabytes each).
     GUEST_PRESENTATION_PER_DAY: z.coerce.number().int().nonnegative().default(5),
     USER_PRESENTATION_PER_DAY: z.coerce.number().int().nonnegative().default(20),
-    // Requests to each AI route (chat, studio, adding sources, new notes) per minute.
+    // Web searches for new sources a day ("Discover sources"): each is a search (about
+    // $0.001) and a model call over its results (about $0.003; measured 2026-12-02).
+    GUEST_DISCOVER_PER_DAY: z.coerce.number().int().nonnegative().default(5),
+    USER_DISCOVER_PER_DAY: z.coerce.number().int().nonnegative().default(30),
+    // Requests to each AI route (chat, studio, adding sources, new notes, web searches)
+    // per minute.
     GUEST_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
     USER_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(30),
   }),
+  // The E2E run's local web site (scripts/e2e.ts): the guarded fetch connects the one
+  // host E2E_SITE_HOST (src/lib/fetch/guarded.ts) to 127.0.0.1 at this port, so a URL
+  // source ingests without the internet; the mock search proposes its pages. A way past
+  // the address check, so refused on the server like AI_MOCK.
+  testSite: z
+    .object({
+      E2E_SITE_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
+      APP_ENV: z.string().optional(),
+    })
+    .superRefine((env, ctx) => {
+      if (env.E2E_SITE_PORT !== undefined && env.APP_ENV === "production") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["E2E_SITE_PORT"],
+          message: "E2E_SITE_PORT is not allowed when APP_ENV=production",
+        });
+      }
+    }),
 };
 
 export function parseEnv<T extends z.ZodType>(
@@ -234,6 +257,7 @@ export const doclerEnv = lazyEnv("docler", schemas.docler);
 export const limitsEnv = lazyEnv("limits", schemas.limits);
 export const browserEnv = lazyEnv("browser", schemas.browser);
 export const quotasEnv = lazyEnv("quotas", schemas.quotas);
+export const testSiteEnv = lazyEnv("test site", schemas.testSite);
 
 export type AuthEnv = ReturnType<typeof authEnv>;
 export type AiEnv = ReturnType<typeof aiEnv>;

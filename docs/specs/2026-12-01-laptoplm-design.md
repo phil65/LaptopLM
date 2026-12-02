@@ -28,9 +28,11 @@ In v1:
 Optional, if time allows: data tables (rows and columns the user describes,
 with citations, CSV download).
 
-Out of scope: interactive audio (joining the conversation),
-web search for new sources (a possible agentic bonus later), sharing, i18n of
-the UI (English only), deleting stale guest accounts.
+Added later: "Discover sources" (NotebookLM's Fast Research): a web search in
+the add-sources dialog proposes up to 8 pages to pick from (see Ingestion).
+
+Out of scope: interactive audio (joining the conversation), Deep Research,
+sharing, i18n of the UI (English only), deleting stale guest accounts.
 
 ## Stack
 
@@ -204,6 +206,15 @@ is queued or processing, it enqueues the notebook summary job (deduplicated
 by `dedupe_key`). That job writes the notebook summary (key terms in bold)
 and its suggested questions from the ready sources.
 
+Discover sources: the add-sources dialog's query goes to OpenRouter's web
+plugin (Parallel's "turbo" search, $0.001 for 10 results) with the fast model,
+which picks up to 8 of the results as structured output (URL, title, one line
+on why). The server keeps a pick only when its URL is one of the search's
+results (the answer's citations), passes the guarded fetch's checks that need
+no connection (http(s), no credentials, a literal address must be public), is
+no local name and isn't in the notebook yet. What the user ticks is added like
+pasted URLs. About $0.004 and 3 s a search (measured 2026-12-02).
+
 Failures are clear in the UI: "PDF has no text", "URL not reachable", "file
 too large". A failed source can be retried or removed.
 
@@ -342,11 +353,12 @@ Columns can be collapsed; on mobile they are tabs. Home is a grid of notebooks
 - Per IP: Better Auth's rate limit on guest sign-ins (for example 5 an hour;
   IPv6 per /56), so new guests can't be minted to get around the per-user
   quotas.
-- Per user: a request rate limit (chat, studio, sources, new notes); quotas
-  for guests (for example 3 notebooks, 10 sources each, 20 MB per file, 100 MB
-  of files in all, 3 audio overviews and 5 presentations a day, 5 copies of a
-  notebook a day, 3 studio outputs in progress), higher ones for signed-in
-  users. Values are settings.
+- Per user: a request rate limit (chat, studio, sources, new notes, web
+  searches); quotas for guests (for example 3 notebooks, 10 sources each, 20 MB
+  per file, 100 MB of files in all, 3 audio overviews and 5 presentations a
+  day, 5 copies of a notebook a day, 5 web searches for sources a day, 3
+  studio outputs in progress), higher ones for signed-in users (30 searches).
+  Values are settings.
 - The worker takes turns between owners: the next job is the oldest of the
   owner whose last claimed job is the longest ago, so one user's queue doesn't
   hold up everyone else's.
@@ -373,6 +385,13 @@ are untrusted, and so is what a model makes of them.
   must not be loopback, private, link-local, CGNAT or the Docker network;
   every redirect is checked the same way (at most 5); a 15 s timeout, a
   10 MB cap while streaming the body, HTML and plain text only.
+- Proposed URLs (Discover sources): a search result's page can tell the model
+  to propose an internal address, and the model can make one up. Only URLs
+  the search engine returned are shown, after the guarded fetch's own checks;
+  nothing is fetched until the user adds them, and then the guarded fetch
+  checks every hop as for a pasted URL. Titles and reasons are plain text.
+  The E2E run's local site (`E2E_SITE_PORT`, one name to 127.0.0.1 at one
+  port) is refused with `APP_ENV=production`, like `AI_MOCK`.
 - Uploads: the size is checked from `Content-Length` and while streaming,
   before anything is buffered (20 MB); the type by magic bytes, from an
   allowlist (PDF, DOCX, PPTX, PNG, JPEG); calls to docler-api have a

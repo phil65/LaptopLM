@@ -11,7 +11,7 @@ import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
-import { limitsEnv } from "@/lib/env";
+import { limitsEnv, testSiteEnv } from "@/lib/env";
 import type { HeadType, SniffedType } from "@/lib/sniff";
 import { SNIFF_BYTES, sniffFile, sniffHead } from "@/lib/sniff";
 
@@ -54,7 +54,9 @@ export type Resolver = (hostname: string) => Promise<ResolvedAddress[]>;
 // and trust its self-signed certificate. Production code never passes it.
 export type Transport = {
   resolve: Resolver;
-  isAllowed: (address: string) => boolean;
+  // `url`: the hop it's for (the E2E site's transport allows loopback for one host and
+  // port only).
+  isAllowed: (address: string, url: URL) => boolean;
   timeoutMs: number;
   // PEM certificates trusted instead of the system's.
   ca?: string;
@@ -73,6 +75,32 @@ const PRODUCTION: Transport = {
   isAllowed: isPublicAddress,
   timeoutMs: TIMEOUT_MS,
 };
+
+// The E2E run's local web site (E2E_SITE_PORT, src/lib/env.ts; refused on the server):
+// this one name goes to 127.0.0.1 at that port, nothing else changes. `.test` is reserved
+// (RFC 2606): no real host has the name. A redirect from it to 127.0.0.1 or any other
+// port is refused as before.
+export const E2E_SITE_HOST = "site.e2e.test";
+
+export function testSiteTransport(port: number): Transport {
+  const isSite = (url: URL) =>
+    url.hostname === E2E_SITE_HOST && url.port === String(port);
+  return {
+    ...PRODUCTION,
+    resolve: (hostname) =>
+      hostname === E2E_SITE_HOST
+        ? Promise.resolve([{ address: "127.0.0.1", family: 4 }])
+        : systemResolve(hostname),
+    isAllowed: (address, url) =>
+      isSite(url) ? address === "127.0.0.1" : isPublicAddress(address),
+  };
+}
+
+// The production transport, or the E2E run's (scripts/e2e.ts sets the port).
+function defaultTransport(): Transport {
+  const port = testSiteEnv().E2E_SITE_PORT;
+  return port === undefined ? PRODUCTION : testSiteTransport(port);
+}
 
 export type FetchedResource = {
   // After redirects.
@@ -148,6 +176,24 @@ function parseUrl(input: string, base?: URL): URL {
   return url;
 }
 
+/**
+ * The checks guardedFetch makes before it connects anywhere, without a DNS lookup: http(s)
+ * only, no user name or password, an address in the URL itself must be public. For URLs
+ * a model proposes (src/lib/sources/discover.ts); guardedFetch checks them all again,
+ * every hop's resolved addresses too, when the source is fetched. Throws FetchRefused.
+ */
+export function precheckUrl(
+  input: string,
+  transport: Transport = defaultTransport(),
+): URL {
+  const url = parseUrl(input);
+  const host = hostOf(url);
+  if (isIP(host) !== 0 && !transport.isAllowed(host, url)) {
+    throw new FetchRefused("blocked-address");
+  }
+  return url;
+}
+
 // The URL parser already normalizes IPv4 in other notations (`0x7f.1`, `2130706433`)
 // to dotted quads; IPv6 literals keep their brackets.
 function hostOf(url: URL): string {
@@ -172,10 +218,11 @@ function abortable<T>(start: () => Promise<T>, signal: AbortSignal): Promise<T> 
 // All of a host's addresses, each checked: one blocked record refuses the host, whichever
 // the connection would have picked. IPv4 first: containers often have no IPv6 route.
 async function checkedAddresses(
-  host: string,
+  url: URL,
   transport: Transport,
   signal: AbortSignal,
 ): Promise<ResolvedAddress[]> {
+  const host = hostOf(url);
   const family = isIP(host);
   let addresses: ResolvedAddress[];
   if (family === 4 || family === 6) {
@@ -189,7 +236,7 @@ async function checkedAddresses(
     }
     if (addresses.length === 0) throw new FetchRefused("unresolvable");
   }
-  if (addresses.some(({ address }) => !transport.isAllowed(address))) {
+  if (addresses.some(({ address }) => !transport.isAllowed(address, url))) {
     throw new FetchRefused("blocked-address");
   }
   return addresses.toSorted((a, b) => a.family - b.family);
@@ -448,7 +495,7 @@ export type GuardedFetchOptions = {
 export async function guardedFetch(
   input: string,
   options: GuardedFetchOptions = {},
-  transport: Transport = PRODUCTION,
+  transport: Transport = defaultTransport(),
 ): Promise<FetchedResource> {
   let url = parseUrl(input);
   const maxFileBytes = limitsEnv().MAX_UPLOAD_MB * 1024 * 1024;
@@ -466,7 +513,7 @@ export async function guardedFetch(
   try {
     for (let redirects = 0; ; redirects++) {
       // oxlint-disable-next-line no-await-in-loop -- each hop depends on the one before
-      const addresses = await checkedAddresses(hostOf(url), transport, signal);
+      const addresses = await checkedAddresses(url, transport, signal);
       // oxlint-disable-next-line no-await-in-loop -- as above
       const response = await request(url, addresses, transport, signal);
       const status = response.statusCode ?? 0;

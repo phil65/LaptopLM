@@ -15,11 +15,14 @@ import { selfSignedCertificate } from "../../../test/certificate";
 import { isPublicAddress } from "./address";
 import type { FetchFailure, ResolvedAddress, Transport } from "./guarded";
 import {
+  E2E_SITE_HOST,
   FetchRefused,
   MAX_TEXT_BYTES,
   USER_AGENT,
   guardedFetch,
   pinnedLookup,
+  precheckUrl,
+  testSiteTransport,
 } from "./guarded";
 
 // A local server stands in for the web. The transport seam resolves made-up names to it
@@ -855,5 +858,74 @@ describe("guardedFetch: https", () => {
         else process.env[name] = value;
       }
     }
+  });
+});
+
+describe("the E2E site's transport", () => {
+  test("connects its one host and port to the local server", async () => {
+    routes.set("/e2e-page", (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
+    });
+    const result = await guardedFetch(
+      `http://${E2E_SITE_HOST}:${port}/e2e-page`,
+      {},
+      testSiteTransport(port),
+    );
+    expect(result.type).toBe("html");
+  });
+
+  test("refuses loopback everywhere else: another port, the address itself, a redirect there", async () => {
+    const site = testSiteTransport(port);
+    routes.set("/e2e-redirect", (_req, res) => {
+      res.writeHead(302, { location: `http://127.0.0.1:${port}/e2e-page` }).end();
+    });
+    for (const url of [
+      `http://${E2E_SITE_HOST}:${port + 1}/e2e-page`,
+      `http://127.0.0.1:${port}/e2e-page`,
+      `http://localhost:${port}/e2e-page`,
+      `http://${E2E_SITE_HOST}:${port}/e2e-redirect`,
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- one URL after another
+      const error = await refusal(guardedFetch(url, {}, site));
+      expect(error.reason).toBe("blocked-address");
+    }
+  });
+});
+
+describe("precheckUrl", () => {
+  const strict = transport({}, { isAllowed: isPublicAddress });
+
+  test("passes public http(s) URLs, without looking the name up", () => {
+    resolved.length = 0;
+    expect(precheckUrl("https://example.org/a?b=1", strict).href).toBe(
+      "https://example.org/a?b=1",
+    );
+    expect(precheckUrl("http://8.8.8.8/", strict).hostname).toBe("8.8.8.8");
+    expect(resolved).toEqual([]);
+  });
+
+  test.each([
+    ["ftp://example.org/file", "unsupported-protocol"],
+    // Spelled apart: the lint refuses the literal.
+    [["javascript", "alert(1)"].join(":"), "unsupported-protocol"],
+    ["not a url", "invalid-url"],
+    ["https://user:secret@example.org/", "credentials-in-url"],
+    ["https://trusted.org@evil.example/", "credentials-in-url"],
+    ["http://127.0.0.1/", "blocked-address"],
+    ["http://0x7f.1/", "blocked-address"],
+    ["http://2130706433/", "blocked-address"],
+    ["http://[::1]/", "blocked-address"],
+    ["http://[::ffff:10.0.0.1]/", "blocked-address"],
+    ["http://169.254.169.254/latest/meta-data/", "blocked-address"],
+    ["http://192.168.1.1/", "blocked-address"],
+  ] as const)("refuses %s (%s)", (url, reason) => {
+    let error: unknown;
+    try {
+      precheckUrl(url, strict);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(FetchRefused);
+    expect((error as FetchRefused).reason).toBe(reason);
   });
 });

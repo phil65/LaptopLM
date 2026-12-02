@@ -267,6 +267,7 @@ test("quotas: the spec's example values for guests, higher for signed-in users",
     quotas.GUEST_PRESENTATION_PER_DAY,
   );
   expect(quotas.GUEST_MAX_ACTIVE_STUDIO_OUTPUTS).toBe(3);
+  expect(quotas).toMatchObject({ GUEST_DISCOVER_PER_DAY: 5, USER_DISCOVER_PER_DAY: 30 });
   expect(quotas.USER_REQUESTS_PER_MINUTE).toBeGreaterThan(
     quotas.GUEST_REQUESTS_PER_MINUTE,
   );
@@ -276,4 +277,28 @@ test("quotas: the spec's example values for guests, higher for signed-in users",
   expect(() => parseEnv("quotas", schemas.quotas, { DAILY_BUDGET_USD: "-1" })).toThrow(
     /DAILY_BUDGET_USD/,
   );
+});
+
+describe("test site", () => {
+  test("off by default, a port when set", () => {
+    expect(parseEnv("test site", schemas.testSite, {}).E2E_SITE_PORT).toBeUndefined();
+    expect(
+      parseEnv("test site", schemas.testSite, { E2E_SITE_PORT: "4123" }).E2E_SITE_PORT,
+    ).toBe(4123);
+    expect(() =>
+      parseEnv("test site", schemas.testSite, { E2E_SITE_PORT: "70000" }),
+    ).toThrow(/E2E_SITE_PORT/);
+  });
+
+  test("refused on the server (APP_ENV=production): it opens a way past the address check", () => {
+    expect(() =>
+      parseEnv("test site", schemas.testSite, {
+        E2E_SITE_PORT: "4123",
+        APP_ENV: "production",
+      }),
+    ).toThrow(/E2E_SITE_PORT is not allowed when APP_ENV=production/);
+    expect(
+      parseEnv("test site", schemas.testSite, { APP_ENV: "production" }).E2E_SITE_PORT,
+    ).toBeUndefined();
+  });
 });

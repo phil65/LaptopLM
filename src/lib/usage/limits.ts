@@ -46,6 +46,8 @@ export type Quotas = {
   maxActiveOutputs: number;
   perDay: Record<DailyOutput, number>;
   copiesPerDay: number;
+  // Web searches for new sources (src/lib/sources/discover.ts).
+  discoverPerDay: number;
   requestsPerMinute: number;
 };
 
@@ -67,6 +69,7 @@ export function quotasFor(tier: Tier): Quotas {
           presentation: env.GUEST_PRESENTATION_PER_DAY,
         },
         copiesPerDay: env.GUEST_COPIES_PER_DAY,
+        discoverPerDay: env.GUEST_DISCOVER_PER_DAY,
         requestsPerMinute: env.GUEST_REQUESTS_PER_MINUTE,
       }
     : {
@@ -82,6 +85,7 @@ export function quotasFor(tier: Tier): Quotas {
           presentation: env.USER_PRESENTATION_PER_DAY,
         },
         copiesPerDay: env.USER_COPIES_PER_DAY,
+        discoverPerDay: env.USER_DISCOVER_PER_DAY,
         requestsPerMinute: env.USER_REQUESTS_PER_MINUTE,
       };
 }
@@ -162,8 +166,8 @@ export const DAY_MS = 24 * 60 * 60_000;
 const MINUTE_MS = 60_000;
 
 // The AI routes, each with its own per-minute count: new notes too, which are indexed
-// (embeddings, a job each).
-export type AiRoute = "chat" | "studio" | "sources" | "notes";
+// (embeddings, a job each), and web searches for new sources.
+export type AiRoute = "chat" | "studio" | "sources" | "notes" | "discover";
 
 export type AdmitOptions = {
   tier?: Tier;

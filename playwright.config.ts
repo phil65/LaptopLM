@@ -58,6 +58,8 @@ export default defineConfig({
       // A test adds sources and asks in quick succession, faster than a person would; the
       // per-minute limit has its own tests (src/lib/usage).
       GUEST_REQUESTS_PER_MINUTE: "1000",
+      // The mock web search proposes the E2E site's pages (scripts/e2e.ts).
+      E2E_SITE_PORT: process.env.E2E_SITE_PORT ?? "",
       SENTRY_DSN: "",
       APP_COMMIT: "",
     },

@@ -41,7 +41,9 @@ describe("tiers", () => {
       maxSourcesPerNotebook: 10,
       maxUploadBytes: 20 * 1024 * 1024,
       perDay: { audio: 3, video: 2, infographic: 3 },
+      discoverPerDay: 5,
     });
+    expect(user.discoverPerDay).toBe(30);
     // Not the rates: the test run sets both high (test/preload.ts); env.test.ts checks
     // their defaults.
     for (const key of [
