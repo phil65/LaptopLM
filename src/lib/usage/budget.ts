@@ -53,12 +53,12 @@ export function budgetLimits(): BudgetLimits {
 }
 
 // What a row counts for: its cost once settled, its estimate while its reservation
-// holds, nothing once that expired.
-const counted = sql`CASE
+// holds, nothing once that expired. The usage summary (./summary.ts) reads them too.
+export const counted = sql`CASE
   WHEN ${usage.status} = 'settled' THEN ${usage.cost}
   WHEN ${usage.expiresAt} > now() THEN ${usage.estimate}
   ELSE 0 END`;
-const today = gte(usage.createdAt, sql`date_trunc('day', now(), 'UTC')`);
+export const today = gte(usage.createdAt, sql`date_trunc('day', now(), 'UTC')`);
 
 function sum(filter?: SQL) {
   const expression = filter

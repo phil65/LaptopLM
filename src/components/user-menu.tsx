@@ -2,8 +2,9 @@
 
 import { LogOut, Monitor, Moon, Sun, UserRound, type LucideIcon } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useTransition } from "react";
+import { useEffect, useId, useState, useTransition } from "react";
 import { toast } from "sonner";
+import useSWR from "swr";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,7 +17,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Progress } from "@/components/ui/progress";
 import { authClient } from "@/lib/auth/client";
+import type { UsageSummary } from "@/lib/usage/summary";
 import { useLeavePage } from "@/lib/use-leave-page";
 
 // The theme (next-themes, kept in localStorage): following the system is the default;
@@ -27,8 +30,30 @@ const THEMES: { value: string; label: string; icon: LucideIcon }[] = [
   { value: "system", label: "System", icon: Monitor },
 ];
 
+// "See your usage" where a limit refused something (the studio's notice, a toast): the
+// menu opens itself with today's counts.
+const USAGE_EVENT = "laptoplm:usage";
+
+export function showUsage(): void {
+  window.dispatchEvent(new Event(USAGE_EVENT));
+}
+
+export const USAGE_URL = "/api/usage";
+
+async function fetchUsage(url: string): Promise<UsageSummary> {
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error("Couldn't load your usage");
+  return (await response.json()) as UsageSummary;
+}
+
 export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) {
   const { theme, setTheme } = useTheme();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(USAGE_EVENT, show);
+    return () => window.removeEventListener(USAGE_EVENT, show);
+  }, []);
   const [isPending, startTransition] = useTransition();
   const { leaving, markLeaving, leaveTo } = useLeavePage();
 
@@ -68,14 +93,14 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
 
   const label = isGuest ? "Guest" : name;
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" disabled={isPending || leaving} className="max-w-48">
           <UserRound />
           <span className="truncate">{label}</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuLabel className="truncate">
           {isGuest ? "Signed in as a guest" : `Signed in as ${name}`}
         </DropdownMenuLabel>
@@ -90,6 +115,8 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
             </p>
           </>
         )}
+        <DropdownMenuSeparator />
+        {open && <Usage isGuest={isGuest} />}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
           Theme
@@ -109,6 +136,69 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// Today's limits, loaded each time the menu opens: what's left of each count and how
+// much of the AI budget is spent. Not menu items: text the menu shows.
+function Usage({ isGuest }: { isGuest: boolean }) {
+  const { data, error } = useSWR(USAGE_URL, fetchUsage, {
+    revalidateOnMount: true,
+    revalidateOnFocus: false,
+    dedupingInterval: 0,
+  });
+  const budgetId = useId();
+  const percent = data ? Math.round(data.budgetUsed * 100) : 0;
+  return (
+    <section aria-label="Usage today" className="grid gap-2 px-1.5 py-1 text-xs">
+      <h3 className="text-muted-foreground">Usage today</h3>
+      {error && !data ? (
+        <p className="text-muted-foreground">Couldn&apos;t load your usage.</p>
+      ) : !data ? (
+        <p className="text-muted-foreground">Loading…</p>
+      ) : (
+        <>
+          <div className="grid gap-1">
+            <p className="flex justify-between gap-2">
+              <span id={budgetId}>AI budget</span>
+              <span className="text-muted-foreground tabular-nums">{percent}% used</span>
+            </p>
+            <Progress
+              value={percent}
+              aria-labelledby={budgetId}
+              className={percent >= 100 ? "*:bg-destructive" : undefined}
+            />
+          </div>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
+            {data.items.map((item) => {
+              const left = Math.max(0, item.max - item.used);
+              return (
+                <div key={item.key} className="contents">
+                  <dt>{item.label}</dt>
+                  <dd
+                    className={
+                      left === 0
+                        ? "text-destructive tabular-nums"
+                        : "text-muted-foreground tabular-nums"
+                    }
+                  >
+                    {left} of {item.max} left
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+          <p className="text-muted-foreground">
+            Counts free up 24 hours after each use; the budget resets at midnight UTC.
+          </p>
+        </>
+      )}
+      {isGuest && (
+        <p className="text-muted-foreground">
+          Sign in with GitHub to raise these limits.
+        </p>
+      )}
+    </section>
   );
 }
 

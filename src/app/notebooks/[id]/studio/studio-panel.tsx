@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import useSWR from "swr";
 
 import { EmptyState } from "@/components/empty-state";
+import { showUsage } from "@/components/user-menu";
 import type {
   CreateStudioOutputInput,
   StudioOutputOptions,
@@ -144,7 +145,11 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   function refused(error: unknown, fallback: string) {
     if (error instanceof StudioRequestError) {
       if (error.code === "limit" && view.kind === "grid") setNotice(error.message);
-      else toast.error(error.message);
+      else if (error.code === "limit") {
+        toast.error(error.message, {
+          action: { label: "See usage", onClick: showUsage },
+        });
+      } else toast.error(error.message);
       if (error.status === 404) void mutate();
       return;
     }
@@ -313,7 +318,16 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
               className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300"
               aria-hidden
             />
-            <span className="flex-1">{notice}</span>
+            <span className="flex-1">
+              {notice}{" "}
+              <button
+                type="button"
+                onClick={showUsage}
+                className="font-medium underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                See your usage
+              </button>
+            </span>
             <button
               type="button"
               onClick={() => setNotice(null)}
