@@ -186,9 +186,11 @@ function chatTurn(options: CallOptions): Turn | undefined {
   };
 }
 
-// A studio report's prompt (src/lib/studio/reports.ts) holds numbered passages: the mock
-// report cites the first, so the studio's citations work without a key too.
-const PASSAGE_HEADER = /<passage-[0-9a-f]+>\[(\d+)\]/;
+// A studio report's prompt (src/lib/studio/reports.ts) holds numbered passages inside the
+// boundary its instructions announce: the mock report cites the first, so the studio's
+// citations work without a key too. Only that boundary counts: a source quoting a passage
+// tag is no report (review 3.4 #6).
+const PASSAGE_TAG = /<passage-([\w-]+)>/;
 
 export function mockReport(modelId: string, passage: number): string {
   return `# Mock report\n\nMock response from ${modelId} [${passage}].`;
@@ -196,11 +198,18 @@ export function mockReport(modelId: string, passage: number): string {
 
 function reportTurn(options: CallOptions, modelId: string): Turn | undefined {
   if (options.tools?.length) return undefined;
+  const system = options.prompt.find((message) => message.role === "system");
+  const boundary =
+    system?.role === "system" ? PASSAGE_TAG.exec(system.content)?.[1] : null;
+  if (!boundary) return undefined;
+  const header = `<passage-${boundary}>[`;
   for (const message of options.prompt) {
     if (message.role !== "user") continue;
     for (const part of message.content) {
-      const match = part.type === "text" ? PASSAGE_HEADER.exec(part.text) : null;
-      if (match) return { type: "text", text: mockReport(modelId, Number(match[1])) };
+      if (part.type !== "text") continue;
+      const at = part.text.indexOf(header);
+      const number = at === -1 ? null : /^\d+/.exec(part.text.slice(at + header.length));
+      if (number) return { type: "text", text: mockReport(modelId, Number(number[0])) };
     }
   }
   return undefined;

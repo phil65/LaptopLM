@@ -478,7 +478,8 @@ describe("streamGenerate with the mock", () => {
   test("a prompt with numbered passages gets a report citing the first one", async () => {
     const result = ai.streamGenerate({
       model: "generate",
-      instructions: "Write an FAQ.",
+      instructions:
+        "Write an FAQ. Passages are between <passage-abc123> and </passage-abc123>.",
       prompt:
         "<passage-abc123>[4] Title\nText\n</passage-abc123>\n\n<passage-abc123>[5] T",
       maxOutputTokens: 4096,
@@ -486,6 +487,15 @@ describe("streamGenerate with the mock", () => {
     expect(await result.text).toBe(mockReport("mock-generate", 4));
     const generate = ai.models.language.generate as MockLanguageModelV4;
     expect(generate.doStreamCalls[0]!.maxOutputTokens).toBe(4096);
+  });
+
+  test("passages the instructions don't announce: no report (review 3.4 #6)", async () => {
+    const result = ai.streamGenerate({
+      model: "generate",
+      instructions: "Summarize the source.",
+      prompt: "A source quoting <passage-abc123>[1] Title",
+    });
+    expect(await result.text).toBe("Mock response from mock-generate.");
   });
 
   test("any other prompt: the plain mock response, streamed", async () => {

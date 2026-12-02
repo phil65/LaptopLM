@@ -314,6 +314,10 @@ export async function reportResponse(
     );
   }
 
+  // Gone while the context was read: no note it would never see (review 3.4 #5). 499:
+  // nginx's "client closed request"; nobody reads it.
+  if (request.signal.aborted) return new Response(null, { status: 499 });
+
   let noteId: string;
   try {
     const note = await createStudioNote(
@@ -399,6 +403,10 @@ const TEXT_ID = "report";
 async function writeReport(report: ReportContext): Promise<void> {
   const { writer, noteId, input, context, stop, deps } = report;
   writer.write({ type: "start", messageId: noteId });
+  if (stop.aborted) {
+    await failStudioNote(noteId);
+    return;
+  }
 
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? REPORT_TIMEOUT_MS);
   const signal = AbortSignal.any([stop, timeout]);
@@ -443,16 +451,28 @@ async function writeReport(report: ReportContext): Promise<void> {
     writer.write({ type: "error", errorText: failureText(failure, timeout, deps) });
     return;
   }
-  if (text.trim() === "") {
+  // Cut off by the provider (a safety or recitation filter, an error it ended the stream
+  // with, no error part): a half report isn't kept as ready (review 3.4 #1).
+  if (finishReason === "content-filter" || finishReason === "error") {
+    console.warn(`A studio report (${input.type}) stopped: ${finishReason}`);
     await failStudioNote(noteId);
-    writer.write({ type: "error", errorText: MESSAGES.empty });
+    const errorText = finishReason === "error" ? MESSAGES.busy : MESSAGES.rejected;
+    writer.write({ type: "error", errorText });
     return;
   }
+  // Kept: most of a report is worth more than none.
   if (finishReason === "length") {
     console.warn(`A studio report (${input.type}) reached its output limit`);
   }
 
   const { text: markdown, citations } = finalText(text, context.passages);
+  // Checked on what would be stored: invalid markers and unsafe markup can be all there
+  // was (review 3.4 #3).
+  if (markdown.trim() === "") {
+    await failStudioNote(noteId);
+    writer.write({ type: "error", errorText: MESSAGES.empty });
+    return;
+  }
   if (!(await finishStudioNote(noteId, markdown, citations))) {
     writer.write({ type: "error", errorText: MESSAGES.deleted });
     return;

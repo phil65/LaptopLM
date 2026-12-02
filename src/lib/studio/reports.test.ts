@@ -51,7 +51,10 @@ function withGenerate(generate: LanguageModel) {
 }
 
 // A model that writes `text` in one delta.
-function writing(text: string, reason: "stop" | "length" = "stop") {
+function writing(
+  text: string,
+  reason: "stop" | "length" | "content-filter" | "error" = "stop",
+) {
   return new MockLanguageModelV4({
     doStream: async () => ({
       stream: simulateReadableStream<StreamPart>({
@@ -332,7 +335,16 @@ describe("instructions per type", () => {
     );
     expect(reportTitle("custom", "A\u0000b\nc")).toBe("Report · A b c");
     expect(reportTitle("timeline", "")).toBe("Timeline");
+    // Code points, as Zod 4 counts a string's length (the note's title check).
     expect([...reportTitle("faq", "😀".repeat(300))]).toHaveLength(200);
+  });
+
+  test("a notebook title of emoji near the limit still makes a note (review 3.4 #2, rejected)", async () => {
+    const id = await notebookWithSource({ title: "📚".repeat(95) });
+    const { response } = await write(id, { type: "study_guide" });
+    expect(response.status).toBe(200);
+    const [note] = await studioNotes(id);
+    expect(note!.title.startsWith("Study guide · 📚")).toBe(true);
   });
 
   test("summaries mode says so", async () => {
@@ -654,6 +666,69 @@ describe("failures", () => {
       const note = await getNote(userId, response.headers.get("x-note-id")!);
       expect(note.status).toBe("failed");
     }
+  });
+
+  test("stopped by a content filter: not kept as ready (review 3.4 #1)", async () => {
+    const id = await notebookWithSource();
+    const cases: ["content-filter" | "error", string][] = [
+      [
+        "content-filter",
+        "The AI service couldn't write this report. Try other sources or wording.",
+      ],
+      ["error", "The AI service is busy right now. Try again in a moment."],
+    ];
+    for (const [reason, errorText] of cases) {
+      const { response, events: list } = await write(
+        id,
+        { type: "faq" },
+        {
+          streamGenerate: withGenerate(writing("# FAQ\n\nHalf [1]", reason))
+            .streamGenerate,
+        },
+      );
+      expect(list.at(-1)).toEqual({ type: "error", errorText });
+      const note = await getNote(userId, response.headers.get("x-note-id")!);
+      expect(note).toMatchObject({ status: "failed", markdown: "", sourceId: null });
+    }
+  });
+
+  test("empty once invalid markers and unsafe markup are gone: the note fails (review 3.4 #3)", async () => {
+    const id = await notebookWithSource();
+    for (const text of [
+      "[99]",
+      "\u0000",
+      "![](https://evil.example/p.png)",
+      " [7][8] ",
+    ]) {
+      const { response, events: list } = await write(
+        id,
+        { type: "faq" },
+        { streamGenerate: withGenerate(writing(text)).streamGenerate },
+      );
+      expect(list.at(-1)).toEqual({
+        type: "error",
+        errorText: "The AI service gave no report. Try again.",
+      });
+      const note = await getNote(userId, response.headers.get("x-note-id")!);
+      expect(note.status).toBe("failed");
+    }
+  });
+
+  test("the client gone before the note exists: no note, no model call (review 3.4 #5)", async () => {
+    const id = await notebookWithSource();
+    const controller = new AbortController();
+    controller.abort();
+    const model = writing("# FAQ");
+    await reportResponse(
+      userId,
+      id,
+      request({ type: "faq" }, { signal: controller.signal }),
+      {
+        streamGenerate: withGenerate(model).streamGenerate,
+      },
+    );
+    expect(await studioNotes(id)).toEqual([]);
+    expect(model.doStreamCalls).toHaveLength(0);
   });
 
   test("an empty report: an error, the note fails", async () => {
