@@ -24,9 +24,16 @@ import {
   meterModels,
   spokenChars,
   wavSeconds,
+  WEB_SEARCH_FEE_USD,
+  webSearchFee,
 } from "./metered";
 import { IMAGE_PRICE_USD } from "./image";
 import { mockModels } from "./mock";
+
+// A call's options with OpenRouter's web plugin.
+const web = (max_results?: number) => ({
+  providerOptions: { openrouter: { plugins: [{ id: "web", max_results }] } },
+});
 
 // The metering of every model call (task 6.1), with a meter that records instead of the
 // database's (src/lib/usage/budget.test.ts tests that one).
@@ -352,6 +359,60 @@ describe("estimates and settlements", () => {
       inputTokens: 1000,
       outputTokens: 200,
     });
+  });
+
+  test("a web search: its fee and its results' tokens in the estimate, the fee settled without OpenRouter's cost", async () => {
+    const { calls, meter } = recorder();
+    const models = mockModels();
+    const fast = new MockLanguageModelV4({
+      provider: "mock",
+      modelId: "gemini-3.5-flash-lite",
+      doGenerate: async () => ({
+        content: [{ type: "text", text: '{"picks":[]}' }],
+        finishReason: { unified: "stop", raw: undefined },
+        usage: USAGE,
+        warnings: [],
+      }),
+    });
+    const ai = createAi({ ...models, language: { ...models.language, fast } }, { meter });
+    await ai.searchWeb({
+      model: "fast",
+      prompt: "",
+      schema: z.object({ picks: z.array(z.string()) }),
+      maxResults: 10,
+      maxOutputTokens: 100,
+    });
+    // 10 results of 1,000 tokens each besides the (empty) prompt and its schema.
+    expect(calls[0]!.estimate).toBeGreaterThan(
+      (10_000 * 0.3 + 100 * 2.5) / 1_000_000 + WEB_SEARCH_FEE_USD,
+    );
+    expect(calls[0]!.settled).toEqual({
+      cost: (1000 * 0.3 + 200 * 2.5) / 1_000_000 + WEB_SEARCH_FEE_USD,
+      inputTokens: 1000,
+      outputTokens: 200,
+    });
+    // OpenRouter's cost includes the fee.
+    expect(
+      languageSettlement(
+        "google/gemini-3.5-flash-lite",
+        USAGE,
+        { openrouter: { usage: { cost: 0.0038 } } },
+        1,
+        WEB_SEARCH_FEE_USD,
+      ).cost,
+    ).toBe(0.0038);
+  });
+
+  test("webSearchFee: Parallel's price per request and further result; nothing without the plugin", () => {
+    expect(webSearchFee(web(10))).toEqual({ fee: 0.001, resultTokens: 10_000 });
+    expect(webSearchFee(web(12)).fee).toBeCloseTo(0.003, 10);
+    expect(webSearchFee(web())).toEqual({ fee: 0.001, resultTokens: 5000 });
+    expect(webSearchFee({})).toEqual({ fee: 0, resultTokens: 0 });
+    expect(
+      webSearchFee({
+        providerOptions: { openrouter: { plugins: [{ id: "file-parser" }] } },
+      }),
+    ).toEqual({ fee: 0, resultTokens: 0 });
   });
 
   test("OpenRouter's own cost wins over the table", () => {

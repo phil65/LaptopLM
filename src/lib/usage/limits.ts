@@ -109,7 +109,8 @@ const KEEP_MS = 2 * 24 * 60 * 60_000;
 
 /**
  * Counts one `kind` for the user, if fewer than `max` were counted in the window; throws
- * a LimitError otherwise (never for the examples' owner). In `tx` (the work it counts,
+ * a LimitError otherwise (never for the examples' owner). Returns the count's row (null
+ * for the examples' owner), for releaseQuota. In `tx` (the work it counts,
  * so a failed one isn't counted) or its own transaction. Under a per-user, per-kind advisory lock: concurrent takes count
  * one after the other.
  */
@@ -118,10 +119,10 @@ export async function takeQuota(
   kind: string,
   window: QuotaWindow,
   tx?: Tx,
-): Promise<void> {
+): Promise<string | null> {
   // The example notebooks' owner is the operator's seed (src/lib/examples), not a user:
   // no rates and no daily counts, or seeding three notebooks would hit them halfway.
-  if (userId === EXAMPLE_OWNER_ID) return;
+  if (userId === EXAMPLE_OWNER_ID) return null;
   if (!tx) {
     return getDb().transaction((own) => takeQuota(userId, kind, window, own));
   }
@@ -159,7 +160,16 @@ export async function takeQuota(
         lt(quotaEvent.createdAt, sql`now() - ${`${KEEP_MS} milliseconds`}::interval`),
       ),
     );
-  await tx.insert(quotaEvent).values({ userId, kind });
+  const [inserted] = await tx.insert(quotaEvent).values({ userId, kind }).returning({
+    id: quotaEvent.id,
+  });
+  return inserted?.id ?? null;
+}
+
+/** Takes back a count that was taken for work that never happened (takeQuota's row). */
+export async function releaseQuota(id: string | null): Promise<void> {
+  if (id === null) return;
+  await getDb().delete(schema.quotaEvent).where(eq(schema.quotaEvent.id, id));
 }
 
 export const DAY_MS = 24 * 60 * 60_000;

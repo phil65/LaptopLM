@@ -4,7 +4,9 @@ import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  canSearchWeb,
   searchWeb as defaultSearchWeb,
+  WebSearchUnavailableError,
   type FoundPage,
   type WebSearchOptions,
   type WebSearchResult,
@@ -13,10 +15,12 @@ import { getDb, schema } from "@/lib/db";
 import { precheckUrl, type Transport } from "@/lib/fetch/guarded";
 import { newBoundary, withoutBoundary } from "@/lib/ingest/summarize";
 import { requireNotebook } from "@/lib/notebooks/access";
+import { findLimitError } from "@/lib/usage/errors";
 import {
   admitAiRequest,
   DAY_MS,
   quotasFor,
+  releaseQuota,
   takeQuota,
   userTier,
   withSignInHint,
@@ -54,6 +58,8 @@ const MAX_REASON = 300;
 // The notebook's titles the prompt names (what it's about, what not to propose again).
 const MAX_CONTEXT_TITLES = 30;
 const MAX_CONTEXT_TITLE = 120;
+// A search takes about 3 s (measured); a provider that hangs mustn't hold the request.
+export const SEARCH_TIMEOUT_MS = 45_000;
 // As addUrlSources (src/lib/sources/queries.ts): a longer one couldn't be added.
 const MAX_URL_LENGTH = 2048;
 
@@ -107,11 +113,11 @@ export function discoverInstructions(
   return lines.join("\n");
 }
 
-// What makes two URLs the same page for the list: host without "www.", path without a
-// trailing slash, query; not the scheme (http and https of a page are one source) nor the
-// fragment.
+// What makes two URLs the same page for the list: host (and port) without "www.", path
+// without a trailing slash, query; not the scheme (http and https of a page are one
+// source) nor the fragment.
 export function pageKey(url: URL): string {
-  const host = url.hostname.replace(/^www\./, "");
+  const host = url.host.replace(/^www\./, "");
   const path = url.pathname.replace(/\/+$/, "");
   return `${host}${path}${url.search}`;
 }
@@ -146,6 +152,20 @@ export function cleanLine(text: string, max: number): string {
         .trimEnd()}…`;
 }
 
+// A found page's URL, if it could be added: the guarded fetch's checks that need no
+// connection, no local name, without its fragment no longer than addUrlSources takes.
+function fetchable(text: string, transport?: Transport): URL | null {
+  let url: URL;
+  try {
+    url = precheckUrl(text, transport);
+  } catch {
+    return null;
+  }
+  url.hash = "";
+  if (isLocalName(url.hostname) || url.href.length > MAX_URL_LENGTH) return null;
+  return url;
+}
+
 /**
  * The proposals worth showing, in the model's order: each a page the search returned,
  * fetchable by the guarded fetch's rules, not in the notebook yet (`existing`: the
@@ -157,28 +177,25 @@ export function pickSources(
   existing: readonly string[],
   transport?: Transport,
 ): DiscoveredSource[] {
-  const pages = new Map<string, FoundPage>();
+  // The search engine's pages that could be added, each checked: the first fetchable one
+  // of a key (an `ftp:` or credentialed one before it mustn't hide it).
+  const pages = new Map<string, { url: URL; title: string }>();
   for (const page of found) {
-    const key = keyOf(page.url);
-    if (key !== null && !pages.has(key)) pages.set(key, page);
+    const url = fetchable(page.url, transport);
+    if (!url) continue;
+    const key = pageKey(url);
+    if (!pages.has(key)) pages.set(key, { url, title: page.title });
   }
   const taken = new Set(existing.flatMap((url) => keyOf(url) ?? []));
   const picked: DiscoveredSource[] = [];
   for (const proposal of proposals.sources) {
     if (picked.length === MAX_DISCOVERED) break;
     const key = keyOf(proposal.url.trim());
+    // The search engine's URL: the model's may differ in scheme or a slash.
     const page = key === null ? undefined : pages.get(key);
     if (!key || !page || taken.has(key)) continue;
-    // The search engine's URL, checked: the model's may differ in scheme or a slash.
-    let url: URL;
-    try {
-      url = precheckUrl(page.url, transport);
-    } catch {
-      continue;
-    }
-    if (isLocalName(url.hostname) || url.href.length > MAX_URL_LENGTH) continue;
-    url.hash = "";
     taken.add(key);
+    const { url } = page;
     const domain = url.hostname.replace(/^www\./, "");
     picked.push({
       url: url.href,
@@ -209,6 +226,8 @@ async function notebookSources(notebookId: string) {
 
 export type DiscoverDeps = {
   search?: (options: WebSearchOptions<Proposals>) => Promise<WebSearchResult<Proposals>>;
+  // Whether `search` can run (src/lib/ai's canSearchWeb by default).
+  canSearch?: () => boolean;
   admit?: AdmitOptions;
   // The settings otherwise (GUEST_/USER_DISCOVER_PER_DAY).
   perDay?: number;
@@ -229,12 +248,14 @@ export async function discoverSources(
 ): Promise<DiscoveredSource[]> {
   const text = discoverQuery.parse(query);
   const notebook = await requireNotebook(userId, notebookId);
+  // Before anything is counted: without a provider that searches, every try would be.
+  if (!(deps.canSearch ?? canSearchWeb)()) throw new WebSearchUnavailableError();
   const tier = await userTier(userId);
   await admitAiRequest(userId, "discover", { tier, ...deps.admit });
   // Counted before the search: one that fails still cost a search, and the next try would
-  // cost another.
+  // cost another. Unless the budget refused the call before it went out: given back.
   const max = deps.perDay ?? quotasFor(tier).discoverPerDay;
-  await takeQuota(userId, "discover", {
+  const counted = await takeQuota(userId, "discover", {
     max,
     windowMs: DAY_MS,
     message: withSignInHint(
@@ -254,7 +275,7 @@ export async function discoverSources(
     owner: () => notebookOwner(notebook.id),
     trace: { notebookId: notebook.id },
   };
-  const { output, found } = await withUsage(scope, () =>
+  const answer = withUsage(scope, () =>
     search({
       model: "fast",
       name: DISCOVER_OUTPUT_NAME,
@@ -264,9 +285,13 @@ export async function discoverSources(
       prompt: text,
       maxResults: SEARCH_RESULTS,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
-      abortSignal: deps.abortSignal,
+      abortSignal: deps.abortSignal ?? AbortSignal.timeout(SEARCH_TIMEOUT_MS),
     }),
   );
+  const { output, found } = await answer.catch(async (error: unknown) => {
+    if (findLimitError(error)) await releaseQuota(counted);
+    throw error;
+  });
   const existing = rows.flatMap((row) => [row.originalUrl, row.finalUrl]);
   return pickSources(
     output,

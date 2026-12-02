@@ -314,6 +314,11 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
       return result.output;
     },
 
+    // Whether searchWeb can run: before a search is counted to the user's day.
+    canSearchWeb(model: Role = "fast"): boolean {
+      return searchesWeb(metered().language[model]);
+    },
+
     // Throws WebSearchUnavailableError without OpenRouter (or the mock).
     async searchWeb<T>(options: WebSearchOptions<T>): Promise<WebSearchResult<T>> {
       const { model, schema, name, maxResults, ...rest } = options;
@@ -425,6 +430,10 @@ export function generateText(options: GenerateOptions): Promise<string> {
 
 export function generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
   return ai().generateObject(options);
+}
+
+export function canSearchWeb(model?: Role): boolean {
+  return ai().canSearchWeb(model);
 }
 
 export function searchWeb<T>(options: WebSearchOptions<T>): Promise<WebSearchResult<T>> {

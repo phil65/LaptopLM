@@ -116,11 +116,42 @@ export function estimateInputTokens(params: CallOptions): number {
   return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
 }
 
+// OpenRouter's web plugin (searchWeb in ./index.ts): Parallel's fee, $0.001 a request for
+// up to 10 results and $0.001 for each further one, and the results it puts into the
+// prompt, which the call's own prompt doesn't show (measured: about 2,600 tokens for 10).
+export const WEB_SEARCH_FEE_USD = 0.001;
+const WEB_SEARCH_FREE_RESULTS = 10;
+const WEB_SEARCH_RESULT_TOKENS = 1000;
+
+export function webSearchFee(params: Pick<CallOptions, "providerOptions">): {
+  fee: number;
+  resultTokens: number;
+} {
+  const plugins = (
+    params.providerOptions?.openrouter as { plugins?: unknown } | undefined
+  )?.plugins;
+  const web = Array.isArray(plugins)
+    ? (plugins.find((plugin) => (plugin as { id?: unknown } | null)?.id === "web") as
+        { max_results?: unknown } | undefined)
+    : undefined;
+  if (!web) return { fee: 0, resultTokens: 0 };
+  const results =
+    typeof web.max_results === "number" && web.max_results > 0 ? web.max_results : 5;
+  const extra = Math.max(0, results - WEB_SEARCH_FREE_RESULTS);
+  return {
+    fee: WEB_SEARCH_FEE_USD * (1 + extra),
+    resultTokens: results * WEB_SEARCH_RESULT_TOKENS,
+  };
+}
+
 export function estimateLanguageCost(modelId: string, params: CallOptions): number {
-  return tokenCost(modelId, {
-    inputTokens: estimateInputTokens(params),
-    outputTokens: params.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
-  });
+  const search = webSearchFee(params);
+  return (
+    tokenCost(modelId, {
+      inputTokens: estimateInputTokens(params) + search.resultTokens,
+      outputTokens: params.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
+    }) + search.fee
+  );
 }
 
 // OpenRouter's own figure, in its metadata, when it gave one (the real price, with its
@@ -133,11 +164,14 @@ function openRouterCost(metadata: unknown): number | undefined {
     : undefined;
 }
 
+// `fee`: what the call cost besides its tokens (a web search), when OpenRouter reports no
+// cost of its own (which includes it).
 export function languageSettlement(
   modelId: string,
   usage: Usage | undefined,
   metadata: unknown,
   estimate: number,
+  fee = 0,
 ): Settlement {
   const inputTokens = usage?.inputTokens.total;
   const output = usage?.outputTokens;
@@ -151,7 +185,7 @@ export function languageSettlement(
   // No usage at all: what it may have cost.
   if (inputTokens === undefined && outputTokens === undefined) return { cost: estimate };
   return {
-    cost: tokenCost(modelId, { inputTokens, outputTokens }),
+    cost: tokenCost(modelId, { inputTokens, outputTokens }) + fee,
     inputTokens,
     outputTokens,
   };
@@ -185,6 +219,7 @@ function languageMiddleware(meter: Meter, scope: Scope): LanguageModelMiddleware
     specificationVersion: "v4",
     async wrapGenerate({ doGenerate, params, model }) {
       const estimate = estimateLanguageCost(model.modelId, params);
+      const { fee } = webSearchFee(params);
       return metered(
         meter,
         { model: model.modelId, estimate, scope },
@@ -195,12 +230,14 @@ function languageMiddleware(meter: Meter, scope: Scope): LanguageModelMiddleware
             result.usage,
             result.providerMetadata,
             estimate,
+            fee,
           ),
         (error) => failedSettlement(error, estimate),
       );
     },
     async wrapStream({ doStream, params, model }) {
       const estimate = estimateLanguageCost(model.modelId, params);
+      const { fee } = webSearchFee(params);
       const handle = await meter.start({ model: model.modelId, estimate, scope });
       let result: StreamResult;
       try {
@@ -220,6 +257,7 @@ function languageMiddleware(meter: Meter, scope: Scope): LanguageModelMiddleware
                 finish.usage,
                 finish.providerMetadata,
                 estimate,
+                fee,
               )
             : { cost: estimate },
         );

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ZodError } from "zod";
 
-import { createAi, type WebSearchOptions } from "@/lib/ai";
+import { createAi, WebSearchUnavailableError, type WebSearchOptions } from "@/lib/ai";
 import { MOCK_SEARCH_SITE, mockModels } from "@/lib/ai/mock";
 import { createNotebook } from "@/lib/notebooks/queries";
 import { NotFoundError } from "@/lib/notebooks/access";
@@ -31,6 +31,8 @@ import { addUrlSources } from "./queries";
 // over web search results is shown, and the limits around a search.
 
 const ROOMY = { daily: 1e6, guestDaily: 1e6, userDaily: 1e6, guestsDaily: 1e6 };
+// The provider can search (src/lib/ai's own check reads the environment's).
+const yes = () => true;
 const freeMeter: Meter = { start: async () => ({ settle: async () => {} }) };
 const mockAi = createAi(mockModels({ speechMs: 0 }), { meter: freeMeter });
 
@@ -148,6 +150,33 @@ describe("pickSources", () => {
     expect(picked?.url).toBe("https://site.example/page");
   });
 
+  test("a long fragment doesn't count against the URL's length (review #5)", () => {
+    const url = `https://site.example/page#:~:text=${"a".repeat(2100)}`;
+    const picked = pickSources({ sources: [proposal(url)] }, [page(url)], []);
+    expect(picked.map((item) => item.url)).toEqual(["https://site.example/page"]);
+  });
+
+  test("an unfetchable found page doesn't hide a fetchable one of the same key (review #5)", () => {
+    const picked = pickSources(
+      { sources: [proposal("https://example.org/report")] },
+      [
+        page("ftp://example.org/report"),
+        page("https://user@example.org/report"),
+        page("https://example.org/report"),
+      ],
+      [],
+    );
+    expect(picked.map((item) => item.url)).toEqual(["https://example.org/report"]);
+  });
+
+  test("another port is another page", () => {
+    const found = [page("https://a.example:8443/x"), page("https://a.example/x")];
+    const picked = pickSources({ sources: [proposal("https://a.example/x")] }, found, [
+      "https://a.example:8443/x",
+    ]);
+    expect(picked.map((item) => item.url)).toEqual(["https://a.example/x"]);
+  });
+
   test(`at most ${MAX_DISCOVERED}`, () => {
     const urls = Array.from(
       { length: 12 },
@@ -245,6 +274,7 @@ describe("discoverSources", () => {
     });
     const calls: { options: WebSearchOptions<Proposals>; trace: unknown }[] = [];
     const results = await discoverSources(user.id, notebook.id, "  plate tectonics ", {
+      canSearch: yes,
       admit: { budget: ROOMY },
       search: async (options) => {
         calls.push({ options, trace: currentTrace() });
@@ -281,7 +311,7 @@ describe("discoverSources", () => {
   test("a guest searches 5 times a day, then gets the sign-in hint", async () => {
     const guest = await createTestUser({ isAnonymous: true });
     const notebook = await createNotebook(guest.id);
-    const deps = { admit: { budget: ROOMY }, search: mockAi.searchWeb };
+    const deps = { canSearch: yes, admit: { budget: ROOMY }, search: mockAi.searchWeb };
     for (let index = 0; index < 5; index++) {
       // oxlint-disable-next-line no-await-in-loop -- counted one after another
       await discoverSources(guest.id, notebook.id, "heat islands", deps);
@@ -304,16 +334,19 @@ describe("discoverSources", () => {
       return mockAi.searchWeb(options);
     };
     const spent = await discoverSources(user.id, notebook.id, "heat", {
+      canSearch: yes,
       admit: { budget: { ...ROOMY, daily: 0 } },
       search,
     }).catch((error: unknown) => error);
     expect(spent).toMatchObject({ kind: "budget" });
     // That request counts to the rate (as on every AI route): two a minute allow one more.
     await discoverSources(user.id, notebook.id, "heat", {
+      canSearch: yes,
       admit: { budget: ROOMY, requestsPerMinute: 2 },
       search,
     });
     const rated = await discoverSources(user.id, notebook.id, "heat", {
+      canSearch: yes,
       admit: { budget: ROOMY, requestsPerMinute: 2 },
       search,
     }).catch((error: unknown) => error);
@@ -321,6 +354,7 @@ describe("discoverSources", () => {
     expect(searches).toBe(1);
     // The budget's refusal took no daily count: one search a day was enough for this one.
     await discoverSources(user.id, notebook.id, "heat", {
+      canSearch: yes,
       admit: { budget: ROOMY },
       perDay: 2,
       search,
@@ -335,6 +369,7 @@ describe("discoverSources", () => {
     const example = await createExample(storageRoots().fresh().storage);
     let searches = 0;
     const deps = {
+      canSearch: yes,
       admit: { budget: ROOMY },
       search: async (options: WebSearchOptions<Proposals>) => {
         searches++;
@@ -351,10 +386,93 @@ describe("discoverSources", () => {
     expect(searches).toBe(0);
   });
 
+  test("without a provider that searches: refused before the rate or the day count it (review #3)", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const notebook = await createNotebook(guest.id);
+    for (let index = 0; index < 7; index++) {
+      // oxlint-disable-next-line no-await-in-loop -- one after another
+      const error = await discoverSources(guest.id, notebook.id, "heat", {
+        admit: { budget: ROOMY, requestsPerMinute: 1 },
+        canSearch: () => false,
+        search: mockAi.searchWeb,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(WebSearchUnavailableError);
+    }
+    // Neither the rate (1 a minute) nor the day (5) was taken.
+    await discoverSources(guest.id, notebook.id, "heat", {
+      canSearch: yes,
+      admit: { budget: ROOMY, requestsPerMinute: 1 },
+      search: mockAi.searchWeb,
+    });
+  });
+
+  test("a search the budget refused before it went out gives its day's count back (review #3)", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    const refusing = createAi(mockModels({ speechMs: 0 }), {
+      meter: {
+        start: async () => {
+          throw new LimitError("spend", "You've used your share of today's AI budget.");
+        },
+      },
+    });
+    const deps = {
+      canSearch: yes,
+      admit: { budget: ROOMY },
+      perDay: 1,
+      search: refusing.searchWeb,
+    };
+    for (let index = 0; index < 3; index++) {
+      // oxlint-disable-next-line no-await-in-loop -- one after another
+      const error = await discoverSources(user.id, notebook.id, "heat", deps).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toMatchObject({ kind: "spend" });
+    }
+    // The one search a day is still there.
+    const results = await discoverSources(user.id, notebook.id, "heat", {
+      ...deps,
+      search: mockAi.searchWeb,
+    });
+    expect(results).toHaveLength(3);
+    // A search that failed otherwise stays counted (it may have cost one).
+    const error = await discoverSources(user.id, notebook.id, "heat", {
+      ...deps,
+      perDay: 2,
+      search: async () => {
+        throw new Error("provider down");
+      },
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ message: "provider down" });
+    const counted = await discoverSources(user.id, notebook.id, "heat", {
+      ...deps,
+      perDay: 2,
+      search: mockAi.searchWeb,
+    }).catch((caught: unknown) => caught);
+    expect(counted).toMatchObject({ kind: "quota" });
+  });
+
+  test("the search gets a timeout of its own", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    let signal: AbortSignal | undefined;
+    await discoverSources(user.id, notebook.id, "heat", {
+      canSearch: yes,
+      admit: { budget: ROOMY },
+      search: async (options) => {
+        signal = options.abortSignal;
+        return mockAi.searchWeb(options);
+      },
+    });
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+  });
+
   test("an unusable query is refused before anything is counted", async () => {
     const user = await createTestUser();
     const notebook = await createNotebook(user.id);
     const error = await discoverSources(user.id, notebook.id, " ", {
+      canSearch: yes,
       admit: { budget: ROOMY },
       perDay: 0,
       search: mockAi.searchWeb,

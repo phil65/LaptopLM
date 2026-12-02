@@ -55,7 +55,8 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = query.trim();
-    if (text.length < 2 || searching) return;
+    // Not while adding: the add's answer would clear a list it didn't add from.
+    if (text.length < 2 || searching || isAdding) return;
     const request = ++latest.current;
     setState({ status: "searching", query: text });
     setSelected(new Set());
@@ -138,6 +139,7 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            readOnly={isAdding}
             maxLength={MAX_DISCOVER_QUERY}
             placeholder="Search the web for new sources"
             aria-label="Search the web for new sources"
@@ -147,7 +149,7 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
         <Button
           type="submit"
           size="icon"
-          disabled={searching || query.trim().length < 2}
+          disabled={searching || isAdding || query.trim().length < 2}
           aria-label="Search"
         >
           {searching ? <LoaderCircle className="animate-spin" /> : <ArrowRight />}
