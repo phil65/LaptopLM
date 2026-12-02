@@ -21,6 +21,14 @@ function lines(envelope: ReceivedEnvelope): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+function relayEnvelope(target: string, message: string): string {
+  return (
+    `${JSON.stringify({ dsn: target, sent_at: new Date().toISOString() })}\n` +
+    `${JSON.stringify({ type: "event" })}\n` +
+    `${JSON.stringify({ message })}\n`
+  );
+}
+
 test("a browser error goes through the tunnel, and nothing to another origin", async ({
   page,
   baseURL,
@@ -79,26 +87,68 @@ test("a browser error goes through the tunnel, and nothing to another origin", a
   expect(event!.user).toBeUndefined();
   expect((event!.request as { url?: string }).url).toBe(`${origin}/sign-in`);
 
-  // The page's session came the same way (Rustrak's sessions and visitors).
-  const sessions = (await received()).filter(
-    (item) =>
-      /Chrome/.test(item.headers["user-agent"] ?? "") &&
-      lines(item).some((line) => line.type === "session"),
-  );
-  expect(sessions.length).toBeGreaterThan(0);
+  // The page's session and its page load (with Web Vitals, as streamed spans) came the
+  // same way: Rustrak's sessions, visitors and performance.
+  const fromBrowser = async (type: string) =>
+    (await received()).filter(
+      (item) =>
+        /Chrome/.test(item.headers["user-agent"] ?? "") &&
+        lines(item).some((line) => line.type === type),
+    );
+  await expect.poll(async () => (await fromBrowser("session")).length).toBeGreaterThan(0);
+  await expect
+    .poll(async () => (await fromBrowser("span")).length, { timeout: 30_000 })
+    .toBeGreaterThan(0);
+  const spans = (await fromBrowser("span")).map((item) => item.body).join("\n");
+  expect(spans).toContain("/sign-in");
+  expect(spans).not.toContain("QUERYSECRET");
 
   expect(elsewhere).toEqual([]);
 });
 
-function relayEnvelope(target: string): string {
-  return (
-    `${JSON.stringify({ dsn: target, sent_at: new Date().toISOString() })}\n` +
-    `${JSON.stringify({ type: "event" })}\n` +
-    `${JSON.stringify({ message: "relay attempt" })}\n`
+test("the tunnel passes on no client IP, and takes no cross-origin posts", async ({
+  request,
+}) => {
+  const marker = `e2e headers ${crypto.randomUUID()}`;
+  const ours = await request.post(TUNNEL_PATH, {
+    headers: {
+      "content-type": "application/x-sentry-envelope",
+      "x-forwarded-for": "203.0.113.42",
+      "user-agent": "E2E agent",
+    },
+    data: relayEnvelope(dsn, marker),
+  });
+  expect(ours.status()).toBe(200);
+  let envelope: ReceivedEnvelope | undefined;
+  await expect
+    .poll(async () => {
+      envelope = (await received()).find((item) => item.body.includes(marker));
+      return envelope !== undefined;
+    })
+    .toBe(true);
+  expect(JSON.stringify(envelope!.headers)).not.toContain("203.0.113.42");
+  expect(envelope!.headers["user-agent"]).toBe("E2E agent");
+
+  const crossOrigin = await request.post(TUNNEL_PATH, {
+    headers: {
+      "content-type": "application/x-sentry-envelope",
+      origin: "https://attacker.example",
+    },
+    data: relayEnvelope(dsn, `${marker} cross`),
+  });
+  expect(crossOrigin.status()).toBe(403);
+  const tooLarge = await request.post(TUNNEL_PATH, {
+    headers: { "content-type": "application/x-sentry-envelope" },
+    data: relayEnvelope(dsn, `${marker} large ${"x".repeat(1024 * 1024)}`),
+  });
+  expect(tooLarge.status()).toBe(413);
+  expect((await received()).filter((item) => item.body.includes(`${marker} `))).toEqual(
+    [],
   );
-}
+});
 
 test("the tunnel forwards only envelopes for our own DSN", async ({ request }) => {
+  const marker = `e2e relay ${crypto.randomUUID()}`;
   // Another host, and another project on our Rustrak: refused, nothing forwarded.
   for (const target of [
     "http://key@attacker.example:8080/3",
@@ -107,7 +157,7 @@ test("the tunnel forwards only envelopes for our own DSN", async ({ request }) =
   ]) {
     const response = await request.post(TUNNEL_PATH, {
       headers: { "content-type": "application/x-sentry-envelope" },
-      data: relayEnvelope(target),
+      data: relayEnvelope(target, marker),
     });
     expect(response.status(), target).toBe(403);
   }
@@ -117,19 +167,15 @@ test("the tunnel forwards only envelopes for our own DSN", async ({ request }) =
     data: "not json\n",
   });
   expect(garbage.status()).toBe(400);
-  expect(
-    (await received()).filter((item) => item.body.includes("relay attempt")),
-  ).toEqual([]);
+  expect((await received()).filter((item) => item.body.includes(marker))).toEqual([]);
 
   // Ours goes through.
   const ours = await request.post(TUNNEL_PATH, {
     headers: { "content-type": "application/x-sentry-envelope" },
-    data: relayEnvelope(dsn),
+    data: relayEnvelope(dsn, marker),
   });
   expect(ours.status()).toBe(200);
   await expect
-    .poll(async () =>
-      (await received()).some((item) => item.body.includes("relay attempt")),
-    )
+    .poll(async () => (await received()).some((item) => item.body.includes(marker)))
     .toBe(true);
 });

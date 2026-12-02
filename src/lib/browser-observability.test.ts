@@ -7,7 +7,8 @@ import {
   browserTracesSampleRate,
   scrubBrowserBreadcrumb,
   scrubBrowserEvent,
-  scrubBrowserTransaction,
+  scrubBrowserSpan,
+  maskSelector,
   TUNNEL_PATH,
 } from "./browser-observability";
 
@@ -46,6 +47,7 @@ describe("browserSentryOptions", () => {
     expect(options.release).toBe("abc1234");
     expect(options.tracesSampleRate).toBe(1);
     expect(options.tracePropagationTargets).toEqual([]);
+    expect(options.beforeSendSpan).toBe(scrubBrowserSpan);
     expect(options.dataCollection).toEqual({
       userInfo: false,
       cookies: false,
@@ -88,6 +90,7 @@ describe("scrubBrowserEvent", () => {
     const event: Event = {
       user: { id: "u1", ip_address: "1.2.3.4" },
       transaction: "/notebooks/n1?tab=chat",
+      extra: { arguments: [{ target: '[HTMLElement: a[title="SECRET"]]' }] },
       request: {
         url: "https://laptoplm.example/sign-in?code=SECRET#frag",
         query_string: "code=SECRET",
@@ -106,6 +109,9 @@ describe("scrubBrowserEvent", () => {
     const scrubbed = scrubBrowserEvent(event);
     expect(scrubbed.user).toBeUndefined();
     expect(scrubbed.transaction).toBe("/notebooks/n1");
+    expect(scrubbed.extra).toEqual({
+      arguments: [{ target: "[HTMLElement: a[title]]" }],
+    });
     expect(scrubbed.request).toEqual({
       url: "https://laptoplm.example/sign-in",
       headers: { "User-Agent": "Chrome" },
@@ -149,50 +155,78 @@ describe("scrubBrowserBreadcrumb", () => {
       message: "button",
     });
   });
+
+  test("clicks without the titles in their selectors", () => {
+    expect(
+      scrubBrowserBreadcrumb({
+        category: "ui.click",
+        message: 'li > button[aria-label="Actions for My diary"]',
+      }),
+    ).toEqual({ category: "ui.click", message: "li > button[aria-label]" });
+  });
 });
 
-describe("scrubBrowserTransaction", () => {
-  test("span URLs and descriptions without their queries", () => {
-    const scrubbed = scrubBrowserTransaction({
-      type: "transaction",
-      transaction: "/notebooks/n1",
-      contexts: {
-        trace: {
-          trace_id: "t",
-          span_id: "s",
-          data: {
-            "url.full": "https://h/notebooks/n1?x=SECRET",
-            "url.query": "x=SECRET",
-          },
-        },
-      },
-      spans: [
-        {
-          span_id: "a",
-          trace_id: "t",
-          start_timestamp: 0,
-          op: "http.client",
-          status: "ok",
-          description: "GET /api/search?q=SECRET",
-          data: { url: "/api/search?q=SECRET", "http.query": "q=SECRET" },
-        },
-        {
-          span_id: "b",
-          trace_id: "t",
-          start_timestamp: 0,
-          op: "resource.script",
-          status: "ok",
-          data: {},
-          description: "/_next/static/chunks/a.js?v=1",
-        },
-      ],
+describe("maskSelector", () => {
+  test("keeps tags, classes and attribute names, drops attribute values", () => {
+    expect(
+      maskSelector(
+        'div.list > button.chip[aria-label="Citation 1: Q4 Layoff Plan.pdf"][type="button"]',
+      ),
+    ).toBe("div.list > button.chip[aria-label][type]");
+    expect(maskSelector('img[alt="a [b] c"][title="x"]')).toBe("img[alt][title]");
+    expect(maskSelector("plain text")).toBe("plain text");
+  });
+});
+
+function span(name: string, attributes: Record<string, unknown>) {
+  return {
+    trace_id: "t",
+    span_id: "s",
+    name,
+    start_timestamp: 0,
+    status: "ok" as const,
+    is_segment: false,
+    attributes,
+  };
+}
+
+describe("scrubBrowserSpan", () => {
+  test("URLs without queries, query attributes gone", () => {
+    const scrubbed = scrubBrowserSpan(
+      span("GET /api/search?q=SECRET", {
+        "url.full": "https://h/api/search?q=SECRET",
+        "url.query": "q=SECRET",
+        "http.fragment": "x",
+        "code.filepath": "https://h/sign-in?code=SECRET",
+        "server.address": "h",
+        "http.response.status_code": 200,
+      }),
+    );
+    expect(scrubbed.name).toBe("GET /api/search");
+    expect(scrubbed.attributes).toEqual({
+      "url.full": "https://h/api/search",
+      "code.filepath": "https://h/sign-in",
+      "server.address": "h",
+      "http.response.status_code": 200,
     });
-    expect(scrubbed.contexts?.trace?.data).toEqual({
-      "url.full": "https://h/notebooks/n1",
-    });
-    expect(scrubbed.spans?.[0]?.description).toBe("GET /api/search");
-    expect(scrubbed.spans?.[0]?.data).toEqual({ url: "/api/search" });
-    expect(scrubbed.spans?.[1]?.description).toBe("/_next/static/chunks/a.js");
     expect(JSON.stringify(scrubbed)).not.toContain("SECRET");
+  });
+
+  test("Web Vitals' elements and interaction names without attribute values", () => {
+    const scrubbed = scrubBrowserSpan(
+      span('body > button[aria-label="Use Medical notes.pdf"]', {
+        "lcp.element": 'img[alt="Medical notes"]',
+        "browser.web_vital.cls.source.1": 'div[title="Medical notes"]',
+        "browser.web_vital.inp.target": 'button[aria-label="Use Medical notes.pdf"]',
+        list: ['a[title="Medical"]', 3],
+      }),
+    );
+    expect(scrubbed.name).toBe("body > button[aria-label]");
+    expect(scrubbed.attributes).toEqual({
+      "lcp.element": "img[alt]",
+      "browser.web_vital.cls.source.1": "div[title]",
+      "browser.web_vital.inp.target": "button[aria-label]",
+      list: ["a[title]", 3],
+    });
   });
 });

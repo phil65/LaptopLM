@@ -7,14 +7,12 @@
 import type { Breadcrumb, BrowserOptions, Event } from "@sentry/nextjs";
 
 /**
- * Where the browser posts its envelopes, and the server takes them (serveTunnelIntegration,
- * ahead of Next.js and its proxy). A fixed path, not the DSN-derived one of `tunnel: true`,
- * so Caddy can cap its bodies (Caddyfile.laptoplm). Short and plain: filter lists block
- * paths that name Sentry.
+ * Where the browser posts its envelopes, and our route forwards them (src/app/api/e,
+ * src/lib/sentry-tunnel.ts). A fixed path, not the DSN-derived one of `tunnel: true`: the
+ * route and Caddy's body cap (Caddyfile.laptoplm) need to know it. Short and plain: filter
+ * lists block paths that name Sentry.
  */
 export const TUNNEL_PATH = "/api/e";
-
-type TransactionEvent = Event & { type: "transaction" };
 
 export interface BrowserSentryEnv {
   /** NEXT_PUBLIC_SENTRY_DSN: the server's SENTRY_DSN, inlined at build time. */
@@ -59,7 +57,7 @@ export function browserSentryOptions(env: BrowserSentryEnv): BrowserOptions | un
       urlQueryParams: false,
     },
     beforeSend: scrubBrowserEvent,
-    beforeSendTransaction: scrubBrowserTransaction,
+    beforeSendSpan: scrubBrowserSpan,
     beforeBreadcrumb: scrubBrowserBreadcrumb,
   };
 }
@@ -88,6 +86,9 @@ export function scrubBrowserEvent<T extends Event>(event: T): T {
     }
   }
   if (event.transaction) event.transaction = withoutQuery(event.transaction);
+  // The arguments of a wrapped browser callback (BrowserApiErrors): an element in them is
+  // its selector.
+  if (event.extra) event.extra = maskStrings(event.extra) as typeof event.extra;
   if (event.breadcrumbs) {
     event.breadcrumbs = event.breadcrumbs.flatMap((breadcrumb) => {
       const kept = scrubBrowserBreadcrumb(breadcrumb);
@@ -101,9 +102,15 @@ export function scrubBrowserEvent<T extends Event>(event: T): T {
 // says enough.
 const DROPPED_CATEGORIES = new Set(["console"]);
 
-/** Breadcrumbs: no console messages, URLs (fetches, navigations) without queries. */
+/**
+ * Breadcrumbs: no console messages, URLs (fetches, navigations) without queries, clicks
+ * and inputs without attribute values.
+ */
 export function scrubBrowserBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   if (breadcrumb.category && DROPPED_CATEGORIES.has(breadcrumb.category)) return null;
+  if (breadcrumb.category?.startsWith("ui.") && breadcrumb.message) {
+    breadcrumb.message = maskSelector(breadcrumb.message);
+  }
   const data = breadcrumb.data;
   if (data) {
     for (const key of ["url", "from", "to"]) {
@@ -117,27 +124,53 @@ export function scrubBrowserBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | nul
   return breadcrumb;
 }
 
-// Span attributes that name a URL, and those that hold only its query.
-const URL_ATTRIBUTES = ["url", "url.full", "http.url", "http.target", "url.path"];
-const QUERY_ATTRIBUTES = ["http.query", "http.fragment", "url.query", "url.fragment"];
+type StreamedSpan = Parameters<NonNullable<BrowserOptions["beforeSendSpan"]>>[0];
 
-function scrubSpanData(data: Record<string, unknown> | undefined): void {
-  if (!data) return;
-  for (const key of QUERY_ATTRIBUTES) delete data[key];
-  for (const key of URL_ATTRIBUTES) {
-    const value = data[key];
-    if (typeof value === "string") data[key] = withoutQuery(value);
-  }
+// htmlTreeAsString's selectors (`ui.click` breadcrumbs, the Web Vitals' elements: LCP,
+// CLS sources, the INP target) copy aria-label, title, alt and name, and here those hold
+// notebook, source and note titles and file names (`Citation 1: <source>`): the
+// attribute names stay, their values go.
+const SELECTOR_ATTRIBUTE = /\[([\w-]+)="(?:[^"]|"(?!\]))*"\]/g;
+
+export function maskSelector(text: string): string {
+  return text.replaceAll(SELECTOR_ATTRIBUTE, "[$1]");
 }
 
-/** A page load or navigation: scrubBrowserEvent, and each span's URLs without queries. */
-export function scrubBrowserTransaction(event: TransactionEvent): TransactionEvent {
-  scrubBrowserEvent(event);
-  scrubSpanData(event.contexts?.trace?.data);
-  for (const span of event.spans ?? []) {
-    scrubSpanData(span.data);
-    // "GET /api/…?q=…" for fetches, a resource's URL for resource spans.
-    if (span.description) span.description = span.description.replace(/[?#]\S*/, "");
+function maskStrings(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return maskSelector(value);
+  if (depth > 5 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => maskStrings(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, maskStrings(item, depth + 1)]),
+  );
+}
+
+// A URL in a span (a fetch's, a resource's, a script's `code.filepath`: the page's own
+// URL for an inline script) without its query string and fragment.
+const URL_LIKE = /^(?:[a-z][a-z\d+.-]*:\/\/|\/)/i;
+const QUERY_ATTRIBUTE = /(?:^|\.)(?:query|fragment)$/;
+
+function scrubText(value: string): string {
+  return maskSelector(URL_LIKE.test(value) ? withoutQuery(value) : value);
+}
+
+/**
+ * The last step for every span (page loads, navigations, their children, the Web Vitals):
+ * the browser SDK streams spans, so beforeSendTransaction never runs. Query strings and
+ * fragments go from URLs, attribute values from DOM selectors.
+ */
+export function scrubBrowserSpan(span: StreamedSpan): StreamedSpan {
+  // "GET /api/…?q=…" for fetches, a selector for interactions.
+  span.name = maskSelector(span.name.replace(/[?#]\S*/, ""));
+  const attributes = span.attributes as Record<string, unknown>;
+  for (const [key, value] of Object.entries(attributes)) {
+    if (QUERY_ATTRIBUTE.test(key)) delete attributes[key];
+    else if (typeof value === "string") attributes[key] = scrubText(value);
+    else if (Array.isArray(value)) {
+      attributes[key] = value.map((item) =>
+        typeof item === "string" ? scrubText(item) : item,
+      );
+    }
   }
-  return event;
+  return span;
 }

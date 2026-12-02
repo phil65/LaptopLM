@@ -528,10 +528,14 @@ example takes the other's files.
 - Errors and traces to the Rustrak instance on phil65.cloud
   (`http://rustrak:8080` over `rustrak_default`; its UI is tailnet-only),
   project `laptoplm`. The browser's errors, sessions and Web Vitals come through
-  the app: Sentry's tunnel at `/api/e` (`serveTunnelIntegration`, ahead of
-  Next.js) forwards only envelopes for the app's own DSN, which the build inlines
-  for the browser; Caddy caps their bodies at 1 MiB. No user, cookies, headers,
-  bodies, query strings, console messages or replay (`src/lib/browser-observability.ts`). Model calls show as agent runs (OpenTelemetry GenAI spans
+  the app: the route `/api/e` hands them to Sentry's tunnel forwarding
+  (`handleTunnelRequest`), which forwards only envelopes for the app's own DSN
+  (the build inlines it for the browser), after a 1 MiB cap (Caddy caps it too),
+  a 10 s read deadline and a same-origin check, with no client IP, cookie or
+  referrer (`src/lib/sentry-tunnel.ts`). The browser sends no user, cookies,
+  headers, bodies, query strings, console messages, DOM attribute values or
+  replay (`src/lib/browser-observability.ts`). Anyone can post envelopes for
+  our DSN (its key is public); Rustrak's per-project rate limit bounds a flood. Model calls show as agent runs (OpenTelemetry GenAI spans
   from Sentry's Vercel AI integration, named by feature: `chat`, `studio-<type>`,
   `ingest`, ...; the user's, notebook's and job's IDs); a chat answer and each
   job are one trace. Prompts and outputs stay out unless `AI_TRACE_CONTENT=on`

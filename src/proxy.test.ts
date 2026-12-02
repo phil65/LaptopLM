@@ -11,6 +11,7 @@ const PUBLIC = [
   "/api/auth/x",
   "/api/auth/callback/github",
   "/api/health",
+  "/api/e",
   "/_next/static/a.js",
   "/_next/image",
   "/favicon.ico",
@@ -31,6 +32,8 @@ const PAGES = [
 ];
 const APIS = [
   "/api/healthy",
+  "/api/ex",
+  "/api/examples",
   "/api/other",
   "/api/notebooks/v1.0",
   "/api/files/a.png",

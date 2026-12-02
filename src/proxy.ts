@@ -10,12 +10,13 @@ import {
 } from "@/lib/auth/cookies";
 
 // Reachable signed out: the sign-in page, Better Auth's routes (OAuth callbacks), the
-// health check, Next's assets and static files by extension (`public/`). A dotted route
+// health check, the browser's error reports (/api/e, signed-out pages report too), Next's
+// assets and static files by extension (`public/`). A dotted route
 // like /notebooks/v1.0 stays protected, and so does everything under /api/ and
 // /notebooks/ whatever its extension: a stored file's key or a source's name can end in
 // .png or .txt.
 const PUBLIC_PATH =
-  /^\/(?:(?:sign-in|api\/auth|api\/health)(?:\/|$)|_next\/|favicon\.ico$)/;
+  /^\/(?:(?:sign-in|api\/auth|api\/health|api\/e)(?:\/|$)|_next\/|favicon\.ico$)/;
 const STATIC_FILE =
   /^\/(?!(?:api|notebooks)(?:\/|$)).*\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$/;
 // Routes that stream a large request body, kept away from the proxy: for a request the
@@ -114,6 +115,6 @@ export const config = {
   // The same paths as PUBLIC_PATH, STATIC_FILE and STREAMED_BODY (Next needs a literal);
   // proxy.test.ts checks both against one table.
   matcher: [
-    "/((?!(?:sign-in|api/auth|api/health)(?:/|$)|_next/|favicon\\.ico$|api/notebooks/[^/]+/sources/upload$|(?!(?:api|notebooks)(?:/|$)).*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
+    "/((?!(?:sign-in|api/auth|api/health|api/e)(?:/|$)|_next/|favicon\\.ico$|api/notebooks/[^/]+/sources/upload$|(?!(?:api|notebooks)(?:/|$)).*\\.(?:png|jpe?g|svg|gif|webp|ico|css|js|map|txt|woff2?)$).*)",
   ],
 };

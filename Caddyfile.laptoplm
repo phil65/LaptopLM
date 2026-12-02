@@ -14,8 +14,8 @@ laptoplm.phil65.cloud {
 	request_body /api/auth/* {
 		max_size 16KiB
 	}
-	# The browser's error reports (the app's Sentry tunnel, src/lib/browser-observability.ts),
-	# which the app streams on to Rustrak: an error, a session or a page load's trace,
+	# The browser's error reports, which the app forwards to Rustrak (src/app/api/e, which
+	# caps them too: src/lib/sentry-tunnel.ts): an error, a session or a page load's spans,
 	# well below Sentry's own 1 MiB per event.
 	# With and without the trailing slash, as the tunnel takes it.
 	@sentry_tunnel path /api/e /api/e/

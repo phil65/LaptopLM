@@ -24,12 +24,12 @@ export async function register() {
     // AI SDK's per call.
     integrations: [
       Sentry.vercelAIIntegration(aiIntegrationOptions(env)),
-      // The browser's envelopes (src/instrumentation-client.ts), answered ahead of Next.js
-      // and its proxy: forwarded only if their DSN is ours (an exact match), so the tunnel
-      // reaches no other host or project. On Bun, @sentry/bun's HTTP server integration
-      // (which the Bun build of @sentry/nextjs adds) wraps `next start`'s server and hands
-      // these requests to the tunnel; they get no span or session.
-      Sentry.serveTunnelIntegration({ path: TUNNEL_PATH }),
+      // The browser's envelopes (src/instrumentation-client.ts) come to TUNNEL_PATH, which
+      // our own route serves (src/app/api/e/route.ts: a body cap and no client IP, which
+      // Sentry's own handler would forward). Known here, so these requests get no span or
+      // session: on Bun, @sentry/bun's HTTP server integration (which the Bun build of
+      // @sentry/nextjs adds) wraps `next start`'s server and recognises them.
+      Sentry.serveTunnelIntegration({ path: TUNNEL_PATH, intercept: false }),
     ],
   });
   enabled = true;
