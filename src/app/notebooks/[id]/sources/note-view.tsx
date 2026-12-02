@@ -268,7 +268,16 @@ function ReadOnlyMenu({
 }
 
 // What made the note, and where its indexing is (from the polled list).
-function NoteMeta({ note, listed }: { note: NoteDetail; listed: NoteItem | undefined }) {
+function NoteMeta({
+  note,
+  listed,
+  text = note.markdown,
+}: {
+  note: NoteDetail;
+  listed: NoteItem | undefined;
+  // The editor's current text, which the loaded note doesn't follow.
+  text?: string;
+}) {
   const state = listed ? noteState(listed) : null;
   const label = noteKindLabel(note);
   return (
@@ -277,7 +286,7 @@ function NoteMeta({ note, listed }: { note: NoteDetail; listed: NoteItem | undef
         <NoteIcon note={note} className="size-3.5" />
         {note.kind === "studio" ? `${label} · Studio` : label}
         {/* An empty note has nothing to index (exploration F13). */}
-        {state === "indexing" && note.markdown.trim() !== "" && (
+        {state === "indexing" && text.trim() !== "" && (
           <>
             <span aria-hidden>·</span>
             <LoaderCircle className="size-3 animate-spin" aria-hidden />
@@ -553,7 +562,7 @@ function NoteEditor({
               onKeyDown={onTitleKeyDown}
               className="-mx-2 min-w-0 rounded-lg border border-transparent bg-transparent px-2 py-1 text-lg leading-snug font-semibold outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             />
-            <NoteMeta note={note} listed={listed} />
+            <NoteMeta note={note} listed={listed} text={markdown} />
           </header>
           <Tabs value={mode} onValueChange={setMode} className="min-w-0">
             <TabsList aria-label="Editor mode">

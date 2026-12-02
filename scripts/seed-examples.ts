@@ -117,14 +117,15 @@ try {
         const { started, refused } = await seedStudio(example, SEEDED_STUDIO_TYPES);
         // oxlint-disable-next-line no-await-in-loop -- as above
         const report = await seedReport(example, "briefing");
-        if (report === null) console.log("  studio: briefing doc written");
+        if (report === null) console.log("  studio: briefing doc ready");
         else refused.push(report);
         for (const reason of refused) {
           console.error(`  studio refused: ${reason}`);
           problems++;
         }
-        if (started.length > 0) {
-          console.log(`  studio: ${started.join(", ")} started`);
+        if (started.length > 0) console.log(`  studio: ${started.join(", ")} started`);
+        // A written briefing doc's note is indexed by the worker too.
+        if (started.length > 0 || report === null) {
           // oxlint-disable-next-line no-await-in-loop -- as above
           settled = await waitUntilSettled(example.id, { timeoutMs, log: deps.log });
         }

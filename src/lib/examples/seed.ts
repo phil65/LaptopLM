@@ -496,8 +496,8 @@ export async function seedReport(
   }
   // The stream writes the note as it goes; read to its end, the note is settled.
   await response.text();
-  const [written] = await getDb()
-    .select({ status: note.status })
+  const written = await getDb()
+    .select({ id: note.id, status: note.status })
     .from(note)
     .where(
       and(
@@ -506,7 +506,13 @@ export async function seedReport(
         eq(note.studioType, type),
       ),
     );
-  return written?.status === "ready" ? null : `${type}: the report couldn't be written`;
+  if (written.some((row) => row.status === "ready")) return null;
+  // Failed while streaming: gone again, visitors would see it and couldn't remove it.
+  for (const failed of written) {
+    // oxlint-disable-next-line no-await-in-loop -- one after another
+    await deleteNote(EXAMPLE_OWNER_ID, failed.id);
+  }
+  return `${type}: the report couldn't be written`;
 }
 
 /**

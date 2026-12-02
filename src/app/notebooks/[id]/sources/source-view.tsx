@@ -130,7 +130,7 @@ export function SourceView({
     return clearPassageHighlight;
   }, [target, settled, markdown]);
   const missing = target !== null && located?.target === target && !located.found;
-  const page = target ? pageDisplay(target.page, target.pageLabel) : null;
+  const page = target ? pageDisplay(target.page, target.pageLabel, target) : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

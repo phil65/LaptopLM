@@ -91,12 +91,26 @@ test("a mind map is made, drawn, folds, keeps a hostile label as text and asks t
         box.bottom <= frame.y + frame.height + 1,
     );
   };
+  // The view once its animations have ended; "Fit to view" then changes nothing.
+  const settledView = async () => {
+    await page.waitForTimeout(700);
+    return map.evaluate((svg) =>
+      svg.querySelector("g[transform]")?.getAttribute("transform"),
+    );
+  };
+  const fitted = async () => {
+    const view = await settledView();
+    await toolbar.getByRole("button", { name: "Fit to view" }).click();
+    return (await settledView()) === view;
+  };
   await toolbar.getByRole("button", { name: "Collapse all" }).click();
   await expect(node("0.0.0")).toHaveCount(0);
-  await expect.poll(inside).toBe(true);
+  expect(await fitted()).toBe(true);
+  expect(await inside()).toBe(true);
   await toolbar.getByRole("button", { name: "Expand all" }).click();
   await expect(node("0.0.0")).toContainText("Mock detail 1");
-  await expect.poll(inside).toBe(true);
+  expect(await fitted()).toBe(true);
+  expect(await inside()).toBe(true);
 
   // A click on a label asks the chat about it, in its branch's context.
   await node("0.0.0").locator("text").click();

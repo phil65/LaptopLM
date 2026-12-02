@@ -106,10 +106,14 @@ test("a quiz: a hint, a wrong and a right answer with their explanations, the sc
   await quiz.getByRole("button", { name: "Next question" }).click();
   await expect(quiz.getByText("Question 2 of 3")).toBeVisible();
   await expect(page.locator(":focus")).toContainText("Mock question 2");
+  // On a short window the feedback comes in below the fold: it's scrolled to
+  // (exploration F13).
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: 480 });
   await quiz.getByRole("button", { name: /Mock text 2$/ }).click();
   await expect(feedback).toContainText("Right!");
-  // Scrolled to as it comes (exploration F13).
-  await expect(feedback).toBeInViewport();
+  await expect(feedback).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize(viewport);
   await quiz.getByRole("button", { name: "Next question" }).click();
 
   // Question 3 with the keyboard: Tab to an option, Enter.

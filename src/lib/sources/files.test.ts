@@ -440,12 +440,15 @@ describe("upload", () => {
 
   describe("text files and damaged ones (exploration F13)", () => {
     test("a .txt or .md file is a text source", async () => {
-      for (const name of ["notes.txt", "README.md"]) {
+      for (const [name, text] of [
+        ["notes.txt", "# Notes\n\nPlain words."],
+        ["README.md", "# Notes\n\nPlain words."],
+        // Opening with HTML, as many READMEs and this repository's AGENTS.md do.
+        ["AGENTS.md", "<!-- BEGIN:rules -->\n# Rules"],
+        ["README.markdown", '<div align="center"><h1>Project</h1></div>\n\nText.'],
+      ] as const) {
         // oxlint-disable-next-line no-await-in-loop -- one upload after another
-        const { source } = await uploaded(
-          name,
-          encoder.encode("# Notes\n\nPlain words."),
-        );
+        const { source } = await uploaded(name, encoder.encode(text));
         expect(source).toMatchObject({ kind: "file", contentType: "text/plain" });
       }
     });

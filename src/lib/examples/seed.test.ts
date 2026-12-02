@@ -8,6 +8,9 @@ import { snapshot } from "../../../test/examples";
 import { storageRoots, stored } from "../../../test/studio-outputs";
 import { createTestUser } from "../../../test/users";
 
+import { simulateReadableStream } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+
 import { createAi } from "@/lib/ai";
 import { mockEmbedding, mockModels } from "@/lib/ai/mock";
 import { getDb, schema } from "@/lib/db";
@@ -490,6 +493,48 @@ describe("seedReport (exploration F1)", () => {
         startOffset: 0,
         endOffset: text.length,
       });
+    // Refused by the model while streaming: the failed note goes again.
+    const models = mockModels();
+    const refusing = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "text-start" as const, id: "t" },
+            { type: "text-delta" as const, id: "t", delta: "No." },
+            { type: "text-end" as const, id: "t" },
+            {
+              type: "finish" as const,
+              finishReason: { unified: "content-filter" as const, raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: 1,
+                  noCache: 1,
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                },
+                outputTokens: { total: 1, text: 1, reasoning: undefined },
+              },
+            },
+          ],
+        }),
+      }),
+    });
+    const refused = createAi({
+      ...models,
+      language: { ...models.language, generate: refusing },
+    }).streamGenerate;
+    expect(await seedReport(example, "briefing", { streamGenerate: refused })).toContain(
+      "couldn't be written",
+    );
+    expect(
+      await getDb()
+        .select()
+        .from(schema.note)
+        .where(
+          and(eq(schema.note.notebookId, example.id), eq(schema.note.kind, "studio")),
+        ),
+    ).toEqual([]);
+
     expect(await seedReport(example, "briefing", deps)).toBeNull();
     const notes = await getDb()
       .select({ studioType: schema.note.studioType, status: schema.note.status })

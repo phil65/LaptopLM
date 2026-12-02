@@ -17,7 +17,13 @@ async function notebook(): Promise<string> {
   return (await createNotebook(userId)).id;
 }
 
-type ChunkInput = { text: string; page?: number; pageLabel?: string };
+type ChunkInput = {
+  text: string;
+  page?: number;
+  pageLabel?: string;
+  endPage?: number;
+  endPageLabel?: string;
+};
 
 async function addSource(
   notebookId: string,
@@ -45,6 +51,8 @@ async function addSource(
             endOffset: position * 100 + chunk.text.length,
             page: chunk.page ?? null,
             pageLabel: chunk.pageLabel ?? null,
+            endPage: chunk.endPage ?? chunk.page ?? null,
+            endPageLabel: chunk.endPageLabel ?? chunk.pageLabel ?? null,
           }))
           .toReversed(),
       );
@@ -85,7 +93,14 @@ beforeAll(async () => {
     },
     [
       { text: "Revenue rose to 4.7 million.", page: 3, pageLabel: "iii" },
-      { text: "Ingrid Okonkwo is the new CFO.", page: 4, pageLabel: "iv" },
+      {
+        text: "Ingrid Okonkwo is the new CFO.",
+        page: 4,
+        pageLabel: "iv",
+        // Runs onto the next page (exploration F5).
+        endPage: 5,
+        endPageLabel: "v",
+      },
     ],
     at(1),
   );
@@ -139,6 +154,8 @@ describe("buildStudioContext, chunks", () => {
         sourceTitle: "Annual report",
         page: 4,
         pageLabel: "iv",
+        endPage: 5,
+        endPageLabel: "v",
         passage: "Ingrid Okonkwo is the new CFO.",
       },
       {

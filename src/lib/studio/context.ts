@@ -289,6 +289,8 @@ async function readChunks(
       text: chunk.text,
       page: chunk.page,
       pageLabel: chunk.pageLabel,
+      endPage: chunk.endPage,
+      endPageLabel: chunk.endPageLabel,
     })
     .from(chunk)
     .where(
@@ -326,6 +328,11 @@ async function readChunks(
         pageLabel: piece.pageLabel,
         passage: piece.text,
       };
+      // Across a page break: cited as "pp. 21–22", as in the chat (exploration F5).
+      if (piece.page !== null && piece.endPage !== null && piece.endPage > piece.page) {
+        passage.endPage = piece.endPage;
+        passage.endPageLabel = piece.endPageLabel;
+      }
       if (!assembly.add(next, passage)) return null;
     }
   }

@@ -14,7 +14,7 @@ import type {
 
 import { MakeCopyButton, READ_ONLY_HINT } from "../make-copy-button";
 import { PANEL_CLASS, PanelHeader } from "../panel";
-import { retryLoad, selectionSummary } from "../sources/data";
+import { retryLoad, searchedCounts } from "../sources/data";
 import { useWorkspace } from "../sources/workspace";
 import {
   focusToggle,
@@ -90,9 +90,11 @@ function without<T>(set: ReadonlySet<T>, item: T): Set<T> {
 
 export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   const { notebookId, readOnly, data: panel, mutate: reloadPanel } = useWorkspace();
-  const { ready, selected } = selectionSummary(panel);
-  // An example's outputs are shown, not made (the server refuses it).
-  const enabled = !readOnly && ready > 0 && selected > 0;
+  // What an output is made from: the ticked and ready sources, and notes ticked on
+  // purpose (the server reads the same). An example's outputs are shown, not made (the
+  // server refuses it).
+  const searched = searchedCounts(panel);
+  const enabled = !readOnly && searched.sources + searched.notes > 0;
 
   // A number, not SWR's function form (as the sources panel's, ../sources/workspace.tsx):
   // a changed number restarts SWR's timer after polling had stopped.

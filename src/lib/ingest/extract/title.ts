@@ -84,7 +84,8 @@ export function earlyTitle(markdown: string): string | null {
   for (const [index, block] of blocks.entries()) {
     const label = TITLE_LABEL.exec(block.text);
     if (!label) continue;
-    const rest = label[1]!.trim();
+    // `**Title: A study**`: the closing mark of the label's bold.
+    const rest = label[1]!.replace(/(?:\*\*|__)$/, "").trim();
     const next = blocks[index + 1];
     const title =
       rest !== ""
@@ -99,8 +100,10 @@ export function earlyTitle(markdown: string): string | null {
     if (!block.heading || AFFILIATION.test(block.text)) continue;
     const accepted = documentTitle(withContinuation(blocks, index, block.text));
     if (accepted) return accepted;
-    // "Abstract", "Contents": past the title page, the next heading is a section's.
-    if (documentTitle(block.text) === null) return null;
+    // "Abstract", "Contents": past the title page, the next heading is a section's. A year
+    // or a "Slide 1" above the title is skipped like an affiliation.
+    if (SECTION_TITLE.test(block.text.replaceAll(/^[*_`]+|[*_`]+$/g, "").trim()))
+      return null;
   }
   return null;
 }

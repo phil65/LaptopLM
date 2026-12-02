@@ -20,7 +20,13 @@ import {
   requireNotebook,
   requireReadableNotebook,
 } from "@/lib/notebooks/access";
-import { fileSource, sniffFile, type SniffedType, type SniffResult } from "@/lib/sniff";
+import {
+  CONTENT_TYPES,
+  fileSource,
+  sniffFile,
+  type SniffedType,
+  type SniffResult,
+} from "@/lib/sniff";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
@@ -75,9 +81,15 @@ export function uploadType(
   if (result.ok) {
     if (UPLOAD_TYPES.has(result.type))
       return { ok: true, contentType: result.contentType };
-    // Markdown too is read as text (its Markdown is kept): one type for extraction.
-    if (result.type === "text" && TEXT_EXTENSIONS.has(extension)) {
-      return { ok: true, contentType: result.contentType };
+    // Markdown too is read as text (its Markdown is kept): one type for extraction. One
+    // that opens with HTML (a README's `<div align="center">`, a comment) sniffs as HTML;
+    // under a text file's name it's text too (sanitized as every source, served as an
+    // attachment with nosniff).
+    if (
+      (result.type === "text" || result.type === "html") &&
+      TEXT_EXTENSIONS.has(extension)
+    ) {
+      return { ok: true, contentType: CONTENT_TYPES.text };
     }
   } else if (result.reason !== "unknown-type") {
     // It says why (a zip bomb unpacks to too much, a .jar isn't Office).

@@ -24,6 +24,9 @@ describe("a converted document's title from its first page (exploration F7)", ()
     expect(earlyTitle("**Title:** A study of lighthouses\n\nBody")).toBe(
       "A study of lighthouses",
     );
+    expect(earlyTitle("**Title: A study of lighthouses**\n\nBody")).toBe(
+      "A study of lighthouses",
+    );
   });
 
   test("affiliations and the kind of thesis are skipped; a cut heading takes its next line", () => {
@@ -56,6 +59,11 @@ describe("a converted document's title from its first page (exploration F7)", ()
   test("past the title page, nothing: a section heading isn't a title", () => {
     expect(earlyTitle("## Abstract\n\nText.\n\n## 2 Related Work\n\nMore.")).toBeNull();
     expect(earlyTitle("Just text.\n\nMore text.")).toBeNull();
+    // A year or a slide number above the title is passed over.
+    expect(earlyTitle("## 2025\n\n## Annual Sustainability Report\n\nBody")).toBe(
+      "Annual Sustainability Report",
+    );
+    expect(earlyTitle("## Slide 1\n\n## Q4 Revenue Review")).toBe("Q4 Revenue Review");
     // Page-break markers between the lines don't count as text.
     expect(earlyTitle("<!-- docler:page_break 1 -->\n## A Title of One's Own")).toBe(
       "A Title of One's Own",

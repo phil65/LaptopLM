@@ -42,3 +42,21 @@ test("a malformed event opens nothing; optional fields are null", () => {
   );
   expect(got).toEqual([{ sourceId: "s1", passage: "x", page: null, pageLabel: null }]);
 });
+
+test("a passage across a page break keeps its last page (exploration F5)", () => {
+  const events = new EventTarget();
+  const got: PassageTarget[] = [];
+  onOpenSource((target) => got.push(target), events);
+  openSourceAt(
+    {
+      sourceId: "s1",
+      passage: "x",
+      page: 29,
+      pageLabel: "21",
+      endPage: 30,
+      endPageLabel: "22",
+    },
+    events,
+  );
+  expect(got[0]).toMatchObject({ endPage: 30, endPageLabel: "22" });
+});

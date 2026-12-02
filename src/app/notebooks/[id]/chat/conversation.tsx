@@ -126,7 +126,7 @@ function SearchSteps({ steps }: { steps: SearchStep[] }) {
         {steps.map((step) => (
           <li key={step.id} className="grid grid-cols-1 gap-1">
             <p className="flex items-baseline justify-between gap-3">
-              <span className="min-w-0 break-words">“{step.query}”</span>
+              <span className="min-w-0 break-words">{searchQueries([step.query])}</span>
               <span className="shrink-0 text-xs text-muted-foreground">
                 {stepLabel(step)}
               </span>

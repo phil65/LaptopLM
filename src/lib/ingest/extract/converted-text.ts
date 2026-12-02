@@ -22,7 +22,8 @@ const ACCENTS: Record<string, { combining: string; letters: string }> = {
   "¸": { combining: "̧", letters: "cstCST" },
   "˘": { combining: "̆", letters: "agAG" },
 };
-const ACCENT_BEFORE_LETTER = /([¨´ˆ˜ˇ˚¸˘])([A-Za-z])/g;
+// A dotless i under its accent (\'\i: "F´ısica") is the i with it.
+const ACCENT_BEFORE_LETTER = /([¨´ˆ˜ˇ˚¸˘])([A-Za-zı])/g;
 // A dotless i under an accent ("Fı́sica"): the accent is the dot's place.
 const DOTLESS_I = /ı(?=[̀-ͯ])/g;
 
@@ -33,7 +34,8 @@ export function cleanConvertedText(markdown: string): string {
     .replaceAll(PLACEHOLDER_LINE, "")
     .replaceAll(ACCENT_BEFORE_LETTER, (match, accent: string, letter: string) => {
       const known = ACCENTS[accent];
-      return known?.letters.includes(letter) ? `${letter}${known.combining}` : match;
+      const base = letter === "ı" ? "i" : letter;
+      return known?.letters.includes(base) ? `${base}${known.combining}` : match;
     })
     .replaceAll(DOTLESS_I, "i")
     .normalize("NFC")

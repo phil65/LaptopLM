@@ -80,7 +80,8 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await expect(html).toHaveClass(/\bdark\b/);
   await page.reload();
   await expect(html).toHaveClass(/\bdark\b/);
-  await page.getByRole("button", { name: "Guest" }).click();
+  // The theme's class comes from next-themes' script, before React hydrates the menu.
+  await clickWhenHydrated(page.getByRole("button", { name: "Guest" }));
   await page.getByRole("menuitemradio", { name: "System" }).click();
   await expect(html).not.toHaveClass(/\bdark\b/);
 

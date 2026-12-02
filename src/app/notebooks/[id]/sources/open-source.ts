@@ -17,6 +17,9 @@ export type PassageTarget = {
   pageLabel?: string | null;
   /** The physical PDF page, where the source has pages. */
   page?: number | null;
+  /** Where the passage ends, when that's a later page (a "pp. 21–22" citation). */
+  endPage?: number;
+  endPageLabel?: string | null;
 };
 
 export const OPEN_SOURCE_EVENT = "laptoplm:open-source";
@@ -24,14 +27,22 @@ export const OPEN_SOURCE_EVENT = "laptoplm:open-source";
 // Whatever dispatched the event, only a well-formed target opens anything.
 function asTarget(detail: unknown): PassageTarget | null {
   if (typeof detail !== "object" || detail === null) return null;
-  const { sourceId, passage, pageLabel, page } = detail as Record<string, unknown>;
+  const { sourceId, passage, pageLabel, page, endPage, endPageLabel } = detail as Record<
+    string,
+    unknown
+  >;
   if (typeof sourceId !== "string" || typeof passage !== "string") return null;
-  return {
+  const target: PassageTarget = {
     sourceId,
     passage,
     pageLabel: typeof pageLabel === "string" ? pageLabel : null,
     page: typeof page === "number" && Number.isInteger(page) ? page : null,
   };
+  if (typeof endPage === "number" && Number.isInteger(endPage)) {
+    target.endPage = endPage;
+    target.endPageLabel = typeof endPageLabel === "string" ? endPageLabel : null;
+  }
+  return target;
 }
 
 /** Opens the source's view in the sources panel, scrolled to the highlighted passage. */

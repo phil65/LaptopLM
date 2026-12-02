@@ -100,7 +100,16 @@ export function CitationChip({ citation }: { citation: ChipCitation }) {
             // The source shows the passage now; the card would cover the answer.
             clicked.current = true;
             setOpen(false);
-            openSourceAt({ sourceId, passage, page, pageLabel });
+            openSourceAt({
+              sourceId,
+              passage,
+              page,
+              pageLabel,
+              ...(citation.endPage !== undefined && {
+                endPage: citation.endPage,
+                endPageLabel: citation.endPageLabel,
+              }),
+            });
           }}
         >
           {n}

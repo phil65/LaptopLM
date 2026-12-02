@@ -15,6 +15,9 @@ describe("a converted document's leftovers (exploration F8)", () => {
       "Prof. Dr. Jöran Beel, Universität, café",
     );
     expect(cleanConvertedText("Facultad de Fı́sica")).toBe("Facultad de Física");
+    expect(cleanConvertedText("Facultad de F´ısica, na¨ıve")).toBe(
+      "Facultad de Física, naïve",
+    );
     // Alone, or before a non-letter, an accent is kept.
     expect(cleanConvertedText("a ´ b, ¨1")).toBe("a ´ b, ¨1");
     // The acute as an apostrophe: no accent on an s or a t.
