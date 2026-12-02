@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import type { ChatCitation } from "@/lib/db/schema";
 
-import { resolveStudioCitations, withoutDefinitions } from "./citations";
+import { withoutDefinitions } from "@/lib/chat/citations";
+
+import { resolveStudioCitations } from "./citations";
 
 function passage(n: number, page: number | null = null): ChatCitation {
   return {
@@ -17,49 +19,13 @@ function passage(n: number, page: number | null = null): ChatCitation {
 
 const PASSAGES = [passage(1, 3), passage(2), passage(3)];
 
-describe("withoutDefinitions", () => {
-  test("removes reference definitions, with their line", () => {
-    expect(withoutDefinitions("Text [1].\n\n[1]: https://evil.example/?q=x\n")).toBe(
-      "Text [1].\n\n",
-    );
-  });
-
-  test("removes definitions with titles, angle brackets, indents and in quotes", () => {
-    const text = [
-      "Intro.",
-      "",
-      '[a]: https://a.example "Title"',
-      "   [b]: <https://b.example>",
-      "[c]:",
-      "  https://c.example",
-      "  'title on its own line'",
-      "",
-      "> [d]: https://d.example",
-      "",
-      "End.",
-    ].join("\n");
-    const result = withoutDefinitions(text);
-    expect(result).not.toContain("example");
-    expect(result).toContain("Intro.");
-    expect(result).toContain("End.");
-  });
-
-  test("keeps text that only looks like a definition", () => {
-    const code = "```ts\n[1]: https://kept.example\n```\n";
-    expect(withoutDefinitions(code)).toBe(code);
-    const inline = "A paragraph\n[1]: continues the paragraph, not a definition";
-    expect(withoutDefinitions(inline)).toBe(inline);
-    expect(withoutDefinitions("No brackets at all")).toBe("No brackets at all");
-  });
-});
-
 describe("resolveStudioCitations", () => {
   test("keeps markers of known passages and drops invented ones", () => {
     const { text, citations } = resolveStudioCitations(
       "Revenue rose [1]. Costs fell [7]. Both [2, 9].",
       PASSAGES,
     );
-    expect(text).toBe("Revenue rose [1]. Costs fell . Both [2].");
+    expect(text).toBe("Revenue rose [1]. Costs fell. Both [2].");
     expect(citations).toEqual([passage(1, 3), passage(2)]);
   });
 
@@ -115,7 +81,7 @@ describe("resolveStudioCitations", () => {
 
   test("no passages: every marker goes", () => {
     expect(resolveStudioCitations("A [1] B [2]", [])).toEqual({
-      text: "A  B ",
+      text: "A B",
       citations: [],
     });
   });

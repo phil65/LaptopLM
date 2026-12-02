@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { ChatCitation } from "@/lib/db/schema";
 
-import { resolveCitations } from "./citations";
+import { resolveCitations, withoutDefinitions } from "./citations";
 
 const passages = new Map<number, ChatCitation>(
   [1, 2, 3].map((n) => [
@@ -143,5 +143,54 @@ describe("escapes and spacing (review 2.4)", () => {
   test("an invalid marker before a valid one keeps the space (#5)", () => {
     expect(resolve("The limit is ten [99][1].").text).toBe("The limit is ten [1].");
     expect(resolve("Ten [1][99][2] and [99][98].").text).toBe("Ten [1][2] and.");
+  });
+});
+
+describe("withoutDefinitions", () => {
+  // From the studio's tests (task 3.3), which shared this.
+  test("titles on their own line, multi-line definitions, quotes", () => {
+    const text = [
+      "Intro.",
+      "",
+      '[a]: https://a.example "Title"',
+      "   [b]: <https://b.example>",
+      "[c]:",
+      "  https://c.example",
+      "  'title on its own line'",
+      "",
+      "> [d]: https://d.example",
+      "",
+      "End.",
+    ].join("\n");
+    const result = withoutDefinitions(text);
+    expect(result).not.toContain("example");
+    expect(result).toContain("Intro.");
+    expect(result).toContain("End.");
+  });
+
+  test("keeps text that only looks like a definition", () => {
+    const code = "```ts\n[1]: https://kept.example\n```\n";
+    expect(withoutDefinitions(code)).toBe(code);
+    const inline = "A paragraph\n[1]: continues the paragraph, not a definition";
+    expect(withoutDefinitions(inline)).toBe(inline);
+    expect(withoutDefinitions("No brackets at all")).toBe("No brackets at all");
+  });
+});
+
+describe("hostile nesting", () => {
+  test("nested invented markers go layer by layer; valid ones keep their citation", () => {
+    expect(resolve("A [1[99[99[99[99[99]]]]]] B")).toEqual({
+      text: "A [1] B",
+      citations: [passages.get(1)!],
+    });
+    expect(resolve("Body [1].\n\n[x[99]]: https://evil.example").text).toBe("Body [1].");
+  });
+
+  test("deeper than the passes: no bracket syntax is left, nothing is cited", () => {
+    const deep = `${"[99".repeat(40)}${"]".repeat(40)}: https://evil.example\n\nText [1].`;
+    const { text, citations } = resolve(deep);
+    expect(text).not.toContain("[");
+    expect(withoutDefinitions(text)).toBe(text);
+    expect(citations).toEqual([]);
   });
 });

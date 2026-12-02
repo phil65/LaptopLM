@@ -88,9 +88,8 @@ export function withoutDefinitions(markdown: string): string {
     if (definitions.length === 0) return text;
     text = cut(text, definitions);
   }
-  // Not reachable with real input; still, an answer that keeps producing definitions is
-  // no answer to show.
-  return "";
+  // Only hostile text gets here: every `]:` escaped, no definition survives that.
+  return text.replaceAll("]:", "]\\:");
 }
 
 /**
@@ -121,7 +120,10 @@ export function resolveCitations(
     }
     text = resolved.text;
   }
-  return { text: "", citations: [] };
+  // Only hostile text gets here (markers nested deeper than the passes, each removing one
+  // layer): every `[` becomes a character reference, which renders as `[` and opens no
+  // link, definition or marker; nothing is cited.
+  return { text: text.replaceAll("[", "&#91;").trimEnd(), citations: [] };
 }
 
 // One pass over the plain text the reader sees: text nodes outside code (code nodes have
