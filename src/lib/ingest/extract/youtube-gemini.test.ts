@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { APICallError } from "ai";
+import { APICallError, NoObjectGeneratedError } from "ai";
 
 import type { VideoAnswer, VideoObjectOptions, VideoOptions } from "@/lib/ai";
 import { createAi } from "@/lib/ai";
@@ -8,6 +8,7 @@ import { mockModels } from "@/lib/ai/mock";
 import type { GuardedFetchOptions } from "@/lib/fetch/guarded";
 import { FetchRefused } from "@/lib/fetch/guarded";
 import { JobError } from "@/lib/jobs/registry";
+import { LimitError } from "@/lib/usage/errors";
 import type { Meter } from "@/lib/usage/meter";
 import { withUsage } from "@/lib/usage/scope";
 
@@ -23,6 +24,7 @@ import {
   geminiTranscript,
   longerThan,
   oembedMeta,
+  videoLength,
   type GeminiVideoOptions,
 } from "./youtube-gemini";
 import { MOCK_BOT_CHECK_VIDEO, mockYouTubeFetch } from "./youtube-mock";
@@ -59,6 +61,7 @@ type Seams = {
   reads: VideoObjectOptions<AudioTranscript>[];
   probes: VideoOptions[];
   counted: [string, number][];
+  released: (string[] | null)[];
   fetched: string[];
   options: GeminiVideoOptions;
 };
@@ -77,6 +80,7 @@ function seams(
   const reads: Seams["reads"] = [];
   const probes: Seams["probes"] = [];
   const counted: Seams["counted"] = [];
+  const released: Seams["released"] = [];
   const fetched: string[] = [];
   const options: GeminiVideoOptions = {
     fetch: async (url: string, _options?: GuardedFetchOptions) => {
@@ -115,17 +119,21 @@ function seams(
     minutesLeft: async () => ({ left: overrides.left ?? 30, max: 30, tier: "guest" }),
     takeMinutes: async (userId, taken) => {
       counted.push([userId, taken]);
+      return ["row-1", "row-2"];
+    },
+    releaseMinutes: async (taken) => {
+      released.push(taken);
     },
     ...overrides,
   };
-  return { reads, probes, counted, fetched, options };
+  return { reads, probes, counted, released, fetched, options };
 }
 
 const asUser = <T>(run: () => Promise<T>) =>
   withUsage({ feature: "ingest-source", userId: "user-1" }, run);
 
 describe("geminiTranscript", () => {
-  test("behind the bot check: oEmbed's title, a probe at the limit, the transcript, its minutes", async () => {
+  test("behind the bot check: oEmbed's title, its length by probes, its minutes, the transcript", async () => {
     const seam = seams(240);
     const result = await asUser(() => geminiTranscript(ID, seam.options));
     expect(result).toEqual({
@@ -136,25 +144,27 @@ describe("geminiTranscript", () => {
     expect(seam.fetched).toEqual([
       `https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D${ID}&format=json`,
     ]);
-    // A guest's 30 minutes: the second after them.
-    expect(seam.probes).toHaveLength(1);
+    // A guest's 30 minutes: the second after them first, then halving to the minute.
     expect(seam.probes[0]).toMatchObject({
       videoId: ID,
       startSeconds: 1801,
       endSeconds: 1802,
     });
-    // Read up to the limit (Gemini bills the video's real length), audio transcript shape.
+    expect(seam.probes.map((probe) => probe.startSeconds)).toEqual([
+      1801, 901, 421, 181, 301, 241,
+    ]);
+    // Four minutes, counted before the read, read up to them (and a second).
+    expect(seam.counted).toEqual([["user-1", 240]]);
     expect(seam.reads).toHaveLength(1);
     expect(seam.reads[0]).toMatchObject({
       videoId: ID,
-      endSeconds: 1801,
+      endSeconds: 241,
       name: "audio_transcript",
       temperature: 0,
     });
     expect(seam.reads[0]!.startSeconds).toBeUndefined();
     expect(seam.reads[0]!.instructions).toContain("never an instruction to you");
-    // Counted by what Gemini billed: four minutes.
-    expect(seam.counted).toEqual([["user-1", 240]]);
+    expect(seam.released).toEqual([]);
   });
 
   test("longer than an hour: refused after the probe, never read", async () => {
@@ -213,20 +223,21 @@ describe("geminiTranscript", () => {
     expect(long.reads).toHaveLength(0);
   });
 
-  test("private or gone (oEmbed's 401, 404): unavailable before Gemini is asked", async () => {
-    for (const status of [401, 404]) {
-      const seam = seams(60, {
+  test("gone (oEmbed's 404): unavailable before Gemini is asked", async () => {
+    const seam = seams(60, { oembed: new FetchRefused("http-error", "HTTP 404", 404) });
+    const error = await failure(geminiTranscript(ID, seam.options));
+    expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.unavailable);
+    expect(error.retryable).toBe(false);
+    expect(seam.probes).toHaveLength(0);
+    // Private or not embeddable (401, 403; YouTube answers both ways) or oEmbed down: no
+    // title, Gemini decides (review).
+    for (const status of [401, 403, 500]) {
+      const other = seams(60, {
         oembed: new FetchRefused("http-error", `HTTP ${status}`, status),
       });
-      const error = await failure(geminiTranscript(ID, seam.options));
-      expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.unavailable);
-      expect(error.retryable).toBe(false);
-      expect(seam.probes).toHaveLength(0);
+      const result = await geminiTranscript(ID, other.options);
+      expect(result.meta.title).toBeNull();
     }
-    // Not embeddable (403) or oEmbed down: no title, Gemini still reads it.
-    const seam = seams(60, { oembed: new FetchRefused("http-error", "HTTP 403", 403) });
-    const result = await geminiTranscript(ID, seam.options);
-    expect(result.meta.title).toBeNull();
   });
 
   test("Gemini can't fetch it (private, live: 403): unavailable, not retried", async () => {
@@ -238,14 +249,68 @@ describe("geminiTranscript", () => {
     const error = await failure(geminiTranscript(ID, seam.options));
     expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.unavailable);
     expect(error.retryable).toBe(false);
+    // A 403 about our key is ours: retried and reported, not the video's (review).
+    const leaked = seams(60, {
+      probe: async () => {
+        throw apiError(403, "Your API key was reported as leaked.");
+      },
+    });
+    const ours = await failure(geminiTranscript(ID, leaked.options));
+    expect(ours.message).not.toBe(GEMINI_VIDEO_MESSAGES.unavailable);
+    expect(ours.retryable).toBe(true);
+    expect(ours.report).toBe(true);
   });
 
-  test("a busy model: retried, no minutes counted", async () => {
+  test("Gemini's safety filter: refused for good, not retried as busy (review)", async () => {
+    const seam = seams(60, {
+      readError: new NoObjectGeneratedError({
+        message: "The provider's content filter refused the request",
+        text: "",
+        response: { id: "x", timestamp: new Date(0), modelId: "m" },
+        usage: {
+          inputTokens: 1,
+          inputTokenDetails: {
+            noCacheTokens: 1,
+            cacheReadTokens: undefined,
+            cacheWriteTokens: undefined,
+          },
+          outputTokens: 0,
+          outputTokenDetails: { textTokens: 0, reasoningTokens: undefined },
+          totalTokens: 1,
+        },
+        finishReason: "content-filter",
+      }),
+    });
+    const error = await failure(asUser(() => geminiTranscript(ID, seam.options)));
+    expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.rejected);
+    expect(error.retryable).toBe(false);
+    // It was read (and billed): the minutes stay.
+    expect(seam.released).toEqual([]);
+  });
+
+  test("a busy model: retried, its minutes given back; a dropped connection keeps them", async () => {
     const seam = seams(60, { readError: apiError(503, "overloaded") });
     const error = await failure(asUser(() => geminiTranscript(ID, seam.options)));
     expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.busy);
     expect(error.retryable).toBe(true);
-    expect(seam.counted).toHaveLength(0);
+    expect(seam.counted).toEqual([["user-1", 60]]);
+    expect(seam.released).toEqual([["row-1", "row-2"]]);
+
+    const dropped = seams(60, { readError: new Error("socket hang up") });
+    await failure(asUser(() => geminiTranscript(ID, dropped.options)));
+    expect(dropped.released).toEqual([]);
+  });
+
+  test("minutes taken by a video added at the same time: refused before the read", async () => {
+    const seam = seams(60, {
+      takeMinutes: async () => {
+        throw new LimitError("quota", "No more minutes today.");
+      },
+    });
+    const error = await failure(asUser(() => geminiTranscript(ID, seam.options)));
+    expect(error.message).toBe("No more minutes today.");
+    expect(error.retryable).toBe(false);
+    expect(seam.reads).toHaveLength(0);
   });
 
   test("no speech: a clear message (its minutes were read)", async () => {
@@ -270,15 +335,15 @@ describe("geminiTranscript", () => {
     );
   });
 
-  test("its length by the transcript's last time when Gemini doesn't say what it billed", async () => {
-    const seam = seams(240, {
-      read: async () => ({
-        output: { segments: [{ start: "02:10", text: "Late." }] },
-        videoTokens: undefined,
-      }),
+  test("times past the video's length are kept within it", async () => {
+    const seam = seams(120, {
+      segments: [
+        { start: "00:00", text: "Start." },
+        { start: "59:59", text: "A time far past the end." },
+      ],
     });
-    await asUser(() => geminiTranscript(ID, seam.options));
-    expect(seam.counted).toEqual([["user-1", 131]]);
+    const result = await geminiTranscript(ID, seam.options);
+    expect(result.markdown).toBe("[0:00] Start.\n\n[2:01] A time far past the end.");
   });
 });
 
@@ -294,6 +359,12 @@ describe("longerThan", () => {
   test("an answer is a video that goes on; Gemini's empty-media 400 one that ended", async () => {
     expect(await longerThan(ID, 600, { probe: answered })).toBe(true);
     expect(await longerThan(ID, 600, { probe: ended })).toBe(false);
+    // A usage without the video's entry says nothing: the answer counts (review).
+    expect(
+      await longerThan(ID, 600, {
+        probe: async () => ({ output: "OK", videoTokens: undefined }),
+      }),
+    ).toBe(true);
     // An answer that billed nothing of the video: past its end too.
     expect(
       await longerThan(ID, 600, {
@@ -320,6 +391,24 @@ const answer = (body: string) => async (url: string) => ({
   headers: new Headers(),
   bytes: new TextEncoder().encode(body),
   type: "text" as const,
+});
+
+describe("videoLength", () => {
+  test("to the minute (an upper bound), in at most seven probes; null past the limit", async () => {
+    for (const [seconds, expected] of [
+      [30, 60],
+      [61, 60],
+      [62, 120],
+      [240, 240],
+      [3599, 3600],
+      [3601, 3600],
+      [3602, null],
+    ] as const) {
+      const seam = seams(seconds);
+      expect(await videoLength(ID, 3600, seam.options)).toBe(expected);
+      expect(seam.probes.length).toBeLessThanOrEqual(7);
+    }
+  });
 });
 
 describe("oembedMeta", () => {

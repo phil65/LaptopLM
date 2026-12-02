@@ -29,6 +29,7 @@ import {
   createAi,
   createModels,
   openRouterModelId,
+  videoTokensOf,
   WebSearchUnavailableError,
   type Models,
 } from "./index";
@@ -1397,6 +1398,11 @@ function geminiStub(requests: { url: string; body: Record<string, unknown> }[]) 
   }) as typeof fetch;
 }
 
+// Gemini's provider metadata with a prompt's token details.
+const usage = (details: unknown) => ({
+  google: { usageMetadata: { promptTokensDetails: details } },
+});
+
 describe("a YouTube video, read by Gemini", () => {
   test("its watch URL only, clipped, its audio at low resolution, Gemini directly with OpenRouter", async () => {
     const requests: { url: string; body: Record<string, unknown> }[] = [];
@@ -1463,6 +1469,21 @@ describe("a YouTube video, read by Gemini", () => {
     expect(calls[0]!.estimate).toBeGreaterThan((120 * 32 * 0.3 + 2048 * 2.5) / 1e6);
     expect(calls[0]!.settled).toMatchObject({ inputTokens: 3079, outputTokens: 785 });
     expect(calls[0]!.settled!.cost).toBeCloseTo((3079 * 0.3 + 785 * 2.5) / 1e6, 10);
+  });
+
+  test("the video's tokens: its VIDEO and AUDIO entries; none of them is unknown (review)", () => {
+    expect(
+      videoTokensOf(
+        usage([
+          { modality: "VIDEO", tokenCount: 3001 },
+          { modality: "TEXT", tokenCount: 78 },
+        ]),
+      ),
+    ).toBe(3001);
+    expect(videoTokensOf(usage([{ modality: "VIDEO", tokenCount: 0 }]))).toBe(0);
+    expect(videoTokensOf(usage([{ modality: "TEXT", tokenCount: 80 }]))).toBeUndefined();
+    expect(videoTokensOf(usage([]))).toBeUndefined();
+    expect(videoTokensOf(undefined)).toBeUndefined();
   });
 
   test("anything but a video ID is refused before a request", async () => {

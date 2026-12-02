@@ -338,6 +338,27 @@ describe("transcribeAudio", () => {
     expect(kept).toEqual([[]]);
   });
 
+  test("every piece refused by the budget at once: every minute back (review)", async () => {
+    const released: string[][] = [];
+    const model = transcriber(() => {
+      throw new LimitError("budget", "The demo's daily budget is used up.");
+    });
+    await failure(
+      withUsage({ feature: "ingest-source", userId: "user-1" }, () =>
+        transcribeAudio(fixture("tone.mp3"), "mp3", {
+          generate: model.generate,
+          pieceSeconds: 0.25,
+          takeMinutes: async () => ["row-1", "row-2"],
+          releaseMinutes: async (taken) => {
+            released.push(taken ?? []);
+          },
+        }),
+      ),
+    );
+    expect(model.calls.length).toBeGreaterThan(1);
+    expect(released).toEqual([["row-1", "row-2"]]);
+  });
+
   test("minutesReached: the reached pieces' minutes, rounded as they were taken", () => {
     expect(minutesReached(0, 5)).toBe(0);
     expect(minutesReached(0.5, 5)).toBe(1);

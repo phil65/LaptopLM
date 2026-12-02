@@ -216,10 +216,12 @@ A job per source:
      YouTube's oEmbed endpoint (no bot check there). The length limits of an
      audio upload apply: at most an hour, and the user's daily audio minutes;
      YouTube gives no length behind its bot check, so Gemini is asked about
-     the one second at the limit first (it refuses a clip past the video's
-     end), and the transcription is clipped there. The minutes are counted
-     by what Gemini billed for the video. Private, removed, age-restricted and
-     live videos fail with "This video can't be read (…)".
+     single seconds of it first (it refuses a clip past the video's end):
+     the second after the limit, then halving to the minute, at most seven
+     probes of about $0.00005. The minutes are counted before the read (given
+     back if it fails unbilled), the transcription is clipped at the length.
+     Private, removed, age-restricted and live videos fail with "This video
+     can't be read (…)".
    - Audio uploads (task 8.3, `src/lib/ingest/extract/audio.ts`): MP3, M4A,
      WAV, OGG, WebM, at most an hour (ffprobe, then the decoded length);
      ffmpeg decodes to MP3 pieces of ten minutes, the fast model transcribes

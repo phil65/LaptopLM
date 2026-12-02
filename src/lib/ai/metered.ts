@@ -278,9 +278,12 @@ export function failedSettlement(error: unknown, estimate: number): Settlement {
  * may have been billed.
  */
 export function unbilled(error: unknown): boolean {
+  // The SDK's retries: unbilled only if every attempt was (review: a dropped connection
+  // before a refusal may have been billed).
+  if (RetryError.isInstance(error))
+    return error.errors.every((attempt) => unbilled(attempt));
   if (findLimitError(error)) return true;
-  const cause = RetryError.isInstance(error) ? error.lastError : error;
-  return failedSettlement(cause, 1).cost === 0;
+  return failedSettlement(error, 1).cost === 0;
 }
 
 function bodyCode(data: unknown): number | undefined {

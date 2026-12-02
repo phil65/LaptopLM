@@ -534,6 +534,19 @@ describe("estimates and settlements", () => {
         }),
       ),
     ).toBe(true);
+    // A retry after a dropped connection (maybe billed) isn't unbilled (review).
+    expect(
+      unbilled(
+        new RetryError({
+          message: "x",
+          reason: "maxRetriesExceeded",
+          errors: [
+            new Error("socket hang up"),
+            new LimitError("budget", MESSAGES.budget),
+          ],
+        }),
+      ),
+    ).toBe(false);
     expect(unbilled(new DOMException("Aborted", "AbortError"))).toBe(false);
     expect(unbilled(new Error("socket hang up"))).toBe(false);
   });

@@ -232,15 +232,16 @@ export function videoTokensOf(metadata: unknown): number | undefined {
       { google?: { usageMetadata?: { promptTokensDetails?: unknown } } } | undefined
   )?.google?.usageMetadata?.promptTokensDetails;
   if (!Array.isArray(details)) return undefined;
-  let tokens = 0;
+  let tokens: number | undefined;
   for (const detail of details as { modality?: unknown; tokenCount?: unknown }[]) {
     if (
       (detail?.modality === "VIDEO" || detail?.modality === "AUDIO") &&
       typeof detail.tokenCount === "number"
     ) {
-      tokens += detail.tokenCount;
+      tokens = (tokens ?? 0) + detail.tokenCount;
     }
   }
+  // No entry for the video: unknown, not none (review).
   return tokens;
 }
 

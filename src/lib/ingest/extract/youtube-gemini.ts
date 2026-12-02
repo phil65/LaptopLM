@@ -1,20 +1,24 @@
 import "server-only";
 
-import { APICallError, RetryError } from "ai";
+import { APICallError, NoObjectGeneratedError, RetryError } from "ai";
 import { z } from "zod";
 
 import type { VideoAnswer, VideoObjectOptions, VideoOptions } from "@/lib/ai";
 import { readVideo, readVideoText, unbilled } from "@/lib/ai";
 import { JobError } from "@/lib/jobs/registry";
-import { LimitError, MESSAGES as LIMIT_MESSAGES } from "@/lib/usage/errors";
-import { audioMinutesLeft, takeAudioMinutes, withSignInHint } from "@/lib/usage/limits";
-import { YOUTUBE_AUDIO_TOKENS_PER_SECOND } from "@/lib/usage/prices";
+import { findLimitError } from "@/lib/usage/errors";
+import {
+  audioMinutesLeft,
+  releaseQuota,
+  takeAudioMinutes,
+  withSignInHint,
+} from "@/lib/usage/limits";
 import { captureScope } from "@/lib/usage/scope";
 import { youtubeWatchUrl } from "@/lib/youtube";
 
 import { modelFailure } from "../model-failure";
 import { transcriptMarkdown } from "../transcript";
-import { MAX_AUDIO_SECONDS, piecesCues } from "./audio";
+import { MAX_AUDIO_SECONDS, MAX_SEGMENTS, PIECE_SECONDS, piecesCues } from "./audio";
 import {
   AUDIO_TRANSCRIPT_OUTPUT_NAME,
   audioTranscriptSchema,
@@ -33,23 +37,24 @@ import type { CaptionsUnreadable, YouTubeTranscript } from "./youtube";
 // docs/reviews/2026-12-02-youtube-gemini.md). The caption path stays first: it's free.
 //
 // 1. Title and channel from YouTube's oEmbed endpoint (no bot check there), or from the
-//    player's answer when it played; oEmbed's 401 and 404 (private, removed) end it here.
+//    player's answer when it played; oEmbed's 404 (no such video) ends it here.
 // 2. The length, as for an audio upload: at most an hour, and at most what's left of the
 //    user's daily minutes of audio. YouTube says nothing of it behind the bot check, so
-//    Gemini is asked about the one second at that limit (a "probe", about $0.00005):
-//    Gemini refuses a clip that starts past the video's end with 400 (empty media,
-//    measured); an answer means the video is longer, and it fails before it's read.
-// 3. The transcription: the video clipped at the limit (Gemini bills the clip only; the
+//    Gemini is asked about single seconds of the video ("probes", about $0.00005 each):
+//    it refuses a clip that starts past the video's end with 400 (empty media, measured)
+//    and answers one within it. The second after the limit first (an answer: too long,
+//    refused before it's read), then halving to the minute: at most seven probes.
+// 3. The minutes counted (src/lib/usage/limits.ts), before the read, as an audio upload's:
+//    concurrent videos can't share them twice. Given back when the read failed unbilled
+//    (an error status, the budget); kept when it may have been billed.
+// 4. The transcription: the video clipped at its length (Gemini bills the clip only; the
 //    estimate counts its seconds), one call, the answer in the audio transcript's shape
 //    and its times on the same clock (./audio.ts' piecesCues).
-// 4. The minutes, counted once it's read, by what Gemini billed for the video (25 tokens
-//    a second): the probe checked them before, so only a video added at the same time
-//    can have taken some meanwhile, and a call that failed counts none (what it may have
-//    cost stays in the budget, as for any model call).
 //
 // The URL Gemini gets is built from the checked video ID alone (src/lib/ai's readVideo).
 // What's said in the video is untrusted: the instructions say so, the answer is only a
-// transcript in the schema, its text cleaned as the captions' is (../transcript.ts).
+// transcript in the schema, its text cleaned as the captions' is (../transcript.ts), its
+// times kept within the video's length.
 
 export const GEMINI_VIDEO_MESSAGES = {
   unavailable:
@@ -99,11 +104,12 @@ export type GeminiVideoOptions = {
   ) => Promise<VideoAnswer<AudioTranscript>>;
   probe?: (options: VideoOptions) => Promise<VideoAnswer<string>>;
   minutesLeft?: typeof audioMinutesLeft;
-  takeMinutes?: (userId: string, seconds: number) => Promise<unknown>;
+  takeMinutes?: (userId: string, seconds: number) => Promise<string[] | null>;
+  releaseMinutes?: (taken: string[] | null) => Promise<void>;
   maxSeconds?: number;
 };
 
-/** The video's title and channel from YouTube's oEmbed endpoint; private or gone: fails. */
+/** The video's title and channel from YouTube's oEmbed endpoint; one that's gone fails. */
 export async function oembedMeta(
   videoId: string,
   fetch: Fetcher,
@@ -119,9 +125,10 @@ export async function oembedMeta(
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     const status = (error as { status?: unknown }).status;
-    // 401: private; 404 (and 400): no such video. 403 is a video that can't be embedded,
-    // which Gemini may still read.
-    if (status === 401 || status === 404 || status === 400) {
+    // 404 (and 400): no such video. 401 and 403 are private videos and those that can't
+    // be embedded (review: YouTube answers both ways), which Gemini may still read: it
+    // decides.
+    if (status === 404 || status === 400) {
       throw new ExtractionError(GEMINI_VIDEO_MESSAGES.unavailable, { cause: error });
     }
     console.warn(`YouTube's oEmbed for ${videoId} failed`, error);
@@ -143,9 +150,17 @@ function apiError(error: unknown): APICallError | undefined {
   return APICallError.isInstance(cause) ? cause : undefined;
 }
 
-// Gemini's 403 for a video it can't fetch: private, removed, a live stream (measured).
+// Gemini's 403 for a video it can't fetch: private, removed, a live stream (measured:
+// "The caller does not have permission"). Its 403s about the key, the project or billing
+// are ours (review): retried and reported as any provider refusal.
+const OUR_403 =
+  /api[ _-]?key|leak|billing|service_disabled|has not been used|consumer|project/i;
+
 function isUnreadableVideo(error: unknown): boolean {
-  return apiError(error)?.statusCode === 403;
+  const api = apiError(error);
+  return (
+    api?.statusCode === 403 && !OUR_403.test(`${api.message} ${api.responseBody ?? ""}`)
+  );
 }
 
 // Gemini's 400 for a clip that starts past the video's end (measured: "Unable to process
@@ -160,7 +175,15 @@ function isPastTheEnd(error: unknown): boolean {
 
 function failure(error: unknown, signal: AbortSignal, timeout: AbortSignal): unknown {
   if (isUnreadableVideo(error)) {
+    console.warn("Gemini can't fetch the video", apiError(error)?.message);
     return new ExtractionError(GEMINI_VIDEO_MESSAGES.unavailable, { cause: error });
+  }
+  // Gemini's safety filter refused it: the same video is refused again (review).
+  if (
+    NoObjectGeneratedError.isInstance(error) &&
+    error.finishReason === "content-filter"
+  ) {
+    return new ExtractionError(GEMINI_VIDEO_MESSAGES.rejected, { cause: error });
   }
   if (timeout.aborted && !signal.aborted) {
     return new ExtractionError(GEMINI_VIDEO_MESSAGES.timeout, {
@@ -196,7 +219,7 @@ export async function longerThan(
       abortSignal,
     });
     // An answer is about the video going on there, unless Gemini says it billed nothing
-    // of the video for it.
+    // of the video for it (a usage without the video's entry says nothing).
     return answer.videoTokens !== 0;
   } catch (error) {
     if (signal.aborted) throw signal.reason;
@@ -212,6 +235,29 @@ function overMinutes(max: number, left: number, tier: "guest" | "user"): JobErro
       ? `You've used today's ${max} minutes of audio.`
       : `This video is longer than what's left of the ${max} minutes of audio you can add a day (${left} ${left === 1 ? "minute" : "minutes"}).`;
   return new JobError(withSignInHint(message, tier), { retryable: false });
+}
+
+/**
+ * The video's length in whole minutes, as seconds (an upper bound within a minute), when
+ * it's at most `limit` seconds; null when it's longer. Gemini's probes: the second after
+ * the limit, then halving.
+ */
+export async function videoLength(
+  videoId: string,
+  limit: number,
+  options: Pick<GeminiVideoOptions, "signal" | "probe"> = {},
+): Promise<number | null> {
+  let high = Math.max(1, Math.ceil(limit / 60));
+  // A second's slack after each minute, as for an audio upload's encoder padding.
+  if (await longerThan(videoId, high * 60 + 1, options)) return null;
+  let low = 0;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    // oxlint-disable-next-line no-await-in-loop -- each probe halves what's left
+    if (await longerThan(videoId, middle * 60 + 1, options)) low = middle;
+    else high = middle;
+  }
+  return high * 60;
 }
 
 /** The video's transcript as Markdown with times, read by Gemini, with its title. */
@@ -241,12 +287,27 @@ export async function geminiTranscript(
       ? overMinutes(minutes.max, minutes.left, minutes.tier)
       : new ExtractionError(GEMINI_VIDEO_MESSAGES.tooLong);
   // A second's slack, as for an audio upload's encoder padding.
+  let seconds: number | null;
   if (known?.seconds != null) {
-    if (known.seconds > limit + 1) throw tooLong();
-  } else if (await longerThan(videoId, limit + 1, options)) {
-    throw tooLong();
+    seconds = known.seconds > limit + 1 ? null : known.seconds;
+  } else {
+    seconds = await videoLength(videoId, limit, options);
   }
-  const end = (known?.seconds ?? limit) + 1;
+  if (seconds === null) throw tooLong();
+  const end = seconds + 1;
+
+  // Counted before it's read, as an audio upload's minutes.
+  let taken: string[] | null = null;
+  if (userId) {
+    try {
+      taken = await (options.takeMinutes ?? takeAudioMinutes)(userId, seconds);
+    } catch (error) {
+      const refused = findLimitError(error);
+      if (refused)
+        throw new JobError(refused.message, { retryable: false, cause: error });
+      throw error;
+    }
+  }
 
   const timeout = AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS);
   const own = signal ?? new AbortController().signal;
@@ -268,30 +329,22 @@ export async function geminiTranscript(
       abortSignal,
     });
   } catch (error) {
-    if (own.aborted) throw own.reason;
-    if (!unbilled(error)) {
-      console.warn(
-        `Reading YouTube video ${videoId} failed after it may have been billed`,
-      );
+    // Not read, and not billed: the minutes weren't used. One that may have been billed
+    // keeps them, as its cost stays in the budget.
+    if (unbilled(error)) {
+      await (options.releaseMinutes ?? releaseQuota)(taken).catch((release: unknown) => {
+        console.warn("Could not release the video's minutes", release);
+      });
     }
+    if (own.aborted) throw own.reason;
     throw failure(error, own, timeout);
   }
-  const cues = piecesCues({ start: 0, end }, answer.output);
-
-  // Its length by what Gemini billed for it; by the transcript's last time without that.
-  const seconds =
-    answer.videoTokens === undefined
-      ? (cues.at(-1)?.start ?? 0) + 1
-      : Math.min(end, answer.videoTokens / YOUTUBE_AUDIO_TOKENS_PER_SECOND);
-  if (userId) {
-    try {
-      await (options.takeMinutes ?? countMinutes)(userId, seconds);
-    } catch (error) {
-      // The account went away meanwhile (a guest who signed in): nothing to count on.
-      console.warn(`Could not count the minutes of YouTube video ${videoId}`, error);
-    }
-  }
-
+  // Times within the video's length; as many segments as its ten-minute pieces would have.
+  const cues = piecesCues(
+    { start: 0, end },
+    answer.output,
+    Math.ceil(end / PIECE_SECONDS) * MAX_SEGMENTS,
+  );
   const markdown = transcriptMarkdown(cues);
   if (markdown === "") throw new ExtractionError(GEMINI_VIDEO_MESSAGES.silent);
   const result: RawMeta = {
@@ -301,14 +354,4 @@ export async function geminiTranscript(
     language: null,
   };
   return { markdown, meta: result, finalUrl: youtubeWatchUrl(videoId) };
-}
-
-// Counted whatever is left: the probe checked the minutes before the video was read.
-function countMinutes(userId: string, seconds: number): Promise<unknown> {
-  return takeAudioMinutes(userId, Math.max(1, seconds), {
-    max: Number.POSITIVE_INFINITY,
-  }).catch((error: unknown) => {
-    if (error instanceof LimitError && error.message === LIMIT_MESSAGES.gone) return null;
-    throw error;
-  });
 }

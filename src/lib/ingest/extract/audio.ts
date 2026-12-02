@@ -68,6 +68,8 @@ export const MAX_AUDIO_SECONDS = 60 * 60;
 // A piece the model transcribes in one answer: ten minutes are some 1,500 words, well
 // inside its output limit.
 export const PIECE_SECONDS = 600;
+// A piece's segments at most (piecesCues).
+export const MAX_SEGMENTS = 1000;
 // Pieces at a time: an hour's six are two rounds.
 const CONCURRENCY = 3;
 // For the probe; the decode of an hour takes some seconds (measured: 25 s of WAV in
@@ -77,7 +79,6 @@ const DECODE_TIMEOUT_MS = 180_000;
 export const PIECE_TIMEOUT_MS = 180_000;
 // What ffmpeg and ffprobe may use: decoding audio needs a few megabytes.
 const MAX_DECODER_RSS = 512 * 1024 * 1024;
-const MAX_SEGMENTS = 1000;
 const MAX_SEGMENT_CHARS = 4000;
 // A piece's transcript: 1,500 words of JSON, with room.
 const MAX_OUTPUT_TOKENS = 16_384;
@@ -319,12 +320,14 @@ export async function decodeAudio(
 export function piecesCues(
   piece: Pick<Piece, "start" | "end">,
   answer: AudioTranscript,
+  // A YouTube video is one answer for up to an hour (./youtube-gemini.ts): more.
+  maxSegments = MAX_SEGMENTS,
 ): Cue[] {
   const length = piece.end - piece.start;
   let last = 0;
   // The schema can't bound the answer (./audio-transcript.ts): a ten-minute piece is some
   // hundred segments of a sentence or a few, far more is a model stuck in a loop.
-  return answer.segments.slice(0, MAX_SEGMENTS).flatMap((segment) => {
+  return answer.segments.slice(0, maxSegments).flatMap((segment) => {
     const parsed = parseTimestamp(segment.start.slice(0, 16));
     const offset = Math.min(Math.max(parsed ?? last, last), length);
     last = offset;
@@ -335,7 +338,8 @@ export function piecesCues(
 
 // Runs `work` on each item, at most `limit` at once, the results in the items' order. The
 // first failure aborts the signal `work` gets (the pieces in flight stop) and starts no
-// more.
+// more; it's thrown once every lane has stopped, so what the others did is known by then
+// (review: the minutes given back are counted from it).
 async function inBatches<T, R>(
   items: readonly T[],
   limit: number,
@@ -358,15 +362,23 @@ async function inBatches<T, R>(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  const lanes = await Promise.allSettled(
+    Array.from({ length: Math.min(limit, items.length) }, lane),
+  );
   signal?.throwIfAborted();
+  if (failed.signal.aborted) throw failed.signal.reason;
+  const rejected = lanes.find((settled) => settled.status === "rejected");
+  if (rejected) throw rejected.reason;
   return results;
 }
 
+// `unsent`: told when the piece's call cost nothing (refused with an error status or by
+// the budget), by its own error, as the meter settles it.
 async function transcribePiece(
   piece: Piece,
   generate: GenerateTranscript,
   signal: AbortSignal,
+  unsent: () => void,
 ): Promise<Cue[]> {
   const timeout = AbortSignal.timeout(PIECE_TIMEOUT_MS);
   const abortSignal = AbortSignal.any([signal, timeout]);
@@ -391,6 +403,7 @@ async function transcribePiece(
     });
     return piecesCues(piece, answer);
   } catch (error) {
+    if (unbilled(error)) unsent();
     // The job's cancellation, or another piece's failure (whose error is the job's).
     if (signal.aborted) throw signal.reason;
     if (timeout.aborted) {
@@ -444,17 +457,9 @@ export async function transcribeAudio(
   let cues: Cue[];
   try {
     cues = (
-      await inBatches(pieces, CONCURRENCY, options.signal, async (piece, signal) => {
+      await inBatches(pieces, CONCURRENCY, options.signal, (piece, signal) => {
         reached.add(piece);
-        try {
-          return await transcribePiece(piece, generate, signal);
-        } catch (error) {
-          // Stopped for another piece's failure: it may have been billed. Refused itself
-          // with an error status (or by the budget): it wasn't.
-          const cause = error instanceof JobError ? error.cause : error;
-          if (!signal.aborted && unbilled(cause)) reached.delete(piece);
-          throw error;
-        }
+        return transcribePiece(piece, generate, signal, () => reached.delete(piece));
       })
     ).flat();
   } catch (error) {
