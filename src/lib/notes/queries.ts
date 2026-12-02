@@ -255,7 +255,8 @@ export async function createNote(
 
 /**
  * Saves one of the notebook's stored answers as a note: its text (sanitized: a model wrote
- * it) with its [n] markers, and its citations, which keep their passages.
+ * it) with its [n] markers, and its citations, which keep their passages. `messageId`:
+ * the answer's ID in the chat (useChat's, `client_id`), which is all the browser knows.
  */
 export async function saveAnswerAsNote(
   userId: string,
@@ -264,14 +265,14 @@ export async function saveAnswerAsNote(
   options: NoteLimits = {},
 ): Promise<schema.Note> {
   const owned = await requireNotebook(userId, notebookId);
-  const parsed = z.uuid().safeParse(messageId);
+  const parsed = z.string().min(1).max(64).safeParse(messageId);
   if (!parsed.success) throw new AnswerNotFoundError();
   const [message] = await getDb()
     .select({ text: chatMessage.text, citations: chatMessage.citations })
     .from(chatMessage)
     .where(
       and(
-        eq(chatMessage.id, parsed.data),
+        eq(chatMessage.clientId, parsed.data),
         eq(chatMessage.notebookId, owned.id),
         eq(chatMessage.role, "assistant"),
       ),

@@ -46,6 +46,10 @@ export default defineConfig({
       STORAGE_DIR: storageDir,
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: baseURL,
+      // The chat route calls the chat model in the app itself (the worker has its own
+      // mock, scripts/e2e.ts): mock models, and no key from .env.local.
+      AI_MOCK: "1",
+      GEMINI_API_KEY: "",
       // Never called: the test signs in as a guest.
       GITHUB_CLIENT_ID: "e2e",
       GITHUB_CLIENT_SECRET: "e2e",

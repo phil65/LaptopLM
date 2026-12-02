@@ -7,6 +7,8 @@ import { gfm } from "micromark-extension-gfm";
 
 import type { ChatCitation } from "@/lib/db/schema";
 
+import { CITATION_GROUP, CITATION_RUN, groupNumbers } from "./markers";
+
 // An answer's citation markers checked against the passages its searches returned (the
 // spec's Chat section). The chat route calls this per text part of a finished or stopped
 // answer, before the `data-citations` part is written and the answer stored.
@@ -18,12 +20,10 @@ import type { ChatCitation } from "@/lib/db/schema";
 
 export type ResolvedCitations = { text: string; citations: ChatCitation[] };
 
-// A run of adjacent markers (`[1]`, `[1, 2]`, `[1][2]`), with the spaces before it: an
-// invalid one goes, and the run's space with it only if nothing of the run is left
-// (review 2.4 #5). One line only. The chat's answer renderer (task 2.5) matches markers
-// with the same pattern (CITATION_RUN), so both see the same markers.
-export const CITATION_RUN = /([ \t]*)((?:\[\d+(?:[ \t]*,[ \t]*\d+)*\])+)/g;
-const GROUP = /\[([^\]]*)\]/g;
+// Markers come in runs (CITATION_RUN, ./markers.ts, which the chat's answer renderer
+// matches too): an invalid one goes, and the run's space with it only if nothing of the
+// run is left (review 2.4 #5).
+export { CITATION_RUN };
 
 // The `[` at `index` escaped (`\[`): an odd number of backslashes right before it.
 function escaped(source: string, index: number): boolean {
@@ -149,11 +149,8 @@ function resolveMarkers(
       CITATION_RUN,
       (run: string, space: string, groups: string, offset: number) => {
         if (escaped(source, offset + space.length)) return run;
-        const kept = [...groups.matchAll(GROUP)].flatMap((group) => {
-          const numbers = (group[1] ?? "")
-            .split(",")
-            .map((value) => Number(value.trim()))
-            .filter((n) => passages.has(n));
+        const kept = [...groups.matchAll(CITATION_GROUP)].flatMap((group) => {
+          const numbers = groupNumbers(group[1] ?? "").filter((n) => passages.has(n));
           for (const n of numbers) cited.add(n);
           return numbers.length === 0 ? [] : [`[${[...new Set(numbers)].join(", ")}]`];
         });

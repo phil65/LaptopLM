@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@ai-sdk/google": "4.0.129",
+    "@ai-sdk/react": "4.0.192",
     "@fastify/busboy": "3.2.6",
     "@mozilla/readability": "0.6.0",
     "@sentry/bun": "11.21.0",

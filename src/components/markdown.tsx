@@ -13,6 +13,9 @@ import { cn } from "@/lib/utils";
 //
 // No "use client": its only hook is useId, which server components have too, so both
 // kinds render it.
+//
+// The chat's answers render through the same pipeline with one extra step, the citation
+// chips (src/app/notebooks/[id]/chat/answer-markdown.tsx): hence the exports below.
 
 const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
@@ -72,7 +75,7 @@ export function safeImageSrc(url: string): string | null {
 // react-markdown calls this for every URL attribute (href, src, cite, …). Anything not
 // on an allowlist loses its attribute (null); the `a` and `img` components then render
 // text.
-const urlTransform: UrlTransform = (url, key, node) => {
+export const urlTransform: UrlTransform = (url, key, node) => {
   if (key === "href" && node.tagName === "a") return safeHref(url);
   if (key === "src" && node.tagName === "img") return safeImageSrc(url);
   return null;
@@ -80,7 +83,7 @@ const urlTransform: UrlTransform = (url, key, node) => {
 
 // What Markdown and GFM produce (footnotes: section, sup; task lists: input). Anything
 // else, e.g. from a plugin added later, is unwrapped to its content.
-const ALLOWED_ELEMENTS = [
+export const ALLOWED_ELEMENTS = [
   "a",
   "blockquote",
   "br",
@@ -150,7 +153,7 @@ function allowedClasses(tagName: string, className: unknown): string[] {
 // A rehype plugin (after remark-rehype, before react-markdown's own filters): the class
 // allowlist above, and the footnote heading's ID, which mdast-util-to-hast leaves
 // unprefixed (`footnote-label`), scoped to this block like the other footnote IDs.
-function scrub({ idPrefix }: { idPrefix: string }) {
+export function scrub({ idPrefix }: { idPrefix: string }) {
   const label = "footnote-label";
   function visit(node: HastNode) {
     if (node.type === "element" && node.tagName && node.properties) {
@@ -186,7 +189,7 @@ function styled<T extends keyof JSX.IntrinsicElements>(tag: T, classes: string) 
   };
 }
 
-const components: Components = {
+export const markdownComponents: Components = {
   a: ({ node: _node, href, className, children, ...props }: Props<"a">) => {
     // Refused by urlTransform: the text stays, the link goes.
     if (!href) return <span>{children}</span>;
@@ -264,7 +267,7 @@ export function Markdown({
         allowedElements={ALLOWED_ELEMENTS}
         unwrapDisallowed
         urlTransform={urlTransform}
-        components={components}
+        components={markdownComponents}
       >
         {children}
       </ReactMarkdown>

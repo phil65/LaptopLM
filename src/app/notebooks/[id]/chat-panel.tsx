@@ -1,42 +1,252 @@
 "use client";
 
-import { CornerDownRight, LoaderCircle, MessageSquare } from "lucide-react";
+// First: before the AI SDK creates its schemas (src/lib/zod-jitless.ts says why).
+import "@/lib/zod-jitless";
 
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
+import { CornerDownRight, LoaderCircle, MessageSquare, Trash2 } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { clearChatAction } from "@/app/actions/chat";
 import { Markdown } from "@/components/markdown";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { callAction } from "@/lib/call-action";
 
-import { isPending } from "./sources/data";
+import { ChatInput } from "./chat/chat-input";
+import { Answer, AnswerError, Question, Waiting } from "./chat/conversation";
+import {
+  chatErrorText,
+  chatRequestBody,
+  isFinished,
+  type ChatUIMessage,
+} from "./chat/messages";
+import { isPending, type PanelData } from "./sources/data";
 import { useWorkspace } from "./sources/workspace";
 
-// The middle column until M2 brings the chat: the notebook summary (model output, so
-// through <Markdown>) and the suggested questions, shown but not yet sent.
-export function ChatPanel() {
-  const { data } = useWorkspace();
-  const { notebook, sources } = data;
+// The middle column: the notebook summary (model output, so through <Markdown>), then the
+// conversation, the prompt box at the bottom. The server owns the conversation: the
+// page's first copy comes from the database (loadChat), and the transport sends only the
+// question being answered (src/lib/chat/answer.ts).
+
+// What an answer searches: ticked sources and notes that are ready (the route reads the
+// same at request time).
+function readyCount(data: PanelData): number {
+  const sources = data.sources.filter(
+    (source) => source.selected && source.status === "ready",
+  ).length;
+  const notes = data.notes.filter(
+    (note) => note.selected && note.indexStatus === "ready",
+  ).length;
+  return sources + notes;
+}
+
+function blockedHint(data: PanelData, count: number): string | null {
+  if (count > 0) return null;
+  if (data.sources.length === 0 && data.notes.length === 0) {
+    return "Add a source to ask about it.";
+  }
+  if (data.sources.some((source) => isPending(source.status))) {
+    return "Your sources are being read: ask once one is ready, or tick a ready one.";
+  }
+  return "Tick a ready source in the sources panel to ask about it.";
+}
+
+// Closer than this to the bottom, the view follows a streaming answer.
+const PINNED_PX = 80;
+
+export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[] }) {
+  const { notebookId, data } = useWorkspace();
+  const { notebook } = data;
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport<ChatUIMessage>({
+        api: `/api/notebooks/${notebookId}/chat`,
+        prepareSendMessagesRequest: ({ trigger, messages }) => ({
+          body: chatRequestBody(trigger, messages),
+        }),
+      }),
+    [notebookId],
+  );
+  const { messages, status, error, sendMessage, regenerate, stop, setMessages } =
+    useChat<ChatUIMessage>({
+      id: notebookId,
+      messages: initialMessages,
+      transport,
+      throttle: 50,
+    });
+  const busy = status === "submitted" || status === "streaming";
+  const count = readyCount(data);
+  const hint = blockedHint(data, count);
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element && pinned.current) element.scrollTop = element.scrollHeight;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- not read: after each change of the conversation, it scrolls to the end
+  }, [messages, status]);
+
+  function send(text: string): boolean {
+    const question = text.trim();
+    if (question === "" || busy || hint !== null) return false;
+    // An answer that failed half-way wasn't stored: a new question replaces it here too.
+    if (status === "error") {
+      setMessages((list) => {
+        const last = list.at(-1);
+        return last?.role === "assistant" && !isFinished(last) ? list.slice(0, -1) : list;
+      });
+    }
+    pinned.current = true;
+    void sendMessage({ text: question });
+    return true;
+  }
+
+  const last = messages.at(-1);
+  const thinking = status === "submitted" && last?.role !== "assistant";
 
   return (
     <section
       aria-label="Chat"
-      className="flex min-h-64 min-w-0 flex-col rounded-3xl border bg-card lg:min-h-0"
+      className="flex max-h-[85dvh] min-h-96 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
     >
-      <h2 className="border-b px-5 py-3 text-sm font-medium">Chat</h2>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid w-full max-w-2xl gap-6 px-5 py-6 sm:px-8">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b pr-2 pl-5">
+        <h2 className="text-sm font-medium">Chat</h2>
+        {messages.length > 0 && (
+          <ClearChat
+            notebookId={notebookId}
+            disabled={busy}
+            onCleared={() => setMessages([])}
+          />
+        )}
+      </div>
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          pinned.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight < PINNED_PX;
+        }}
+      >
+        <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-6 px-5 py-6 sm:px-8">
           <Summary
             status={notebook.summaryStatus}
             summary={notebook.summary}
-            hasSources={sources.length > 0}
-            reading={sources.some((source) => isPending(source.status))}
+            hasSources={data.sources.length > 0}
+            reading={data.sources.some((source) => isPending(source.status))}
           />
-          {notebook.summaryStatus === "ready" &&
+          {messages.length === 0 &&
+            notebook.summaryStatus === "ready" &&
             notebook.suggestedQuestions.length > 0 && (
-              <SuggestedQuestions questions={notebook.suggestedQuestions} />
+              <SuggestedQuestions
+                questions={notebook.suggestedQuestions}
+                disabled={busy || hint !== null}
+                onAsk={send}
+              />
             )}
+          {messages.length > 0 && (
+            <div className="grid grid-cols-1 gap-6" aria-label="Conversation" role="log">
+              {messages.map((message, index) =>
+                message.role === "user" ? (
+                  <Question key={message.id} message={message} />
+                ) : (
+                  <Answer
+                    key={message.id}
+                    message={message}
+                    writing={busy && index === messages.length - 1}
+                  />
+                ),
+              )}
+              {thinking && <Waiting label="Searching your sources…" />}
+              {status === "error" && (
+                <AnswerError
+                  text={chatErrorText(error)}
+                  onRetry={() => {
+                    pinned.current = true;
+                    void regenerate();
+                  }}
+                />
+              )}
+            </div>
+          )}
         </div>
       </div>
+      <ChatInput
+        notebookId={notebookId}
+        sourceCount={count}
+        hint={hint}
+        busy={busy}
+        onSend={send}
+        onStop={() => void stop()}
+      />
     </section>
+  );
+}
+
+function ClearChat({
+  notebookId,
+  disabled,
+  onCleared,
+}: {
+  notebookId: string;
+  disabled: boolean;
+  onCleared: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  async function confirm() {
+    setClearing(true);
+    const result = await callAction(() => clearChatAction({ id: notebookId }));
+    setClearing(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    setOpen(false);
+    onCleared();
+  }
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="ml-auto rounded-full text-muted-foreground"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        <Trash2 aria-hidden />
+        Clear chat
+      </Button>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear the chat?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The questions and answers in this notebook are deleted. Saved notes stay.
+              This can't be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button variant="destructive" disabled={clearing} onClick={confirm}>
+              {clearing ? "Clearing…" : "Clear chat"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }
 
@@ -116,7 +326,15 @@ function Summary({
   );
 }
 
-function SuggestedQuestions({ questions }: { questions: string[] }) {
+function SuggestedQuestions({
+  questions,
+  disabled,
+  onAsk,
+}: {
+  questions: string[];
+  disabled: boolean;
+  onAsk: (question: string) => boolean;
+}) {
   return (
     <section aria-label="Suggested questions" className="grid gap-2">
       <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
@@ -125,24 +343,18 @@ function SuggestedQuestions({ questions }: { questions: string[] }) {
       <ul className="grid gap-2 xl:grid-cols-3">
         {questions.map((question) => (
           <li key={question} className="flex">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                {/* aria-disabled, not disabled: a disabled button gets no hover or focus,
-                    so the tooltip would never show. */}
-                <button
-                  type="button"
-                  aria-disabled="true"
-                  className="flex w-full cursor-default items-start gap-2 rounded-2xl border bg-background p-3 text-left text-sm transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                >
-                  <CornerDownRight
-                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <span>{question}</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>Chat comes next</TooltipContent>
-            </Tooltip>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onAsk(question)}
+              className="flex w-full items-start gap-2 rounded-2xl border bg-background p-3 text-left text-sm transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <CornerDownRight
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span>{question}</span>
+            </button>
           </li>
         ))}
       </ul>

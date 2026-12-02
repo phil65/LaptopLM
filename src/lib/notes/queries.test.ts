@@ -272,11 +272,11 @@ describe("ownership", () => {
     await expect(getNote(user.id, "not-a-uuid")).rejects.toThrow(NoteNotFoundError);
     // Their answer, through their notebook or through mine.
     await expect(
-      saveAnswerAsNote(user.id, other.notebook.id, theirAnswer.id),
+      saveAnswerAsNote(user.id, other.notebook.id, theirAnswer.clientId),
     ).rejects.toThrow(NotFoundError);
-    await expect(saveAnswerAsNote(user.id, notebook.id, theirAnswer.id)).rejects.toThrow(
-      AnswerNotFoundError,
-    );
+    await expect(
+      saveAnswerAsNote(user.id, notebook.id, theirAnswer.clientId),
+    ).rejects.toThrow(AnswerNotFoundError);
     await expect(saveAnswerAsNote(user.id, notebook.id, "nope")).rejects.toThrow(
       AnswerNotFoundError,
     );
@@ -290,7 +290,7 @@ describe("saving an answer", () => {
   test("copies its text (sanitized) and citations; the index leaves the markers out", async () => {
     const { user, notebook } = await setup();
     const answer = await storedAnswer(notebook.id);
-    const note = await saveAnswerAsNote(user.id, notebook.id, answer.id);
+    const note = await saveAnswerAsNote(user.id, notebook.id, answer.clientId);
     expect(note.kind).toBe("saved_answer");
     expect(note.markdown).toBe(
       "Plates move [1]. See the map and [docs](https://example.com) [2].",
@@ -304,16 +304,26 @@ describe("saving an answer", () => {
     expect((await getNote(user.id, note.id)).citations).toEqual(answer.citations);
   });
 
+  test("found by its ID in the chat (useChat's), not by the row's", async () => {
+    const { user, notebook } = await setup();
+    const answer = await storedAnswer(notebook.id, { clientId: "nV3kQ9xLmP2aB7cD" });
+    const note = await saveAnswerAsNote(user.id, notebook.id, "nV3kQ9xLmP2aB7cD");
+    expect(note.citations).toEqual(answer.citations);
+    await expect(saveAnswerAsNote(user.id, notebook.id, answer.id)).rejects.toThrow(
+      AnswerNotFoundError,
+    );
+  });
+
   test("a question, or an answer without text, can't be saved", async () => {
     const { user, notebook } = await setup();
     const question = await storedAnswer(notebook.id, { role: "user", text: "Why?" });
-    await expect(saveAnswerAsNote(user.id, notebook.id, question.id)).rejects.toThrow(
-      AnswerNotFoundError,
-    );
+    await expect(
+      saveAnswerAsNote(user.id, notebook.id, question.clientId),
+    ).rejects.toThrow(AnswerNotFoundError);
     const stopped = await storedAnswer(notebook.id, { text: "  ", status: "stopped" });
-    await expect(saveAnswerAsNote(user.id, notebook.id, stopped.id)).rejects.toThrow(
-      NoteError,
-    );
+    await expect(
+      saveAnswerAsNote(user.id, notebook.id, stopped.clientId),
+    ).rejects.toThrow(NoteError);
   });
 });
 

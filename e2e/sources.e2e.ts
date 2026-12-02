@@ -24,7 +24,7 @@ function panels(page: Page) {
 test("a text source becomes ready, opens with its guide, and the notebook gets a summary", async ({
   page,
 }) => {
-  const notebookId = await guestNotebook(page);
+  await guestNotebook(page);
   const { sources, chat } = panels(page);
 
   await expect(sources.getByText("Saved sources appear here")).toBeVisible();
@@ -58,14 +58,12 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
     "The lithosphere is broken into plates",
   );
 
-  // A topic waits as the chat's draft until M2's input takes it.
+  // A topic becomes the chat input's draft, not sent.
   await topic.click();
   await expect(page.getByText("Saved for the chat")).toBeVisible();
-  const draft = await page.evaluate(
-    (id) => sessionStorage.getItem(`laptoplm:chat-draft:${id}`),
-    notebookId,
+  await expect(chat.getByRole("textbox", { name: "Ask about your sources" })).toHaveValue(
+    "Tell me about Mock topics 1",
   );
-  expect(draft).toBe("Tell me about Mock topics 1");
 
   await sources.getByRole("button", { name: "Back to sources" }).click();
   await expect(row).toBeVisible();
@@ -78,8 +76,6 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
   await expect(page.getByRole("textbox", { name: "Notebook title" })).toHaveValue(
     "Mock title",
   );
-  await question.hover();
-  await expect(page.getByRole("tooltip")).toContainText("Chat comes next");
 
   // The home card: the new title and the real count.
   await page.getByRole("link", { name: "Back to notebooks" }).click();

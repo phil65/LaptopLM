@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UserMenu } from "@/components/user-menu";
 import { requireUser } from "@/lib/auth/session";
+import { loadChat } from "@/lib/chat/queries";
 import { limitsEnv } from "@/lib/env";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { sourcesPanel } from "@/lib/sources/queries";
@@ -71,10 +72,27 @@ async function LoadedWorkspace({ params }: Props) {
           </>
         }
         sources={<SourcesPanel />}
-        chat={<ChatPanel />}
+        chat={
+          <Suspense fallback={<PanelSkeleton title="Chat" />}>
+            <LoadedChat userId={user.id} notebookId={notebook.id} />
+          </Suspense>
+        }
       />
     </NotebookWorkspace>
   );
+}
+
+// The conversation, from the database: its own boundary, so the sources panel doesn't
+// wait for it. The notebook was checked above; loadChat checks it again on its own.
+async function LoadedChat({
+  userId,
+  notebookId,
+}: {
+  userId: string;
+  notebookId: string;
+}) {
+  const messages = await loadChat(userId, notebookId);
+  return <ChatPanel initialMessages={messages} />;
 }
 
 // Desktop first: three columns from lg (sources and studio a quarter each); narrower,
