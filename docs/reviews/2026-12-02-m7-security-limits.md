@@ -53,7 +53,7 @@
 - Caddy: nothing from this group (the body-size limit is LIMITS-7's).
 - docler (its own repository): a concurrency limit and stopping a
   conversion whose client went away (a subprocess instead of a thread).
-- Migration `0012_deep_strong_guy.sql` (additive: `job.owner_id`,
+- Migration `0013_glorious_hairball.sql` (additive: `job.owner_id`,
   `job.claimed_at`, `usage.guest`, one index). Jobs queued before it have no
   owner: they go first, and their calls count as before.
 

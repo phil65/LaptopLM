@@ -109,12 +109,8 @@
           "name": "account_user_id_user_id_fk",
           "tableFrom": "account",
           "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -154,12 +150,8 @@
           "name": "chat_lock_notebook_id_notebook_id_fk",
           "tableFrom": "chat_lock",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -302,12 +294,8 @@
           "name": "chat_message_notebook_id_notebook_id_fk",
           "tableFrom": "chat_message",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -458,12 +446,8 @@
           "name": "chunk_source_id_source_id_fk",
           "tableFrom": "chunk",
           "tableTo": "source",
-          "columnsFrom": [
-            "source_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["source_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -471,12 +455,8 @@
           "name": "chunk_notebook_id_notebook_id_fk",
           "tableFrom": "chunk",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -804,12 +784,8 @@
           "name": "note_notebook_id_notebook_id_fk",
           "tableFrom": "note",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -817,12 +793,8 @@
           "name": "note_source_id_source_id_fk",
           "tableFrom": "note",
           "tableTo": "source",
-          "columnsFrom": [
-            "source_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["source_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -832,9 +804,7 @@
         "note_source_id_unique": {
           "name": "note_source_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "source_id"
-          ]
+          "columns": ["source_id"]
         }
       },
       "policies": {},
@@ -943,12 +913,8 @@
           "name": "notebook_owner_id_user_id_fk",
           "tableFrom": "notebook",
           "tableTo": "user",
-          "columnsFrom": [
-            "owner_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["owner_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1024,12 +990,8 @@
           "name": "quota_event_user_id_user_id_fk",
           "tableFrom": "quota_event",
           "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1076,9 +1038,7 @@
         "rate_limit_key_unique": {
           "name": "rate_limit_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "key"
-          ]
+          "columns": ["key"]
         }
       },
       "policies": {},
@@ -1160,12 +1120,8 @@
           "name": "session_user_id_user_id_fk",
           "tableFrom": "session",
           "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1175,9 +1131,7 @@
         "session_token_unique": {
           "name": "session_token_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "token"
-          ]
+          "columns": ["token"]
         }
       },
       "policies": {},
@@ -1383,12 +1337,8 @@
           "name": "source_notebook_id_notebook_id_fk",
           "tableFrom": "source",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1535,12 +1485,8 @@
           "name": "studio_output_notebook_id_notebook_id_fk",
           "tableFrom": "studio_output",
           "tableTo": "notebook",
-          "columnsFrom": [
-            "notebook_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["notebook_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1688,12 +1634,8 @@
           "name": "usage_user_id_user_id_fk",
           "tableFrom": "usage",
           "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1766,9 +1708,7 @@
         "user_email_unique": {
           "name": "user_email_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
+          "columns": ["email"]
         }
       },
       "policies": {},
@@ -1845,76 +1785,42 @@
     "public.chat_message_status": {
       "name": "chat_message_status",
       "schema": "public",
-      "values": [
-        "complete",
-        "stopped"
-      ]
+      "values": ["complete", "stopped"]
     },
     "public.chat_role": {
       "name": "chat_role",
       "schema": "public",
-      "values": [
-        "user",
-        "assistant"
-      ]
+      "values": ["user", "assistant"]
     },
     "public.job_status": {
       "name": "job_status",
       "schema": "public",
-      "values": [
-        "queued",
-        "running",
-        "done",
-        "failed"
-      ]
+      "values": ["queued", "running", "done", "failed"]
     },
     "public.note_kind": {
       "name": "note_kind",
       "schema": "public",
-      "values": [
-        "manual",
-        "saved_answer",
-        "studio"
-      ]
+      "values": ["manual", "saved_answer", "studio"]
     },
     "public.note_status": {
       "name": "note_status",
       "schema": "public",
-      "values": [
-        "streaming",
-        "ready",
-        "failed"
-      ]
+      "values": ["streaming", "ready", "failed"]
     },
     "public.source_kind": {
       "name": "source_kind",
       "schema": "public",
-      "values": [
-        "file",
-        "url",
-        "text",
-        "note"
-      ]
+      "values": ["file", "url", "text", "note"]
     },
     "public.source_status": {
       "name": "source_status",
       "schema": "public",
-      "values": [
-        "queued",
-        "processing",
-        "ready",
-        "failed"
-      ]
+      "values": ["queued", "processing", "ready", "failed"]
     },
     "public.studio_output_status": {
       "name": "studio_output_status",
       "schema": "public",
-      "values": [
-        "queued",
-        "running",
-        "ready",
-        "failed"
-      ]
+      "values": ["queued", "running", "ready", "failed"]
     },
     "public.studio_output_type": {
       "name": "studio_output_type",
@@ -1933,20 +1839,12 @@
     "public.summary_status": {
       "name": "summary_status",
       "schema": "public",
-      "values": [
-        "none",
-        "pending",
-        "ready",
-        "failed"
-      ]
+      "values": ["none", "pending", "ready", "failed"]
     },
     "public.usage_status": {
       "name": "usage_status",
       "schema": "public",
-      "values": [
-        "reserved",
-        "settled"
-      ]
+      "values": ["reserved", "settled"]
     }
   },
   "schemas": {},
