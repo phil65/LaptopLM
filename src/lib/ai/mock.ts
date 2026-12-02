@@ -10,6 +10,7 @@ import {
 } from "@/lib/chat/contract";
 import { pcmToWav, SAMPLE_RATE } from "@/lib/audio/join";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
+import { MIND_MAP_OUTPUT_NAME } from "@/lib/studio/mind-map-tree";
 
 import type { Models } from "./types";
 
@@ -223,8 +224,56 @@ function reportTurn(options: CallOptions, modelId: string): Turn | undefined {
   return undefined;
 }
 
+// The passages of a studio prompt, by the boundary its instructions announce: number and
+// text, in order.
+function promptPassages(options: CallOptions): { n: number; text: string }[] {
+  const system = options.prompt.find((message) => message.role === "system");
+  const boundary =
+    system?.role === "system" ? PASSAGE_TAG.exec(system.content)?.[1] : null;
+  if (!boundary) return [];
+  const block = new RegExp(
+    String.raw`<passage-${boundary}>\[(\d+)\][^\n]*\n([\s\S]*?)\n</passage-${boundary}>`,
+    "g",
+  );
+  return options.prompt.flatMap((message) =>
+    message.role === "user"
+      ? message.content.flatMap((part) =>
+          part.type === "text"
+            ? [...part.text.matchAll(block)].map((match) => ({
+                n: Number(match[1]),
+                text: match[2] ?? "",
+              }))
+            : [],
+        )
+      : [],
+  );
+}
+
+const MOCK_MIND_MAP_BRANCHES = 3;
+
+// A small mind map (src/lib/studio/mind-map.ts) from the prompt's passages: a branch per
+// passage (up to three) labelled with the passage's beginning, as it is, so a hostile
+// source's text reaches the viewer as a label; each with one detail. Both cite the passage.
+export function mockMindMap(passages: readonly { n: number; text: string }[]) {
+  const branches = passages.slice(0, MOCK_MIND_MAP_BRANCHES).map(({ n, text }) => ({
+    label: `Mock topic ${n}: ${text.split("\n")[0]!.slice(0, 50)}`,
+    passages: [n],
+    children: [{ label: `Mock detail ${n}`, passages: [n], children: [] }],
+  }));
+  return {
+    topic: "Mock mind map",
+    children:
+      branches.length > 0
+        ? branches
+        : [{ label: "Mock branch", passages: [], children: [] }],
+  };
+}
+
 function respond(options: CallOptions, modelId: string): Turn {
   const format = options.responseFormat;
+  if (format?.type === "json" && format.name === MIND_MAP_OUTPUT_NAME) {
+    return { type: "text", text: JSON.stringify(mockMindMap(promptPassages(options))) };
+  }
   if (format?.type === "json") {
     const value = format.schema ? mockValue(format.schema) : {};
     return { type: "text", text: JSON.stringify(value) };

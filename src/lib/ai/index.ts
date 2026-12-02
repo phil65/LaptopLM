@@ -64,6 +64,11 @@ export type GenerateOptions = Signal & {
   temperature?: number;
 };
 
+export type GenerateObjectOptions<T> = GenerateOptions & {
+  schema: z.ZodType<T>;
+  name?: string;
+};
+
 // What the chat route sets; the model is always the chat role's.
 export type StreamChatOptions<TOOLS extends ToolSet> = {
   instructions: string;
@@ -176,16 +181,15 @@ export function createAi(models: Models) {
     },
 
     // Output.object: the model answers in JSON for the schema, and the SDK validates it
-    // (NoObjectGeneratedError when it doesn't fit).
-    async generateObject<T>(
-      options: GenerateOptions & { schema: z.ZodType<T> },
-    ): Promise<T> {
-      const { model, schema, ...rest } = options;
+    // (NoObjectGeneratedError when it doesn't fit). `name` names the output for providers
+    // that use it as guidance (and for the mock, ./mock.ts).
+    async generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
+      const { model, schema, name, ...rest } = options;
       // M6: reserve the budget here, settle it with the result's usage.
       const result = await sdkGenerateText({
         ...rest,
         model: models.language[model],
-        output: Output.object({ schema }),
+        output: Output.object({ schema, name }),
       });
       return result.output;
     },
@@ -244,9 +248,7 @@ export function generateText(options: GenerateOptions): Promise<string> {
   return ai().generateText(options);
 }
 
-export function generateObject<T>(
-  options: GenerateOptions & { schema: z.ZodType<T> },
-): Promise<T> {
+export function generateObject<T>(options: GenerateObjectOptions<T>): Promise<T> {
   return ai().generateObject(options);
 }
 
