@@ -1,5 +1,6 @@
-// Errors and traces to Rustrak (Sentry protocol), server side only: the tracker is in the
-// owner's tailnet, browsers can't reach it. The app (src/instrumentation.ts) and the
+// Errors and traces to Rustrak (Sentry protocol), server side: the tracker is in the
+// owner's tailnet, browsers can't reach it (theirs come through the app's tunnel,
+// src/lib/browser-observability.ts). The app (src/instrumentation.ts) and the
 // worker (src/worker/index.ts) init their SDK with these options.
 import "server-only";
 

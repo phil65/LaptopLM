@@ -124,11 +124,10 @@ jobs:
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
       # The browser only: root installed Chromium's system packages once (install-deps).
       - run: bunx playwright install --only-shell chromium
-      # A step of its own, without any environment, as in the build job.
-      - run: bun run build
+      # Builds the app itself (playwright.config.ts): the build inlines the run's own
+      # browser DSN. The build job checks that it builds without any environment.
       - run: bun e2e
         env:
-          E2E_PREBUILT: "1"
           # Step level, as in the test job. scripts/e2e.ts creates and drops the run's own
           # database on this server and starts the app on a free port.
           DATABASE_URL: postgres://postgres:ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/laptoplm

@@ -2,20 +2,22 @@ import { randomBytes } from "node:crypto";
 
 import { defineConfig, devices } from "@playwright/test";
 
+import { e2eSentryDsn } from "./test/sentry-sink";
+
 // Set by scripts/e2e.ts (`bun e2e`), which creates the run's database and storage
 // directory around the run.
 const port = process.env.E2E_PORT;
 const databaseUrl = process.env.E2E_DATABASE_URL;
 const storageDir = process.env.E2E_STORAGE_DIR;
-if (!port || !databaseUrl || !storageDir) {
+const sentryPort = process.env.E2E_SENTRY_PORT;
+if (!port || !databaseUrl || !storageDir || !sentryPort) {
   throw new Error("Run the E2E tests with `bun e2e`: it creates their database first.");
 }
 const baseURL = `http://localhost:${port}`;
 
-// The production server. CI builds in a step of its own and sets E2E_PREBUILT; locally
-// every run builds, so it never tests a stale build.
-const start = `bun run start -p ${port}`;
-const command = process.env.E2E_PREBUILT ? start : `bun run build && ${start}`;
+// The production server, built for every run (so it never tests a stale build): the build
+// inlines the browser's DSN, which points at this run's envelope sink.
+const command = `bun run build && bun run start -p ${port}`;
 
 export default defineConfig({
   testDir: "e2e",
@@ -60,8 +62,12 @@ export default defineConfig({
       GUEST_REQUESTS_PER_MINUTE: "1000",
       // The mock web search proposes the E2E site's pages (scripts/e2e.ts).
       E2E_SITE_PORT: process.env.E2E_SITE_PORT ?? "",
-      SENTRY_DSN: "",
-      APP_COMMIT: "",
+      // The run's envelope sink (test/sentry-sink.ts), for the server and, inlined by the
+      // build, the browser: the server forwards only envelopes for its own DSN.
+      SENTRY_DSN: e2eSentryDsn(sentryPort),
+      NEXT_PUBLIC_SENTRY_DSN: e2eSentryDsn(sentryPort),
+      APP_COMMIT: "e2ec0de",
+      NEXT_PUBLIC_APP_COMMIT: "e2ec0de",
     },
   },
 });

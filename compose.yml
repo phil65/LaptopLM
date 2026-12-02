@@ -90,7 +90,14 @@ services:
 
   laptoplm-app:
     <<: *laptoplm
-    build: .
+    build:
+      context: .
+      # The browser's Sentry settings, inlined by the build (src/instrumentation-client.ts):
+      # from `.env` and deploy.sh's APP_COMMIT. Public in the pages anyway.
+      args:
+        NEXT_PUBLIC_SENTRY_DSN: ${SENTRY_DSN:-}
+        NEXT_PUBLIC_APP_COMMIT: ${APP_COMMIT:-}
+        NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_BROWSER_TRACES_SAMPLE_RATE:-}
     ports:
       # Caddy on the host proxies to it; nothing else may reach it.
       - "127.0.0.1:3100:3000"

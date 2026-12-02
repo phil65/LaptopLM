@@ -28,8 +28,10 @@ export const schemas = {
     GUEST_SIGNINS_PER_HOUR: z.coerce.number().int().positive().default(5),
   }),
   observability: z.object({
-    // Rustrak (Sentry protocol), server side only: http://<key>@rustrak:8080/<project> in
-    // the containers. Unset, nothing is reported (development, CI, tests).
+    // Rustrak (Sentry protocol): http://<key>@rustrak:8080/<project> in the containers.
+    // Unset, nothing is reported (development, CI, tests). The browser gets the same DSN
+    // at build time (NEXT_PUBLIC_SENTRY_DSN) and sends through the app's tunnel, which
+    // forwards only envelopes for this one.
     SENTRY_DSN: z.url({ protocol: /^https?$/ }).optional(),
     // The deployed git commit (deploy.sh), the events' release.
     APP_COMMIT: z

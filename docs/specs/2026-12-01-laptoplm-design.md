@@ -525,9 +525,13 @@ example takes the other's files.
   after it completed (`depends_on: condition: service_completed_successfully`).
 - `scripts/deploy.sh`: deploys a pinned, pushed commit of `main`: the image is built once, migrations run, then app and worker, and it waits until both are healthy.
   No backups: the deployment lives as long as the application does.
-- Errors and traces (server side) to the Rustrak instance on phil65.cloud
+- Errors and traces to the Rustrak instance on phil65.cloud
   (`http://rustrak:8080` over `rustrak_default`; its UI is tailnet-only),
-  project `laptoplm`. Model calls show as agent runs (OpenTelemetry GenAI spans
+  project `laptoplm`. The browser's errors, sessions and Web Vitals come through
+  the app: Sentry's tunnel at `/api/e` (`serveTunnelIntegration`, ahead of
+  Next.js) forwards only envelopes for the app's own DSN, which the build inlines
+  for the browser; Caddy caps their bodies at 1 MiB. No user, cookies, headers,
+  bodies, query strings, console messages or replay (`src/lib/browser-observability.ts`). Model calls show as agent runs (OpenTelemetry GenAI spans
   from Sentry's Vercel AI integration, named by feature: `chat`, `studio-<type>`,
   `ingest`, ...; the user's, notebook's and job's IDs); a chat answer and each
   job are one trace. Prompts and outputs stay out unless `AI_TRACE_CONTENT=on`

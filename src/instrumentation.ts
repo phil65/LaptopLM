@@ -1,16 +1,19 @@
 // Server-side errors and traces (src/lib/observability.ts): requests, and the model calls'
 // spans in them (Sentry's Vercel AI integration on the AI SDK's telemetry channel, the
-// options per call in src/lib/ai/telemetry.ts). Without SENTRY_DSN the SDK isn't even
-// loaded: development, CI and the build report nothing.
+// options per call in src/lib/ai/telemetry.ts). And the browser's events, which come
+// through this server (the tunnel below). Without SENTRY_DSN the SDK isn't even loaded:
+// development, CI and the build report nothing.
 import type { Instrumentation } from "next";
 
 let enabled = false;
 
 export async function register() {
-  // Only the Node.js server (`next start` on Bun): no edge routes, and no browser SDK.
+  // Only the Node.js server (`next start` on Bun): no edge routes. The browser's SDK is
+  // src/instrumentation-client.ts.
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const { observabilityEnv } = await import("@/lib/env");
   const { aiIntegrationOptions, sentryOptions } = await import("@/lib/observability");
+  const { TUNNEL_PATH } = await import("@/lib/browser-observability");
   const env = observabilityEnv();
   const options = sentryOptions(env);
   if (!options) return;
@@ -19,7 +22,15 @@ export async function register() {
     ...options,
     // A default with tracing on; here for its recording options, which outrank the
     // AI SDK's per call.
-    integrations: [Sentry.vercelAIIntegration(aiIntegrationOptions(env))],
+    integrations: [
+      Sentry.vercelAIIntegration(aiIntegrationOptions(env)),
+      // The browser's envelopes (src/instrumentation-client.ts), answered ahead of Next.js
+      // and its proxy: forwarded only if their DSN is ours (an exact match), so the tunnel
+      // reaches no other host or project. On Bun, @sentry/bun's HTTP server integration
+      // (which the Bun build of @sentry/nextjs adds) wraps `next start`'s server and hands
+      // these requests to the tunnel; they get no span or session.
+      Sentry.serveTunnelIntegration({ path: TUNNEL_PATH }),
+    ],
   });
   enabled = true;
 }

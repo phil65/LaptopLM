@@ -18,6 +18,12 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 # Needs no secrets: env.ts reads variables on first use, and nothing is prerendered that
 # touches the database.
 FROM base AS build
+# The browser's Sentry settings (compose.yml passes them in; empty: the browser reports
+# nothing). Inlined into the pages' scripts, public there: the DSN's key only lets you
+# send events. Build arguments, not ENV: nothing of them stays in the image's config.
+ARG NEXT_PUBLIC_SENTRY_DSN=""
+ARG NEXT_PUBLIC_APP_COMMIT=""
+ARG NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE=""
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # The build cache (~80 MB) is of no use at run time.

@@ -127,7 +127,8 @@ One server, `phil65.cloud`: Caddy terminates TLS and proxies to the app; the
 compose project `laptoplm` runs the app and the worker from one image (ffmpeg and
 Chromium in it), Postgres with pgvector, and a one-shot migration service that
 the others wait for. The worker reaches the owner's existing docler over its
-Docker network; app and worker report to Rustrak. `scripts/deploy.sh` deploys
+Docker network; app and worker report to Rustrak, and so do browsers, through
+the app (a Sentry tunnel). `scripts/deploy.sh` deploys
 only a pushed `origin/main`, builds once, waits for the services to be healthy and
 for `/api/health` to report the new commit. Secrets live in the server's `.env`
 (see [`.env.example`](.env.example) and [`compose.yml`](compose.yml)).

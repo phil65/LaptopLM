@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { E2E_EXAMPLE } from "../e2e/example-notebook";
 import { convertResponse, json, startDoclerMock } from "../test/docler-mock";
 import { startE2eSite } from "../test/e2e-site";
+import { startSentrySink } from "../test/sentry-sink";
 
 import { closeDb } from "@/lib/db";
 import { createDatabase, databaseUrl, dropDatabase } from "@/lib/db/admin";
@@ -150,6 +151,9 @@ docler.reply((request, res) => {
 });
 // The web the mock search finds (test/e2e-site.ts): its pages ingest as URL sources.
 const site = await startE2eSite();
+// Rustrak's stand-in: the app reports to it, and so does the browser, through the app's
+// tunnel (e2e/browser-errors.e2e.ts).
+const sentry = await startSentrySink();
 try {
   storageDir = await mkdtemp(join(tmpdir(), "laptoplm-e2e-"));
   const url = databaseUrl(serverUrl, name);
@@ -169,6 +173,7 @@ try {
     E2E_STORAGE_DIR: storageDir,
     E2E_PORT: String(await freePort()),
     E2E_SITE_PORT: String(site.port),
+    E2E_SENTRY_PORT: String(sentry.port),
   });
 } finally {
   if (worker) await stopWorker(worker);
@@ -179,6 +184,7 @@ try {
   }
   await docler.close();
   await site.close();
+  await sentry.close();
   await closeDb();
   await dropDatabase(serverUrl, name).catch((error: unknown) => {
     console.error(`Could not drop ${name}:`, error);

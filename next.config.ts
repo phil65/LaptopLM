@@ -22,9 +22,10 @@ const nextConfig = (phase: string): NextConfig => ({
   },
   // Loaded at run time, not bundled: Bun then resolves its `bun` export, the Next.js SDK
   // with @sentry/bun's integrations (what withSentryConfig does on Bun). No
-  // withSentryConfig itself: it would add loaders and `clientTraceMetadata`, whose meta
-  // tags put the DSN's key in every page, all for a browser SDK we don't have
-  // (src/instrumentation.ts reports server errors only).
+  // withSentryConfig itself: it would add loaders, source map uploads and
+  // `clientTraceMetadata` (trace meta tags in every page, to join the browser's traces to
+  // the server's, which sample on their own). The browser SDK needs none of it
+  // (src/instrumentation-client.ts).
   serverExternalPackages: ["@sentry/nextjs"],
   // Every response: pages, route handlers, the proxy's redirects, static files; stored
   // files get a stricter policy.

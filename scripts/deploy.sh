@@ -64,6 +64,8 @@ git reset -q --hard "$COMMIT"
 APP_COMMIT=$(git rev-parse --short HEAD)
 export APP_COMMIT
 echo "deploy: building and starting $APP_COMMIT on $(hostname)"
+# The build inlines APP_COMMIT and .env's SENTRY_DSN for the browser (compose.yml's build
+# args; never echoed here).
 docker compose build laptoplm-app
 docker compose up -d --wait --wait-timeout 300
 REMOTE
