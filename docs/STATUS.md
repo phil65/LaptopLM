@@ -6,7 +6,7 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-02, after the M1 milestone fixes.
+Last updated: 2026-12-02, after merging 3.2, 3.4, 5.1 and OpenRouter (`b1dc929`).
 
 ## Where things stand
 
@@ -14,26 +14,33 @@ Last updated: 2026-12-02, after the M1 milestone fixes.
 | --- | --- |
 | M0 walking skeleton | Done, live, milestone review done |
 | M1 sources and ingestion | Done: all tasks, the milestone review (39 findings: server 21 fixed, 2 rejected, 6 already handled; UI 7 fixed, 3 partly, 2 rejected) and its fixes; outcomes in `docs/reviews/2026-12-01-m1-milestone-{server,ui}.md` |
-| M2 chat with citations | 2.0 to 2.4 done and pushed (`260cd0d`): schema, search, highlight, chat route, citations/loading/clearing; 2.5 (chat UI) running in `main`, then 2.6 |
-| M3 notes and reports | 3.1 (notes backend) and 3.3 (studio context) done and pushed; 3.2 (notes UI, worktree `notes-ui`) and 3.4 (reports, worktree `reports`) running; 3.5 (studio panel) open |
-| M4 audio overview | 4.2 (TTS split + ffmpeg join) done and pushed; 4.1 (script, worktree `script`) running; 4.3 (job), 4.4 (UI) open |
-| M5 more studio outputs | 5.1 (studio_output base, worktree `studio-outputs`) running; 5.2 to 5.8 open |
-| M6, M7 | Polish package (titles, summary opening, fingerprint, home count, arXiv leftovers, job housekeeping; worktree `polish`) running; the rest open |
+| M2 chat with citations | 2.0 to 2.4 done and pushed; 2.5 (chat UI) committed `fcc240d`, its review fixes running in `main`; then 2.6 (real-model check) and the milestone review |
+| M3 notes and reports | 3.1 to 3.4 done and pushed (`b1dc929`); 3.5 studio panel running (worktree `studio-panel`) |
+| M4 audio overview | 4.1 and 4.2 pushed; 4.3 + 4.4 (job and UI) running (worktree `audio-job`) |
+| M5 more studio outputs | 5.1 pushed; 5.2 mind map (`mind-map`) and 5.3 quiz + flashcards (`quiz-cards`) running; 5.4 to 5.6, 5.8 open |
+| M6, M7 | Polish package (titles, summary opening, fingerprint, home count, arXiv leftovers, job housekeeping = 6.5) pushed; the rest open |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
 suggested questions appear). CI: GitHub Actions on the self-hosted runner
-`srv2203323-laptoplm`, green on `31c9f69`.
+`srv2203323-laptoplm`. Deployed: `ad4fcc2` (main is ahead; the next deploy waits until
+`main` is clean: `scripts/deploy.sh` insists on branch main without changes). Production
+runs language models through OpenRouter (`LANGUAGE_PROVIDER`, `OPENROUTER_API_KEY` set in
+`/opt/laptoplm/.env` on 2026-12-02).
 
 ## In flight
 
 Goal (owner, 2026-12-02): finish the MVP without pausing. Implementers run
 their own Gemini review, triage, fix and write `docs/reviews/<date>-<task>.md`;
 the coordinator checks (exit codes), merges (rebase, fast-forward), pushes,
-deploys. Worktrees under `~/dev/.laptoplm-worktrees/`: `script` (4.1),
-`polish`, `reports` (3.4), `studio-outputs` (5.1), `notes-ui` (3.2); 2.5 in
-`main`. Migrations: whoever merges second regenerates theirs after the
-newest (`0007` is notes).
+deploys. The common brief for this wave is in the coordinator's scratchpad
+(`brief-common.md`: studio UI under `src/app/notebooks/[id]/studio/`, one
+viewer per type in `studio/viewers/<type>.tsx`, a type → viewer map in
+`studio/viewers/index.tsx`, the `laptoplm:ask` window event for "ask the chat").
+Worktrees under `~/dev/.laptoplm-worktrees/`: `audio-job` (4.3 + 4.4),
+`mind-map` (5.2), `quiz-cards` (5.3), `studio-panel` (3.5), all from `b1dc929`;
+`notes-ui` (merged, to remove). 2.5 in `main`. Newest migration: `0010`
+(studio_output).
 
 ## How to work here (what proved itself)
 
@@ -85,9 +92,9 @@ newest (`0007` is notes).
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
   ever set up again.
 - Gemini key is free tier (gemini-3.8-flash: 20 requests/day). Language models
-  move to OpenRouter (`LANGUAGE_PROVIDER=openrouter`, owner's choice);
-  embeddings and TTS stay on Gemini directly. Worktree `openrouter` builds it;
-  then set `LANGUAGE_PROVIDER` and `OPENROUTER_API_KEY` in the server's `.env`.
+  go through OpenRouter (`LANGUAGE_PROVIDER=openrouter`, owner's choice, built
+  and set on the server); embeddings and TTS stay on Gemini directly, so TTS
+  volume is bounded by the free tier: check before the video.
 
 ## Notable catches and mistakes (for the README and the video)
 
@@ -129,6 +136,13 @@ Caught by reviews or by agents' own checks:
   bodies at 10 MB; `claim()` leasing two jobs with one token (Postgres
   re-running a `SKIP LOCKED` subquery); Bun not exiting on uncaught errors
   during a top-level await (the worker would never restart).
+- **OpenRouter (live check)**: OpenRouter forwards only a JSON object it finds
+  in a tool result, so the model saw `{"passages":[1,2]}` instead of the
+  passages and invented an answer ("rose by 32%"). Text tool results now go
+  wrapped as `{"result": text}`; caught by checking real answers, not tests.
+- **ffprobe versions**: CI's ffmpeg 7.1 counts the MP3 encoder padding in the
+  duration (+56 ms), 8.0 locally doesn't; the duration tests allow 0.1 s, the
+  sample counts stay exact.
 - **Gemini was wrong, and checking showed it**: Better Auth's rate limiter is
   atomic; a relative `Location` from Next's proxy crashes; `Bun.write` streams
   without buffering; Next 16 server-action redirects work with `callAction`.
