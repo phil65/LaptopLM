@@ -150,6 +150,13 @@ describe("error text", () => {
     );
   });
 
+  test("429: the rate limit's or the budget's own message", () => {
+    const message =
+      "The demo's daily budget is used up. AI features are back tomorrow; everything you made can still be read.";
+    const body = JSON.stringify({ error: "limit", message });
+    expect(chatErrorText(apiError(429, body))).toBe(message);
+  });
+
   test("409: an answer is already being written", () => {
     const body = JSON.stringify({ error: "busy", message: "whatever" });
     expect(chatErrorText(apiError(409, body))).toBe(BUSY_TEXT);
@@ -215,6 +222,8 @@ describe("a new question after a failed one (review 2.5 #7)", () => {
     const body = JSON.stringify({ error: "busy", message: "x" });
     expect(beforeNewQuestion([q1], apiError(409, body))).toEqual([]);
     expect(beforeNewQuestion([q1], apiError(400, body))).toEqual([]);
+    // The rate limit and the daily budget (src/lib/usage) refuse before it's stored too.
+    expect(beforeNewQuestion([q1], apiError(429, body))).toEqual([]);
   });
 
   test("signed out (401) or refused by the origin check (403): not stored either", () => {

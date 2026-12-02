@@ -997,6 +997,8 @@ describe("real models", () => {
       max_tokens: 2048,
       reasoning: { effort: "low" },
       response_format: { type: "json_schema" },
+      // The billed cost comes back in the usage (the budget, review 6.1 #6).
+      usage: { include: true },
     });
     // Nothing about the user: no `user` field.
     expect(request?.body).not.toHaveProperty("user");
@@ -1013,6 +1015,7 @@ describe("real models", () => {
     });
     expect(requests[1]?.body.model).toBe("anthropic/some-model");
     expect(requests[1]?.body).not.toHaveProperty("reasoning");
+    expect(requests[1]?.body).toMatchObject({ usage: { include: true } });
   });
 });
 

@@ -400,14 +400,21 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
   }
 
   const boundary = newBoundary();
+  // The budget refused a search's embedding: the answer stops there and says why.
+  const refused = new AbortController();
+  let refusal: LimitError | undefined;
   const session = createSearchSession({
     notebookId,
     sourceIds,
     boundary,
     search: deps.search,
+    onRefused: (error) => {
+      refusal ??= error;
+      refused.abort(error);
+    },
   });
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? ANSWER_TIMEOUT_MS);
-  const signal = AbortSignal.any([stop, timeout]);
+  const signal = AbortSignal.any([stop, timeout, refused.signal]);
   const streamChat = deps.streamChat ?? defaultStreamChat;
   const result = streamChat({
     instructions: chatInstructions(boundary),
@@ -461,6 +468,10 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
   }
 
   const stopped = stop.aborted;
+  if (!stopped && refusal) {
+    writer.write({ type: "error", errorText: refusal.message });
+    return;
+  }
   if (!stopped && (failure || timeout.aborted)) {
     // Nothing stored: the client shows the error with "Try again", which regenerates.
     writer.write({ type: "error", errorText: failureText(failure, timeout, deps) });

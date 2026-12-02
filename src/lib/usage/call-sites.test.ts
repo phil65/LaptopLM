@@ -131,6 +131,26 @@ describe("chat", () => {
     expect(body).toContain(JSON.stringify(MESSAGES.budget).slice(1, -1));
   });
 
+  test("a search's embedding refused: the answer ends with the budget's message", async () => {
+    const user = await createTestUser();
+    const notebookId = await notebookWithSource(user.id);
+    const response = await chatResponse(user.id, notebookId, post("/chat", ask), {
+      streamChat: mocked.streamChat,
+      search: async () => {
+        throw new LimitError("spend", MESSAGES.userSpend);
+      },
+    });
+    const body = await response.text();
+    expect(body).toContain(JSON.stringify(MESSAGES.userSpend).slice(1, -1));
+    // Not answered around a "failed" search, and nothing stored.
+    expect(body).not.toContain('"type":"text-delta"');
+    const stored = await getDb()
+      .select()
+      .from(schema.chatMessage)
+      .where(eq(schema.chatMessage.notebookId, notebookId));
+    expect(stored.filter((row) => row.role === "assistant")).toEqual([]);
+  });
+
   test("the answer's model calls are the user's, as feature chat", async () => {
     const user = await createTestUser();
     const notebookId = await notebookWithSource(user.id);

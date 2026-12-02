@@ -160,10 +160,22 @@ export function languageSettlement(
 // A provider that answered with an error status didn't bill the call (a 429, a refused
 // key). Anything else (an abort, a dropped connection, a stream cut short) may have cost
 // what it was estimated at: counted so.
+// OpenRouter answers some errors with 200 and the real status in the body's `code` (the
+// provider throws them with statusCode 200): unbilled too (review 6.1 #5).
 export function failedSettlement(error: unknown, estimate: number): Settlement {
-  if (APICallError.isInstance(error) && (error.statusCode ?? 0) >= 400)
-    return { cost: 0 };
+  if (APICallError.isInstance(error)) {
+    const status =
+      (error.statusCode ?? 0) >= 400 ? error.statusCode : bodyCode(error.data);
+    if (status !== undefined && status >= 400) return { cost: 0 };
+  }
   return { cost: estimate };
+}
+
+function bodyCode(data: unknown): number | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { code, error } = data as { code?: unknown; error?: unknown };
+  if (typeof code === "number" && Number.isInteger(code)) return code;
+  return code === undefined ? bodyCode(error) : undefined;
 }
 
 type Scope = () => Promise<ResolvedScope>;
@@ -336,14 +348,26 @@ export function speechSettlement(
   };
 }
 
+// The characters of the turns' text in Gemini's speech options (`google.turns[].text`).
+export function spokenChars(providerOptions: unknown): number {
+  const turns = (providerOptions as { google?: { turns?: unknown } } | undefined)?.google
+    ?.turns;
+  if (!Array.isArray(turns)) return 0;
+  return turns.reduce((sum: number, turn: unknown) => {
+    const text = (turn as { text?: unknown } | null)?.text;
+    return sum + (typeof text === "string" ? text.length : 0);
+  }, 0);
+}
+
 function meterSpeech(model: SpeechModelV4, meter: Meter, scope: Scope): SpeechModelV4 {
   return {
     specificationVersion: "v4",
     provider: model.provider,
     modelId: model.modelId,
     async doGenerate(options) {
-      // The transcript is in the text or (Gemini's speakers) in the provider's options.
-      const chars = options.text.length + jsonLength(options.providerOptions);
+      // The transcript is in the text or in the turns of Gemini's options; the styles,
+      // voices and JSON around them are input, not speech (review 6.1 #4).
+      const chars = options.text.length + spokenChars(options.providerOptions);
       const inputTokens =
         textTokens(JSON.stringify(options.providerOptions ?? {})) +
         textTokens(options.text);

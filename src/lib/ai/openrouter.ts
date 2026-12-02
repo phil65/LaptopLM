@@ -112,10 +112,12 @@ export function openRouterModels(
   const model = (id: string) => {
     const name = openRouterModelId(id);
     return wrapLanguageModel({
-      model: openrouter.chat(
-        name,
-        name.startsWith("google/") ? { reasoning: { effort: "low" } } : {},
-      ),
+      model: openrouter.chat(name, {
+        ...(name.startsWith("google/") && { reasoning: { effort: "low" as const } }),
+        // The call's billed cost in its usage, which the budget settles with
+        // (src/lib/ai/metered.ts; review 6.1 #6).
+        usage: { include: true },
+      }),
       middleware: jsonToolResults,
     });
   };

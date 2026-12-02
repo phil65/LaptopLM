@@ -21,6 +21,7 @@ import {
   failedSettlement,
   languageSettlement,
   meterModels,
+  spokenChars,
   wavSeconds,
 } from "./metered";
 import { IMAGE_PRICE_USD } from "./image";
@@ -275,7 +276,7 @@ describe("the scope: whose call and what for", () => {
     }
   });
 
-  test("an owner looked up once per scope", async () => {
+  test("an owner looked up for each call (a notebook can change hands meanwhile)", async () => {
     const { calls, meter } = recorder();
     const ai = createAi(mockModels(), { meter });
     let lookups = 0;
@@ -292,7 +293,7 @@ describe("the scope: whose call and what for", () => {
         await ai.embedDocuments(["B"]);
       },
     );
-    expect(lookups).toBe(1);
+    expect(lookups).toBe(2);
     expect(calls.map((call) => call.userId)).toEqual(["owner-1", "owner-1"]);
   });
 });
@@ -385,6 +386,15 @@ describe("estimates and settlements", () => {
       statusCode: 429,
     });
     expect(failedSettlement(refused, 0.2)).toEqual({ cost: 0 });
+    // OpenRouter's error in a 200 body (review 6.1 #5).
+    const inBody = new APICallError({
+      message: "Provider returned error",
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      data: { error: { code: 502, message: "Provider returned error" } },
+    });
+    expect(failedSettlement(inBody, 0.2)).toEqual({ cost: 0 });
     expect(failedSettlement(new DOMException("Aborted", "AbortError"), 0.2)).toEqual({
       cost: 0.2,
     });
@@ -427,6 +437,20 @@ describe("estimates and settlements", () => {
     const seconds = wavSeconds(speech.audio)!;
     expect(seconds).toBeGreaterThan(0);
     expect(calls[0]!.settled?.outputTokens).toBe(Math.ceil(seconds * 25));
+  });
+
+  test("speech is estimated from the turns' text, not the JSON around it", () => {
+    const options = {
+      google: {
+        turns: [
+          { text: "Hello", speechMetadata: { speaker: "host", style: "x".repeat(500) } },
+          { text: "there", speechMetadata: { speaker: "guest", style: "y".repeat(500) } },
+        ],
+        multiSpeakerVoiceConfig: { speakerVoiceConfigs: [] },
+      },
+    };
+    expect(spokenChars(options)).toBe(10);
+    expect(spokenChars(undefined)).toBe(0);
   });
 
   test("wavSeconds reads the byte rate; not a WAV: undefined", () => {

@@ -140,8 +140,10 @@ export const schemas = {
     // In US dollars, for everyone together; 0 turns the AI features off.
     DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(5),
     // What one user may spend of it a day: one guest can't use up the demo for everyone.
-    GUEST_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(0.5),
-    USER_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(2),
+    // A guest's covers their three audio overviews a day (about $0.15 each with the
+    // 2027 speech prices) with room for the rest.
+    GUEST_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(1),
+    USER_DAILY_SPEND_USD: z.coerce.number().nonnegative().default(3),
     GUEST_MAX_NOTEBOOKS: z.coerce.number().int().positive().default(3),
     USER_MAX_NOTEBOOKS: z.coerce.number().int().positive().default(50),
     // Signed-in users: MAX_SOURCES_PER_NOTEBOOK (limits).

@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ChatCitation } from "@/lib/db/schema";
 import { withoutBoundary } from "@/lib/ingest/summarize";
 import { searchChunks, type SearchHit, type SearchOptions } from "@/lib/search";
+import { findLimitError, type LimitError } from "@/lib/usage/errors";
 
 import { formatPassagesForModel, SEARCH_SOURCES_TOOL } from "./contract";
 
@@ -77,6 +78,9 @@ export type SearchSessionOptions = {
   sourceIds: readonly string[];
   boundary: string;
   search?: Search;
+  // The budget refused the search's embedding (src/lib/usage): the answer ends with its
+  // message instead of the model answering around a "failed" search (review 6.1 #10).
+  onRefused?: (error: LimitError) => void;
 };
 
 /**
@@ -112,6 +116,11 @@ export function createSearchSession(options: SearchSessionOptions) {
         // An abort ends the answer anyway; anything else (an embedding outage) is a
         // failed search the model can answer around, not a crashed answer.
         if (abortSignal?.aborted) throw error;
+        const limit = findLimitError(error);
+        if (limit && options.onRefused) {
+          options.onRefused(limit);
+          throw limit;
+        }
         console.warn("A chat search failed", error);
         return { status: "failed", count: 0, passages: [] };
       }

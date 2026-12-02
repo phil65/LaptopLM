@@ -80,12 +80,20 @@ export async function spentToday(
 
 type Tier = { known: boolean; guest: boolean };
 
-async function tierOf(tx: Pick<Tx, "select">, userId: string | null): Promise<Tier> {
+// In a reservation's transaction the user's row is held (FOR KEY SHARE) until the insert
+// commits: a guest deleted at that moment (signing in) waits, rather than the insert
+// failing on its foreign key (review 6.1 #3).
+async function tierOf(
+  tx: Pick<Tx, "select">,
+  userId: string | null,
+  hold = false,
+): Promise<Tier> {
   if (userId === null) return { known: false, guest: false };
-  const [row] = await tx
+  const query = tx
     .select({ isAnonymous: schema.user.isAnonymous })
     .from(schema.user)
     .where(eq(schema.user.id, userId));
+  const [row] = await (hold ? query.for("key share") : query);
   return row
     ? { known: true, guest: row.isAnonymous === true }
     : { known: false, guest: false };
@@ -135,7 +143,7 @@ export async function reserve(
     await tx.execute(LOCK);
     // A statement after the lock: under READ COMMITTED it sees every reservation
     // committed by those that held the lock before.
-    const tier = await tierOf(tx, call.userId);
+    const tier = await tierOf(tx, call.userId, true);
     const userId = tier.known ? call.userId : null;
     const spent = await spentToday(userId, tx);
     // Nothing reserves past a budget of 0, not even a call estimated at nothing.

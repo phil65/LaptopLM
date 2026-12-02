@@ -124,7 +124,7 @@ export function canSave(
 // HTTP refusals the route gives before it stores the question (the route: the origin
 // and the session; src/lib/chat/answer.ts: the notebook, the body, the lock; a question
 // it can't store rolls back). A 5xx or a lost connection may come after it was stored.
-const REFUSED = new Set([400, 401, 403, 404, 409, 413]);
+const REFUSED = new Set([400, 401, 403, 404, 409, 413, 429]);
 
 /**
  * The conversation as a new question finds it after a failed one: an answer that failed

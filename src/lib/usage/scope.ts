@@ -11,13 +11,14 @@ export type UsageScope = {
   // The job type ("ingest-source", "studio-audio"), "chat", "studio-report", ...
   feature: string;
   userId?: string | null;
-  // Looked up on first use and kept: a job's owner, through its notebook.
+  // Looked up for each call: a job's owner, through its notebook (which changes hands
+  // when a guest signs in while the job runs; review 6.1 #3).
   owner?: () => Promise<string | null>;
 };
 
 export type ResolvedScope = { feature: string; userId: string | null };
 
-type State = { scope: UsageScope; user?: Promise<string | null> };
+type State = { scope: UsageScope };
 
 const storage = new AsyncLocalStorage<State>();
 
@@ -53,11 +54,10 @@ async function resolveState(state: State | undefined): Promise<ResolvedScope> {
   if (scope.userId !== undefined || !scope.owner) {
     return { feature: scope.feature, userId: scope.userId ?? null };
   }
-  // The owner is the same for the whole job: looked up once; a failed lookup counts the
-  // call as nobody's rather than failing it.
-  state.user ??= scope.owner().catch((error: unknown) => {
+  // A failed lookup counts the call as nobody's rather than failing it.
+  const userId = await scope.owner().catch((error: unknown) => {
     console.warn("Could not find whose a model call is", error);
     return null;
   });
-  return { feature: scope.feature, userId: await state.user };
+  return { feature: scope.feature, userId };
 }

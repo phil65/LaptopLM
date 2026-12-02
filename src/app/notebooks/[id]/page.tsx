@@ -13,6 +13,7 @@ import { limitsEnv } from "@/lib/env";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { sourcesPanel } from "@/lib/sources/queries";
 import { listStudioOutputs } from "@/lib/studio-outputs/queries";
+import { quotasFor } from "@/lib/usage/limits";
 
 import { ChatPanel } from "./chat-panel";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
@@ -62,12 +63,16 @@ async function LoadedWorkspace({ params }: Props) {
     throw error;
   }
   const limits = limitsEnv();
+  // The user's upload cap: guests' is lower (src/lib/usage/limits.ts).
+  const maxUploadMb = Math.floor(
+    quotasFor(user.isAnonymous ? "guest" : "user").maxUploadBytes / (1024 * 1024),
+  );
 
   return (
     <NotebookWorkspace
       notebookId={notebook.id}
       initial={panel}
-      limits={{ maxUploadMb: limits.MAX_UPLOAD_MB, maxUrls: limits.MAX_URLS_PER_ADD }}
+      limits={{ maxUploadMb, maxUrls: limits.MAX_URLS_PER_ADD }}
     >
       {/* Around the columns: playback goes on while the panels and viewers change. */}
       <AudioPlayerProvider>
