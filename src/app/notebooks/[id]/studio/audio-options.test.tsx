@@ -47,4 +47,14 @@ describe("AudioOptionsForm", () => {
     expect(html).toContain(">Kids</textarea>");
     expect(html).toMatch(/<button[^>]*type="submit" disabled="">Starting…<\/button>/);
   });
+
+  test("a Cancel button only with somewhere to go back to (the dialog)", () => {
+    const cancel = /<button[^>]*type="button"[^>]*>Cancel<\/button>/;
+    expect(renderToStaticMarkup(<AudioOptionsForm onSubmit={() => {}} />)).not.toMatch(
+      cancel,
+    );
+    expect(
+      renderToStaticMarkup(<AudioOptionsForm onSubmit={() => {}} onCancel={() => {}} />),
+    ).toMatch(cancel);
+  });
 });

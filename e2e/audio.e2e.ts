@@ -43,11 +43,16 @@ test("an audio overview is made, plays on while the studio is browsed, and stops
   const { studio, player } = panels(page);
   await addTextSource(page, "Plate tectonics");
 
-  await studio
+  const customize = studio
     .getByRole("group", { name: "Audio overview" })
-    .getByRole("button", { name: "Customize" })
-    .click();
+    .getByRole("button", { name: "Customize" });
+  await customize.click();
   const dialog = page.getByRole("dialog", { name: "Customize the audio overview" });
+  // Cancel closes it without creating anything (issue #5), as in the other dialogs.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(studio.getByRole("list", { name: "Studio outputs" })).toHaveCount(0);
+  await customize.click();
   await dialog.getByText("The Debate", { exact: true }).click();
   await dialog.getByLabel("What should the hosts focus on?").fill("For students");
   await dialog.getByRole("button", { name: "Generate" }).click();

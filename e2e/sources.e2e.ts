@@ -33,11 +33,17 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
   await sources.getByRole("button", { name: "Add sources" }).click();
   const dialog = page.getByRole("dialog", { name: "Add sources" });
   await dialog.getByRole("tab", { name: "Text" }).click();
+  // Nothing to add without text, a title alone or blanks (issue #5).
+  const add = dialog.getByRole("button", { name: "Add", exact: true });
+  await expect(add).toBeDisabled();
   await dialog.getByLabel("Title (optional)").fill("Plate tectonics");
-  await dialog
-    .getByRole("textbox", { name: "Text", exact: true })
-    .fill("The lithosphere is broken into plates that move over the mantle.");
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  const textField = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await textField.fill("  \n ");
+  await expect(add).toBeDisabled();
+  await textField.fill(
+    "The lithosphere is broken into plates that move over the mantle.",
+  );
+  await add.click();
   await expect(dialog).toBeHidden();
 
   // Ready: its checkbox can be used (disabled while it's queued or processing).

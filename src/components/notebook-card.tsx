@@ -6,6 +6,15 @@ import { useState, useTransition, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { deleteNotebookAction, renameNotebookAction } from "@/app/actions/notebooks";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -197,23 +206,22 @@ function DeleteDialog({ notebook, open, onOpenChange }: DialogProps) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete notebook?</DialogTitle>
-          <DialogDescription>
+    // An alert dialog, as every delete confirmation (issue #5).
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete notebook?</AlertDialogTitle>
+          <AlertDialogDescription>
             “{notebook.title}” and everything in it will be deleted. This can't be undone.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="outline">Cancel</Button>
-          </DialogClose>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
           <Button variant="destructive" disabled={isPending} onClick={confirm}>
             {isPending ? "Deleting…" : "Delete"}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

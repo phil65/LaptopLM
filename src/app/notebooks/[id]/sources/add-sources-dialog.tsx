@@ -336,6 +336,8 @@ function TextTab() {
   const { notebookId, mutate, closeAdd } = useWorkspace();
   const [fields, setFields] = useState<{ title?: string; text?: string }>({});
   const [error, setError] = useState<string | null>(null);
+  // Nothing to add without text (issue #5), as Websites and Search wait for theirs.
+  const [empty, setEmpty] = useState(true);
   const [isPending, startTransition] = useTransition();
   const shown = useShown();
   const id = useId();
@@ -361,6 +363,7 @@ function TextTab() {
       }
       await mutate();
       element.reset();
+      setEmpty(true);
       if (shown.current) closeAdd();
       toast.success("Added the text");
     });
@@ -392,6 +395,7 @@ function TextTab() {
           required
           className="max-h-80"
           placeholder="Paste or type text here"
+          onChange={(event) => setEmpty(event.target.value.trim() === "")}
           aria-invalid={Boolean(fields.text)}
           aria-describedby={fields.text ? `${id}-text-error` : undefined}
         />
@@ -407,7 +411,7 @@ function TextTab() {
         </p>
       )}
       <div className="flex justify-end">
-        <Button type="submit" disabled={isPending}>
+        <Button type="submit" disabled={isPending || empty}>
           {isPending ? "Adding…" : "Add"}
         </Button>
       </div>

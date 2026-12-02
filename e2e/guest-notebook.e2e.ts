@@ -65,7 +65,7 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   // Delete through the card's menu, confirmed in the dialog.
   await page.getByRole("button", { name: "Actions for Volcanoes" }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();
-  const deleteDialog = page.getByRole("dialog", { name: "Delete notebook?" });
+  const deleteDialog = page.getByRole("alertdialog", { name: "Delete notebook?" });
   await deleteDialog.getByRole("button", { name: "Delete" }).click();
   await expect(deleteDialog).toBeHidden();
   await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();

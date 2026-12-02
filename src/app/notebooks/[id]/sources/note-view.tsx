@@ -217,6 +217,7 @@ function NoteMenu({
   canExport,
   beforeExport,
   onRename,
+  renameInPlace = false,
   onDelete,
 }: {
   noteId: string;
@@ -226,8 +227,13 @@ function NoteMenu({
   // The editor saves what was typed first, so the file has it.
   beforeExport?: () => Promise<boolean>;
   onRename?: () => void;
+  // Renamed in a field of the view (the editor's title), not a dialog: onRename runs
+  // once the menu has closed, and the focus stays where it puts it instead of going back
+  // to the menu's button.
+  renameInPlace?: boolean;
   onDelete: () => void;
 }) {
+  const renaming = useRef(false);
   async function exportNote() {
     if (beforeExport && !(await beforeExport())) {
       toast.error("Couldn't save the note, so it wasn't exported");
@@ -247,9 +253,23 @@ function NoteMenu({
           <Ellipsis />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent
+        align="end"
+        onCloseAutoFocus={(event) => {
+          if (!renaming.current) return;
+          renaming.current = false;
+          event.preventDefault();
+          onRename?.();
+        }}
+      >
         {onRename && (
-          <DropdownMenuItem disabled={!canRename} onSelect={onRename}>
+          <DropdownMenuItem
+            disabled={!canRename}
+            onSelect={() => {
+              if (renameInPlace) renaming.current = true;
+              else onRename();
+            }}
+          >
             <Pencil />
             Rename
           </DropdownMenuItem>
@@ -441,6 +461,7 @@ function NoteEditor({
   const draft = useRef<NoteDraft>({ title: note.title, markdown: note.markdown });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const textField = useRef<HTMLTextAreaElement>(null);
+  const titleField = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const leave = useRef(onBack);
   useEffect(() => {
@@ -585,7 +606,13 @@ function NoteEditor({
         <NoteMenu
           noteId={note.id}
           title={title || note.title}
-          canRename={false}
+          // The title is a field here: Rename takes the user there (issue #5).
+          canRename
+          renameInPlace
+          onRename={() => {
+            titleField.current?.focus();
+            titleField.current?.select();
+          }}
           canExport
           beforeExport={saveAll}
           onDelete={() => setDialog("delete")}
@@ -598,6 +625,7 @@ function NoteEditor({
         >
           <header className="grid gap-1">
             <input
+              ref={titleField}
               aria-label="Note title"
               value={title}
               maxLength={MAX_TITLE}

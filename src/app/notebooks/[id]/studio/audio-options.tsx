@@ -8,6 +8,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -59,9 +60,16 @@ type FormProps = {
   onSubmit: (options: AudioOptionsValue) => void;
   // A create on its way: the button waits.
   pending?: boolean;
+  // In the dialog: a Cancel button that closes it, as in the other customize dialogs.
+  onCancel?: () => void;
 };
 
-export function AudioOptionsForm({ initial, onSubmit, pending = false }: FormProps) {
+export function AudioOptionsForm({
+  initial,
+  onSubmit,
+  pending = false,
+  onCancel,
+}: FormProps) {
   const id = useId();
   const [format, setFormat] = useState(initial?.format ?? DEFAULT_AUDIO_OPTIONS.format);
   const [length, setLength] = useState(initial?.length ?? DEFAULT_AUDIO_OPTIONS.length);
@@ -156,11 +164,16 @@ export function AudioOptionsForm({ initial, onSubmit, pending = false }: FormPro
           {error}
         </p>
       )}
-      <div className="flex justify-end">
-        <Button type="submit" className="rounded-full" disabled={pending}>
+      <DialogFooter>
+        {onCancel && (
+          <Button type="button" variant="outline" disabled={pending} onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button type="submit" disabled={pending}>
           {pending ? "Starting…" : "Generate"}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   );
 }
@@ -222,7 +235,7 @@ export function AudioOptionsDialog({ open, onOpenChange, ...form }: DialogProps)
             Made from the ticked sources. It takes a minute or two.
           </DialogDescription>
         </DialogHeader>
-        <AudioOptionsForm {...form} />
+        <AudioOptionsForm {...form} onCancel={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   );

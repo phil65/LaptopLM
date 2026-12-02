@@ -64,4 +64,7 @@ test("search the web, pick two results, add them; they ingest and aren't propose
   await expect(results).toContainText("Mock source 2: urban heat islands");
   await dialog.getByRole("button", { name: "Clear" }).click();
   await expect(results).toBeHidden();
+  // The query goes with them, the field ready for the next (issue #5).
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
 });

@@ -30,6 +30,15 @@ test("a note is written, saves itself, previews, gets indexed, is renamed and de
   // Ready to write in.
   await expect(text).toBeFocused();
 
+  // The menu's Rename takes the user to the title field, its text selected (issue #5).
+  await sources.getByRole("button", { name: "Actions for New note" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await expect(title).toBeFocused();
+  expect(
+    await title.evaluate(
+      (input: HTMLInputElement) => input.selectionEnd! - input.selectionStart!,
+    ),
+  ).toBe("New note".length);
   await title.fill("Field notes");
   await title.press("Enter");
   await expect(text).toBeFocused();

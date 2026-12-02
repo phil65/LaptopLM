@@ -43,6 +43,7 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
   // Only the latest search's answer counts: one sent before it may come back after.
   const latest = useRef(0);
   const mounted = useRef(false);
+  const queryField = useRef<HTMLInputElement>(null);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -83,12 +84,20 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
     });
   }
 
-  function clear() {
+  // The query too (issue #5): a Clear that left it read as if the search still stood.
+  function reset() {
     latest.current++;
     setState({ status: "idle" });
     setSelected(new Set());
     setAddErrors(new Map());
     setAddError(null);
+    setQuery("");
+  }
+
+  // The button goes with the results: the focus goes to the field for the next search.
+  function clear() {
+    reset();
+    queryField.current?.focus();
   }
 
   function addSelected() {
@@ -121,8 +130,7 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
         result.added === 1 ? "Added 1 website" : `Added ${result.added} websites`,
       );
       if (!mounted.current) return;
-      clear();
-      setQuery("");
+      reset();
       onAdded();
     });
   }
@@ -136,6 +144,7 @@ export function DiscoverSources({ onAdded }: { onAdded: () => void }) {
             aria-hidden
           />
           <Input
+            ref={queryField}
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
