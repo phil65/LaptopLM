@@ -111,6 +111,23 @@ function isTextField(target: EventTarget | null): boolean {
   );
 }
 
+// The phone layout's tab, for the page's life (not stored): outside React state, since
+// the loading frame and the loaded notebook are two layouts one after the other, and a
+// tab picked while the first was shown must still be the tab in the second.
+let currentTab: Panel = "chat";
+const tabListeners = new Set<() => void>();
+
+function setCurrentTab(tab: Panel): void {
+  if (tab === currentTab) return;
+  currentTab = tab;
+  for (const listener of tabListeners) listener();
+}
+
+function subscribeTab(onChange: () => void): () => void {
+  tabListeners.add(onChange);
+  return () => tabListeners.delete(onChange);
+}
+
 // Below Tailwind's lg, in its own terms (`max-lg:` is `width < 64rem`): no gap between
 // the two at a fractional width (review 6.4 #7).
 const NARROW = "(width < 64rem)";
@@ -168,7 +185,11 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
     () => false,
   );
   const [expandedState, setExpanded] = useState(false);
-  const [tab, setTab] = useState<Panel>("chat");
+  const tab = useSyncExternalStore(
+    subscribeTab,
+    () => currentTab,
+    () => "chat" as const,
+  );
   const expanded = expandedState && !narrow;
   const rails = useMemo(
     () => (narrow ? NONE_COLLAPSED : railsFor(collapsed, expanded)),
@@ -193,7 +214,7 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
   const reveal = useCallback(
     (panel: Panel) => {
       // The tab too, whatever the width: it only shows below lg, where the CSS decides.
-      setTab(panel);
+      setCurrentTab(panel);
       if (narrow) return;
       if (panel === "chat") return;
       if (panel === "sources" && expanded) setExpanded(false);

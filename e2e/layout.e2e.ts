@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import { E2E_EXAMPLE } from "./example-notebook";
 import { clickWhenHydrated, expect, guestNotebook, test } from "./fixtures";
 
 // The workspace's layout (task 6.4): side columns that collapse to rails and stay so
@@ -129,6 +130,30 @@ test("a viewer expands to two thirds of the width; Esc and Back leave it", async
   await expect(sources.getByRole("listitem").filter({ hasText: SOURCE })).toBeVisible();
 });
 
+// An example (task 6.3) stays read-only in every layout: its rails offer only the way
+// back, its tabs show the hint to make a copy.
+const HINT = "Make a copy to chat and create.";
+
+async function openExample(page: Page) {
+  await page.goto("/sign-in");
+  await clickWhenHydrated(page.getByRole("button", { name: "Try as guest" }));
+  await expect(page).toHaveURL("/");
+  await page.goto(`/notebooks/${E2E_EXAMPLE.id}`);
+}
+
+test("an example's rails offer nothing that writes", async ({ page }) => {
+  await openExample(page);
+  const { sources, studio } = panels(page);
+  await clickWhenHydrated(sources.getByRole("button", { name: "Collapse sources" }));
+  await studio.getByRole("button", { name: "Collapse studio" }).click();
+  await expect(sources.getByRole("button", { name: "Expand sources" })).toBeVisible();
+  await expect(sources.getByRole("button")).toHaveCount(1);
+  await expect(studio.getByRole("button", { name: "Expand studio" })).toBeVisible();
+  await expect(studio.getByRole("button")).toHaveCount(1);
+  await studio.getByRole("button", { name: "Expand studio" }).click();
+  await expect(studio.getByText(HINT)).toBeVisible();
+});
+
 test.describe("on a phone", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
@@ -172,5 +197,25 @@ test.describe("on a phone", () => {
     await tab("Chat").tap();
     await tab("Sources").tap();
     await expect(sources.getByRole("article", { name: SOURCE })).toBeVisible();
+  });
+
+  test("an example's tabs: read, with the hint to make a copy in each", async ({
+    page,
+  }) => {
+    await openExample(page);
+    const { sources, chat, studio } = panels(page);
+    const tabs = page.getByRole("tablist", { name: "Notebook" });
+    await expect(chat.getByText(HINT)).toBeVisible();
+    await expect(
+      chat.getByRole("textbox", { name: "Ask about your sources" }),
+    ).toHaveCount(0);
+    await clickWhenHydrated(tabs.getByRole("tab", { name: "Sources" }));
+    await expect(sources.getByText(HINT)).toBeVisible();
+    await expect(sources.getByRole("button", { name: "Add sources" })).toHaveCount(0);
+    await tabs.getByRole("tab", { name: "Studio" }).tap();
+    await expect(studio.getByText(HINT)).toBeVisible();
+    await expect(
+      studio.getByRole("group", { name: "Create" }).getByRole("button", { name: "Quiz" }),
+    ).toBeDisabled();
   });
 });
