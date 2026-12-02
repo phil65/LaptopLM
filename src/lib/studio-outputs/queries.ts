@@ -1,6 +1,16 @@
 import "server-only";
 
-import { and, asc, count, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  ne,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
@@ -253,7 +263,14 @@ export async function listStudioOutputs(
   const rows = await getDb()
     .select(columns)
     .from(studioOutput)
-    .where(eq(studioOutput.notebookId, owned.id))
+    .where(
+      and(
+        eq(studioOutput.notebookId, owned.id),
+        // An example's failed outputs are the seed's business (it makes them again), not
+        // its visitors', who can't retry or delete them.
+        owned.readOnly ? ne(studioOutput.status, "failed") : undefined,
+      ),
+    )
     .orderBy(desc(studioOutput.createdAt), desc(studioOutput.id));
   return rows.map((row) => {
     const { files, ...rest } = row;

@@ -12,9 +12,17 @@ import { getDb, schema } from "@/lib/db";
 import { payloadField } from "@/lib/jobs/queue";
 import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
 import { copyNotebook } from "@/lib/notebooks/copy";
+import { listStudioOutputs } from "@/lib/studio-outputs/queries";
 
 import { EXAMPLES, type ExampleNotebook } from "./definitions";
-import { applyTitles, seedExample, waitUntilSettled, type SeedDeps } from "./seed";
+import {
+  applyTitles,
+  progress,
+  seedExample,
+  seedStudio,
+  waitUntilSettled,
+  type SeedDeps,
+} from "./seed";
 
 // The seed's logic against the test database, with the network and the files faked: what
 // it adds, and that running it again changes only what the definition changed.
@@ -280,6 +288,65 @@ describe("seedExample", () => {
     expect((await snapshot(copy.id)).notebook?.ownerId).toBe(user.id);
   });
 
+  test("what the definition dropped goes before anything is added", async () => {
+    const { storage } = roots.fresh();
+    const example = definition();
+    await seedExample(example, fakes(storage));
+    const oldText = (await sources(example.id)).find((row) => row.kind === "text");
+    // The same file under a new title: added again, and the old row must be gone by
+    // then, or ingestion would refuse the new one as its duplicate.
+    const renamed = definition({
+      id: example.id,
+      sources: [{ type: "repo", path: "docs/spec.md", title: "LaptopLM: the design" }],
+    });
+    const deps = fakes(storage);
+    let oldRowAtAdd: unknown = "not looked";
+    deps.repoFile = async (path) => {
+      const [row] = await getDb()
+        .select({ id: schema.source.id })
+        .from(schema.source)
+        .where(eq(schema.source.id, oldText!.id));
+      oldRowAtAdd = row ?? null;
+      return `# ${path}`;
+    };
+
+    const result = await seedExample(renamed, deps);
+
+    expect(oldRowAtAdd).toBeNull();
+    expect(result.added).toEqual(["LaptopLM: the design"]);
+    expect((await sources(example.id)).map((row) => row.title)).toEqual([
+      "LaptopLM: the design",
+    ]);
+  });
+
+  test("a note whose indexing failed is indexed again; a failed summary asked for again", async () => {
+    const { storage } = roots.fresh();
+    const example = definition({ sources: [] });
+    await seedExample(example, fakes(storage));
+    const [note] = (await snapshot(example.id)).notes;
+    await getDb()
+      .update(schema.source)
+      .set({ status: "failed", error: "The AI service is busy." })
+      .where(eq(schema.source.id, note!.sourceId!));
+    await getDb()
+      .update(schema.notebook)
+      .set({ summaryStatus: "failed" })
+      .where(eq(schema.notebook.id, example.id));
+
+    const result = await seedExample(example, fakes(storage));
+
+    expect(result.retried).toEqual(["note: About this example"]);
+    const after = await snapshot(example.id);
+    expect(after.sources.find((row) => row.id === note!.sourceId)?.status).toBe("queued");
+    // Notes aren't in the summary, so it's asked for at once.
+    expect(after.notebook?.summaryStatus).toBe("pending");
+    const summaries = await getDb()
+      .select()
+      .from(schema.job)
+      .where(eq(payloadField("notebookId"), example.id));
+    expect(summaries.map((job) => job.type)).toEqual(["notebook-summary"]);
+  });
+
   test("an ID that is someone else's notebook is refused", async () => {
     const user = await createTestUser();
     const [theirs] = await getDb()
@@ -343,6 +410,54 @@ describe("after ingestion", () => {
     });
     expect(settled).toBe(true);
     expect(looks).toBe(1);
+  });
+});
+
+describe("seedStudio", () => {
+  test("starts what's missing, makes a failed one again, says why it can't", async () => {
+    const { storage } = roots.fresh();
+    const empty = definition({ sources: [], notes: [] });
+    await seedExample(empty, fakes(storage));
+    const refused = await seedStudio(empty, ["mind_map"], { storage });
+    expect(refused.started).toEqual([]);
+    expect(refused.refused[0]).toContain("mind_map");
+
+    const example = definition();
+    await seedExample(example, fakes(storage));
+    await getDb()
+      .update(schema.source)
+      .set({ status: "ready" })
+      .where(eq(schema.source.notebookId, example.id));
+    const first = await seedStudio(example, ["audio", "mind_map"], { storage });
+    expect(first.started).toEqual(["audio", "mind_map"]);
+    // Again: both are there (queued), nothing new.
+    expect(
+      (await seedStudio(example, ["audio", "mind_map"], { storage })).started,
+    ).toEqual([]);
+    await getDb()
+      .update(schema.studioOutput)
+      .set({ status: "failed", error: "TTS failed" })
+      .where(
+        and(
+          eq(schema.studioOutput.notebookId, example.id),
+          eq(schema.studioOutput.type, "audio"),
+        ),
+      );
+    // Visitors don't see the failed one; its owner does.
+    const visitor = await createTestUser({ isAnonymous: true });
+    expect(
+      (await listStudioOutputs(visitor.id, example.id)).map((output) => output.type),
+    ).toEqual(["mind_map"]);
+    expect(await listStudioOutputs(EXAMPLE_OWNER_ID, example.id)).toHaveLength(2);
+    expect((await progress(example.id)).failedOutputs).toEqual(["Audio overview"]);
+
+    const again = await seedStudio(example, ["audio", "mind_map"], { storage });
+    expect(again.started).toEqual(["audio"]);
+    const outputs = await listStudioOutputs(EXAMPLE_OWNER_ID, example.id);
+    expect(outputs.map((output) => [output.type, output.status]).toSorted()).toEqual([
+      ["audio", "queued"],
+      ["mind_map", "queued"],
+    ]);
   });
 });
 

@@ -80,8 +80,12 @@ if (values.help) {
   );
   process.exit(0);
 }
-for (const slug of [...(values.only ?? []), ...(values.reset ?? [])]) {
-  if (slug !== "all" && !slugs.includes(slug)) {
+// "all" only for --reset: without --only, every example is seeded anyway.
+for (const [slug, all] of [
+  ...(values.only ?? []).map((name) => [name, false] as const),
+  ...(values.reset ?? []).map((name) => [name, true] as const),
+]) {
+  if (!(all && slug === "all") && !slugs.includes(slug)) {
     console.error(`Unknown example "${slug}". Examples: ${slugs.join(", ")}`);
     process.exit(2);
   }
@@ -134,7 +138,11 @@ try {
       await applyTitles(example);
       if (values.studio) {
         // oxlint-disable-next-line no-await-in-loop -- as above
-        const started = await seedStudio(example, ["audio", "mind_map"]);
+        const { started, refused } = await seedStudio(example, ["audio", "mind_map"]);
+        for (const reason of refused) {
+          console.error(`  studio refused: ${reason}`);
+          problems++;
+        }
         if (started.length > 0) {
           console.log(`  studio: ${started.join(", ")} started`);
           // oxlint-disable-next-line no-await-in-loop -- as above
@@ -153,6 +161,14 @@ try {
     const state = await progress(example.id);
     for (const failed of state.failed) {
       console.error(`  failed: ${failed.title}: ${failed.error ?? "no reason given"}`);
+      problems++;
+    }
+    for (const title of state.failedOutputs) {
+      console.error(`  studio output failed: ${title} (--studio makes it again)`);
+      problems++;
+    }
+    if (state.summary === "failed") {
+      console.error("  the notebook summary failed (the next run asks for it again)");
       problems++;
     }
   }

@@ -350,7 +350,7 @@ function Summary({
   hasNotes: boolean;
   reading: boolean;
 }) {
-  const { openAdd } = useWorkspace();
+  const { openAdd, readOnly } = useWorkspace();
 
   if (status === "pending") {
     return (
@@ -375,6 +375,12 @@ function Summary({
       <article aria-label="Notebook summary">
         <Markdown className="text-[15px] leading-7">{summary}</Markdown>
       </article>
+    );
+  }
+  // An example without a summary: nothing to add or retry here.
+  if (readOnly && status !== "ready") {
+    return (
+      <p className="text-sm text-muted-foreground">This example has no summary yet.</p>
     );
   }
   if (status === "failed") {

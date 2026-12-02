@@ -51,9 +51,17 @@ export function SourceList({
   onOpen: (id: string) => void;
   onOpenNote: (id: string) => void;
 }) {
-  const { data, openAdd } = useWorkspace();
+  const { data, openAdd, readOnly } = useWorkspace();
   const { sources, notes } = data;
 
+  // An example has nothing to add here.
+  if (readOnly && sources.length === 0 && notes.length === 0) {
+    return (
+      <p className="px-5 py-4 text-sm text-muted-foreground">
+        This example has no sources yet.
+      </p>
+    );
+  }
   if (sources.length === 0 && notes.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -93,7 +101,7 @@ export function SourceList({
               />
             ))}
           </ul>
-        ) : (
+        ) : readOnly ? null : (
           <p className="px-3 py-4 text-sm text-muted-foreground">
             No sources yet.{" "}
             <button

@@ -51,6 +51,8 @@ export function Answer({
 }) {
   const citations = useMemo(() => chipCitations(message), [message]);
   const steps = useMemo(() => searchSteps(message, { writing }), [message, writing]);
+  // An example's answers aren't saved to its notes (the server refuses it).
+  const { readOnly } = useWorkspace();
   const text = messageText(message);
   return (
     <article
@@ -65,7 +67,9 @@ export function Answer({
         </AnswerMarkdown>
       )}
       {writing && text.trim() === "" && <Waiting label="Writing the answer…" />}
-      {canSave(message, { writing }) && <AnswerActions messageId={message.id} />}
+      {canSave(message, { writing }) && !readOnly && (
+        <AnswerActions messageId={message.id} />
+      )}
     </article>
   );
 }

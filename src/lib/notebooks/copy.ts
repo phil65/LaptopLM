@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, getTableColumns, ne, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { getDb, schema } from "@/lib/db";
@@ -45,10 +45,12 @@ function names(columns: readonly string[], alias?: string): SQL {
 
 const SOURCE_COLUMNS = copiedColumns(schema.source, ["id", "notebook_id", "updated_at"]);
 const CHUNK_COLUMNS = copiedColumns(schema.chunk, ["id", "source_id", "notebook_id"]);
+// Citations are copied too, each pointing at its source's copy (below).
 const NOTE_COLUMNS = copiedColumns(schema.note, [
   "id",
   "notebook_id",
   "source_id",
+  "citations",
   "updated_at",
 ]);
 
@@ -86,26 +88,43 @@ export async function copyNotebookInto(
     .for("share");
   if (!original) throw new NotFoundError();
 
-  const summarized = original.summaryStatus === "ready";
+  // The summary goes along if the sources it's made of do (the ready ones, notes aside;
+  // one that's ready while its last source was just removed doesn't).
+  const [summarizedSources] = await tx
+    .select({ count: count() })
+    .from(schema.source)
+    .where(
+      and(
+        eq(schema.source.notebookId, original.id),
+        eq(schema.source.status, "ready"),
+        ne(schema.source.kind, "note"),
+      ),
+    );
+  const summarized =
+    original.summaryStatus === "ready" && (summarizedSources?.count ?? 0) > 0;
   const [copy] = await tx
     .insert(notebook)
     .values({
       ownerId: userId,
       title: original.title,
       emoji: original.emoji,
-      // Made from the same ready sources the copy gets (its basis is of their content,
-      // not their IDs, so a later run still recognizes them).
+      // Made from the same ready sources the copy gets. Its basis names their IDs, which
+      // the copy's differ from: none, so the next run (once the sources change) writes
+      // the copy's own.
       summary: summarized ? original.summary : null,
       suggestedQuestions: summarized ? original.suggestedQuestions : [],
       summaryStatus: summarized ? "ready" : "none",
-      summaryBasis: summarized ? original.summaryBasis : null,
+      summaryBasis: null,
     })
     .returning();
 
   // One statement: the map gives each ready source a new ID (MATERIALIZED: evaluated
   // once, so every reference sees the same IDs), and the sources, their chunks and the
   // notes are inserted from it. The foreign keys are checked at the statement's end, when
-  // the new sources exist. Dates are kept: the lists are ordered by them.
+  // the new sources exist. Dates are kept: the lists are ordered by them. A note comes
+  // only with its indexed source (a copy without one would never be indexed: no job is
+  // queued here); its citations point at their sources' copies (one whose source wasn't
+  // copied keeps the original's ID, as a citation of a removed source does).
   const from = original.id;
   const to = copy!.id;
   const copied = await tx.execute<{ sources: number }>(sql`
@@ -127,9 +146,22 @@ export async function copyNotebookInto(
       RETURNING 1
     ),
     notes AS (
-      INSERT INTO note (notebook_id, source_id, ${names(NOTE_COLUMNS)})
-      SELECT ${to}, map.new_id, ${names(NOTE_COLUMNS, "n")}
-      FROM note n LEFT JOIN map ON map.old_id = n.source_id
+      INSERT INTO note (notebook_id, source_id, citations, ${names(NOTE_COLUMNS)})
+      SELECT ${to}, map.new_id,
+        (
+          SELECT coalesce(
+            jsonb_agg(
+              CASE WHEN cited.new_id IS NULL THEN e.citation
+              ELSE jsonb_set(e.citation, '{sourceId}', to_jsonb(cited.new_id::text)) END
+              ORDER BY e.position
+            ),
+            '[]'::jsonb
+          )
+          FROM jsonb_array_elements(n.citations) WITH ORDINALITY AS e(citation, position)
+          LEFT JOIN map cited ON cited.old_id::text = e.citation ->> 'sourceId'
+        ),
+        ${names(NOTE_COLUMNS, "n")}
+      FROM note n JOIN map ON map.old_id = n.source_id
       WHERE n.notebook_id = ${from} AND n.status = 'ready'
       RETURNING 1
     )

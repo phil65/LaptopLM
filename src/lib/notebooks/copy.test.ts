@@ -41,6 +41,17 @@ function embedding(notebookId: string, sourceId: string) {
     );
 }
 
+function citation(sourceId: string): schema.ChatCitation {
+  return {
+    n: 1,
+    sourceId,
+    sourceTitle: "Cited",
+    page: null,
+    pageLabel: null,
+    passage: "A passage.",
+  };
+}
+
 describe("copyNotebook", () => {
   test("the user's own notebook with the example's ready sources, chunks, notes and summary", async () => {
     const { storage } = roots.fresh();
@@ -56,7 +67,8 @@ describe("copyNotebook", () => {
     expect(copy.summary).toBe(example.notebook.summary);
     expect(copy.suggestedQuestions).toEqual(["What is a clean room?"]);
     expect(copy.summaryStatus).toBe("ready");
-    expect(copy.summaryBasis).toBe("basis");
+    // Its basis names the original's source IDs: the copy's own comes with the next run.
+    expect(copy.summaryBasis).toBeNull();
     expect((await requireReadableNotebook(user.id, copy.id)).readOnly).toBe(false);
 
     const original = await snapshot(example.notebook.id);
@@ -155,6 +167,75 @@ describe("copyNotebook", () => {
     expect(stored(root)).toEqual([example.fileKey]);
     await deleteNotebook(second.id, b.id, { storage });
     expect(stored(root)).toEqual([]);
+  });
+
+  test("notes come with their indexed sources only; citations point at the copies", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    const [cited, indexed, pending] = await getDb()
+      .insert(schema.source)
+      .values([
+        { notebookId: notebook.id, kind: "text", status: "ready", title: "Cited" },
+        { notebookId: notebook.id, kind: "note", status: "ready", title: "Saved" },
+        // Saved again a moment ago: its indexing is still queued.
+        { notebookId: notebook.id, kind: "note", status: "queued", title: "Edited" },
+      ])
+      .returning();
+    const gone = crypto.randomUUID();
+    await getDb()
+      .insert(schema.note)
+      .values([
+        {
+          notebookId: notebook.id,
+          kind: "saved_answer",
+          title: "Saved",
+          markdown: "An answer [1] [2].",
+          citations: [citation(cited!.id), { ...citation(gone), n: 2 }],
+          sourceId: indexed!.id,
+        },
+        {
+          notebookId: notebook.id,
+          kind: "manual",
+          title: "Edited",
+          markdown: "Being indexed.",
+          sourceId: pending!.id,
+        },
+      ]);
+
+    const copy = await copyNotebook(user.id, notebook.id);
+
+    const copied = await snapshot(copy.id);
+    expect(copied.notes.map((note) => note.title)).toEqual(["Saved"]);
+    const copiedCited = copied.sources.find((source) => source.title === "Cited")!;
+    expect(copied.notes[0]!.citations).toEqual([
+      citation(copiedCited.id),
+      // A source that's gone (or wasn't copied) keeps its ID, as in the original.
+      { ...citation(gone), n: 2 },
+    ]);
+    // The original's note is as it was.
+    const original = await snapshot(notebook.id);
+    const saved = original.notes.find((note) => note.title === "Saved")!;
+    expect(saved.citations[0]!.sourceId).toBe(cited!.id);
+  });
+
+  test("a ready summary whose sources are gone doesn't come along", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    await getDb()
+      .update(schema.notebook)
+      .set({ summary: "Of a removed source.", summaryStatus: "ready" })
+      .where(eq(schema.notebook.id, notebook.id));
+    await getDb().insert(schema.source).values({
+      notebookId: notebook.id,
+      kind: "url",
+      status: "queued",
+      title: "Coming",
+    });
+
+    const copy = await copyNotebook(user.id, notebook.id);
+
+    expect(copy.summary).toBeNull();
+    expect(copy.summaryStatus).toBe("none");
   });
 
   test("a copy of a copy, and of one's own notebook", async () => {

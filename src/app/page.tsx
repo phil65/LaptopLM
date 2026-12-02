@@ -42,10 +42,14 @@ export default function Home() {
         <Suspense fallback={null}>
           <ExampleGrid />
         </Suspense>
-        <h2 className="mb-4 text-lg font-semibold">Your notebooks</h2>
-        <Suspense fallback={<GridSkeleton />}>
-          <NotebookGrid />
-        </Suspense>
+        <section aria-labelledby="own-heading">
+          <h2 id="own-heading" className="mb-4 text-lg font-semibold">
+            Your notebooks
+          </h2>
+          <Suspense fallback={<GridSkeleton />}>
+            <NotebookGrid />
+          </Suspense>
+        </section>
       </main>
     </div>
   );
@@ -112,7 +116,7 @@ function EmptyState() {
   return (
     <div className="flex flex-col items-center gap-3 rounded-3xl border border-dashed px-6 py-16 text-center">
       <NotebookPen className="size-10 text-muted-foreground" strokeWidth={1.5} />
-      <h2 className="text-lg font-semibold">No notebooks yet</h2>
+      <h3 className="text-lg font-semibold">No notebooks yet</h3>
       <p className="max-w-sm text-sm text-muted-foreground">
         A notebook holds your sources, a chat about them and what you make from them.
       </p>

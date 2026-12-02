@@ -3,7 +3,8 @@ import "server-only";
 import { and, eq, inArray, ne } from "drizzle-orm";
 
 import { getDb, schema } from "@/lib/db";
-import { EXAMPLE_OWNER_ID, NotFoundError } from "@/lib/notebooks/access";
+import { summarizeWhenSettled } from "@/lib/ingest/queue";
+import { EXAMPLE_OWNER_ID, lockNotebook, NotFoundError } from "@/lib/notebooks/access";
 import { deleteNotebook } from "@/lib/notebooks/queries";
 import { createNote, deleteNote, getNote, updateNote } from "@/lib/notes/queries";
 import { createFileSource } from "@/lib/sources/files";
@@ -17,7 +18,12 @@ import {
 } from "@/lib/sources/queries";
 import type { Storage } from "@/lib/storage";
 import type { CreateStudioOutputInput } from "@/lib/studio-outputs/options";
-import { createStudioOutput } from "@/lib/studio-outputs/queries";
+import {
+  createStudioOutput,
+  deleteStudioOutput,
+  StudioOutputError,
+} from "@/lib/studio-outputs/queries";
+import { LimitError } from "@/lib/usage/errors";
 
 import type { ExampleNotebook, ExampleSource } from "./definitions";
 
@@ -234,15 +240,28 @@ export async function seedExample(
   };
 
   const rows = await sourceRows(example.id);
+  // Each definition's row, if it has one (a ready one first, if a crash ever left two).
   const claimed = new Set<string>();
-  for (const source of example.sources) {
+  const matches = example.sources.map((source) => {
     const key = keyOf(source);
-    // A ready one first, if a crash ever left two.
     const candidates = rows.filter((row) => rowKey(row) === key && !claimed.has(row.id));
     const row = candidates.find((item) => item.status === "ready") ?? candidates[0];
+    if (row) claimed.add(row.id);
+    return row;
+  });
+  // What the definition dropped goes first: a source added again under a new title (or
+  // left under its file name by a crash) would otherwise be refused by ingestion as a
+  // duplicate of the old row, which is about to go.
+  for (const row of rows) {
+    if (claimed.has(row.id)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- few, one after another
+    await removeSource(EXAMPLE_OWNER_ID, row.id, { storage: deps.storage });
+    result.removed.push(row.kind === "url" ? (row.originalUrl ?? row.title) : row.title);
+  }
+  for (const [index, source] of example.sources.entries()) {
+    const row = matches[index];
     let id: string | null;
     if (row) {
-      claimed.add(row.id);
       id = row.id;
       if (row.status === "failed") {
         // oxlint-disable-next-line no-await-in-loop -- one source after another, in the definition's order
@@ -268,20 +287,28 @@ export async function seedExample(
       await setSourceNote(EXAMPLE_OWNER_ID, id, note);
     }
   }
-  for (const row of rows) {
-    if (claimed.has(row.id)) continue;
-    // oxlint-disable-next-line no-await-in-loop -- few, one after another
-    await removeSource(EXAMPLE_OWNER_ID, row.id, { storage: deps.storage });
-    result.removed.push(row.kind === "url" ? (row.originalUrl ?? row.title) : row.title);
-  }
 
-  await seedNotes(example);
+  await seedNotes(example, result);
+  await resummarizeIfFailed(example.id);
   return result;
 }
 
-// The definition's notes, by title: missing ones written, changed ones updated, other
-// hand-written ones deleted. Studio notes (reports) stay.
-async function seedNotes(example: ExampleNotebook): Promise<void> {
+// A notebook summary that failed (a model error) is asked for again; one still to come
+// (sources pending) follows them anyway.
+async function resummarizeIfFailed(notebookId: string): Promise<void> {
+  await getDb().transaction(async (tx) => {
+    if (!(await lockNotebook(tx, notebookId))) return;
+    const [row] = await tx
+      .select({ status: schema.notebook.summaryStatus })
+      .from(schema.notebook)
+      .where(eq(schema.notebook.id, notebookId));
+    if (row?.status === "failed") await summarizeWhenSettled(tx, notebookId);
+  });
+}
+
+// The definition's notes, by title: missing ones written, changed ones updated, ones whose
+// indexing failed retried, other hand-written ones deleted. Studio notes (reports) stay.
+async function seedNotes(example: ExampleNotebook, result: SeedResult): Promise<void> {
   const { note } = schema;
   const existing = await getDb()
     .select({ id: note.id, title: note.title })
@@ -303,6 +330,10 @@ async function seedNotes(example: ExampleNotebook): Promise<void> {
     if (current.markdown !== wanted.markdown) {
       // oxlint-disable-next-line no-await-in-loop -- as above
       await updateNote(EXAMPLE_OWNER_ID, found.id, { markdown: wanted.markdown });
+    } else if (current.indexStatus === "failed" && current.sourceId) {
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      await retrySource(EXAMPLE_OWNER_ID, current.sourceId);
+      result.retried.push(`note: ${wanted.title}`);
     }
   }
   for (const item of existing) {
@@ -316,8 +347,9 @@ export type Progress = {
   pending: number;
   failed: { title: string; error: string | null }[];
   summary: schema.Notebook["summaryStatus"];
-  // Studio outputs still being made.
+  // Studio outputs still being made, and the titles of those that failed.
   outputs: number;
+  failedOutputs: string[];
 };
 
 /** Where the notebook's ingestion is, for waiting on it. */
@@ -332,12 +364,12 @@ export async function progress(notebookId: string): Promise<Progress> {
     .from(notebook)
     .where(eq(notebook.id, notebookId));
   const outputs = await getDb()
-    .select({ id: studioOutput.id })
+    .select({ status: studioOutput.status, title: studioOutput.title })
     .from(studioOutput)
     .where(
       and(
         eq(studioOutput.notebookId, notebookId),
-        inArray(studioOutput.status, ["queued", "running"]),
+        inArray(studioOutput.status, ["queued", "running", "failed"]),
       ),
     );
   return {
@@ -348,7 +380,10 @@ export async function progress(notebookId: string): Promise<Progress> {
       .filter((row) => row.status === "failed")
       .map((row) => ({ title: row.title, error: row.error })),
     summary: book?.summary ?? "none",
-    outputs: outputs.length,
+    outputs: outputs.filter((output) => output.status !== "failed").length,
+    failedOutputs: outputs
+      .filter((output) => output.status === "failed")
+      .map((output) => output.title),
   };
 }
 
@@ -407,39 +442,48 @@ export async function applyTitles(example: ExampleNotebook): Promise<void> {
   }
 }
 
-/**
- * Starts the studio outputs of these types that the notebook has none of (ready or in
- * progress), from all its ready sources. They cost model calls: the command line asks
- * for them (--studio).
- */
 export type SeededStudioType = "audio" | "mind_map";
 
+/**
+ * Starts the studio outputs of these types that the notebook has none of (ready or in
+ * progress), from all its ready sources; a failed one of the type goes first (visitors
+ * can't delete it). They cost model calls: the command line asks for them (--studio).
+ * Refusals (no ready source, the day's budget) come back as messages.
+ */
 export async function seedStudio(
   example: ExampleNotebook,
   types: readonly SeededStudioType[],
-): Promise<SeededStudioType[]> {
+  options: { storage?: Storage } = {},
+): Promise<{ started: SeededStudioType[]; refused: string[] }> {
   const { studioOutput } = schema;
   const existing = await getDb()
-    .select({ type: studioOutput.type })
+    .select({ id: studioOutput.id, type: studioOutput.type, status: studioOutput.status })
     .from(studioOutput)
-    .where(
-      and(
-        eq(studioOutput.notebookId, example.id),
-        inArray(studioOutput.status, ["queued", "running", "ready"]),
-      ),
-    );
+    .where(eq(studioOutput.notebookId, example.id));
   const started: SeededStudioType[] = [];
+  const refused: string[] = [];
   for (const type of types) {
-    if (existing.some((row) => row.type === type)) continue;
-    // oxlint-disable-next-line no-await-in-loop -- one after another
-    await createStudioOutput(
-      EXAMPLE_OWNER_ID,
-      example.id,
-      // Both start with their defaults (no required option).
-      { type, options: {} } as CreateStudioOutputInput,
-      { maxActive: 100 },
-    );
-    started.push(type);
+    const mine = existing.filter((row) => row.type === type);
+    if (mine.some((row) => row.status !== "failed")) continue;
+    for (const failed of mine) {
+      // oxlint-disable-next-line no-await-in-loop -- one after another
+      await deleteStudioOutput(EXAMPLE_OWNER_ID, failed.id, options);
+    }
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one after another
+      await createStudioOutput(
+        EXAMPLE_OWNER_ID,
+        example.id,
+        // Both start with their defaults (no required option).
+        { type, options: {} } as CreateStudioOutputInput,
+        { maxActive: 100 },
+      );
+      started.push(type);
+    } catch (error) {
+      if (!(error instanceof StudioOutputError || error instanceof LimitError))
+        throw error;
+      refused.push(`${type}: ${error.message}`);
+    }
   }
-  return started;
+  return { started, refused };
 }

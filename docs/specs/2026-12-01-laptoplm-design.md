@@ -396,7 +396,8 @@ How it's built (task 6.3): the examples belong to the user `laptoplm-examples`,
 a row without an account (nobody can sign in as it), exempt from quotas and
 from the per-user share of the budget (not from the day's total). Reads admit
 the owner or that user; every write keeps the owner check, so a change to an
-example from anyone else is a 404. `bun run seed:examples`
+example from anyone else is a 404. Visitors don't see an example's failed
+sources or studio outputs (the seed reports and retries them). `bun run seed:examples`
 (`scripts/seed-examples.ts`, definitions in `src/lib/examples/definitions.ts`)
 creates or updates them through the normal queries and job queue and waits for
 the worker; it is idempotent, `--reset <slug>` rebuilds one, `--studio` adds an
