@@ -166,11 +166,24 @@ describe("decodeAudio", () => {
     expect(error.message).toBe(AUDIO_MESSAGES.tooLong);
   });
 
+  test("exactly at the cap passes, the encoder's padding notwithstanding (review)", async () => {
+    const pieces = await decodeAudio(fixture("tone.wav"), "wav", { maxSeconds: 2 });
+    expect(pieces.at(-1)!.end).toBeGreaterThanOrEqual(2);
+  });
+
+  test("the length is what was encoded, not a container's offset (review)", async () => {
+    // One second of audio set 2,000 s after a one-frame video: ffprobe claims 2,001 s.
+    const pieces = await decodeAudio(fixture("delayed.m4a"), "m4a");
+    expect(pieces).toHaveLength(1);
+    expect(pieces[0]!.start).toBe(0);
+    expect(pieces[0]!.end).toBeLessThan(2);
+  });
+
   test("a header that claims less is caught by the decoded length", async () => {
     const error = await failure(
       decodeAudio(fixture("tone.wav"), "wav", {
-        maxSeconds: 1,
-        ffprobe: lyingProbe(0.5),
+        maxSeconds: 0.5,
+        ffprobe: lyingProbe(0.25),
       }),
     );
     expect(error.message).toBe(AUDIO_MESSAGES.tooLong);
@@ -227,6 +240,7 @@ describe("transcribeAudio", () => {
         generate: model.generate,
         takeMinutes: async (userId, seconds) => {
           counted.push([userId, seconds]);
+          return ["row-1"];
         },
       }),
     );
@@ -248,6 +262,31 @@ describe("transcribeAudio", () => {
     expect(error.message).toBe("No more minutes today.");
     expect(error).not.toBeInstanceOf(ExtractionError);
     expect(refused.calls).toHaveLength(0);
+  });
+
+  test("a failed transcription gives its minutes back (review)", async () => {
+    const released: (string[] | null)[] = [];
+    const model = transcriber(() => {
+      throw new APICallError({
+        message: "busy",
+        url: "https://example.invalid",
+        requestBodyValues: {},
+        statusCode: 503,
+      });
+    });
+    const error = await failure(
+      withUsage({ feature: "ingest-source", userId: "user-1" }, () =>
+        transcribeAudio(fixture("tone.wav"), "wav", {
+          generate: model.generate,
+          takeMinutes: async () => ["row-1", "row-2"],
+          releaseMinutes: async (taken) => {
+            released.push(taken);
+          },
+        }),
+      ),
+    );
+    expect(error.message).toBe(AUDIO_MESSAGES.busy);
+    expect(released).toEqual([["row-1", "row-2"]]);
   });
 
   test("a failed piece stops the others and fails as the model's failure", async () => {

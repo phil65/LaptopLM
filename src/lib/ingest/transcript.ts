@@ -73,8 +73,11 @@ export function transcriptMarkdown(cues: readonly Cue[]): string {
   return paragraphs.join("\n\n");
 }
 
-// A paragraph's time at the start of its line.
-const LINE_TIME = /^\[((?:\d{1,2}:)?\d{1,3}:\d{2})\] /gm;
+// A paragraph's time at the start of its line, its brackets maybe escaped (once or more): the sanitizer
+// escapes brackets where it gives up on a paragraph's links (or on all of them), and the
+// times must survive that (review). Only this module starts a line, so the escaped form
+// is ours too.
+const LINE_TIME = /^\\*\[((?:\d{1,2}:)?\d{1,3}:\d{2})\\*\] /gm;
 
 /**
  * Where each paragraph's time starts in the (sanitized) transcript, as the chunker takes

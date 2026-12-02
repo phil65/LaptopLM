@@ -144,15 +144,13 @@ function primary(language: string): string {
  */
 export function chooseTrack(
   tracks: readonly CaptionTrack[],
-  options: { language?: string | null; defaultIndex?: number | null } = {},
+  options: { language?: string | null; defaultTrack?: CaptionTrack } = {},
 ): CaptionTrack | null {
   if (tracks.length === 0) return null;
   const isAsr = (track: CaptionTrack) => track.kind === "asr";
   const original =
     tracks.find(isAsr)?.languageCode ??
-    (options.defaultIndex == null
-      ? undefined
-      : tracks[options.defaultIndex]?.languageCode) ??
+    options.defaultTrack?.languageCode ??
     tracks[0]!.languageCode;
   const inLanguage = (language: string, asr: boolean) =>
     tracks.find(
@@ -208,20 +206,32 @@ export function parseJson3(body: string): Cue[] | null {
   return cues;
 }
 
-// The player's answer, parsed; a refusal of the request is YouTube busy (or gone).
+// The player's answer, parsed. Whatever refuses it (a redirect, an empty answer, an
+// error status: an outdated client version, a rate limit) is YouTube's, said as such;
+// retried where the guarded fetch's refusal may pass later.
 async function player(
   videoId: string,
   fetch: Fetcher,
   signal: AbortSignal | undefined,
 ): Promise<PlayerResponse> {
-  const resource = await fetchUrl(PLAYER_URL, {
-    fetch,
-    signal,
-    post: {
-      body: JSON.stringify({ context: { client: CLIENT }, videoId }),
-      contentType: "application/json",
-    },
-  });
+  let resource: Awaited<ReturnType<Fetcher>>;
+  try {
+    resource = await fetchUrl(PLAYER_URL, {
+      fetch,
+      signal,
+      post: {
+        body: JSON.stringify({ context: { client: CLIENT }, videoId }),
+        contentType: "application/json",
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof ExtractionError)) throw error;
+    console.warn(`YouTube's player refused video ${videoId}`, error.message);
+    throw new ExtractionError(YOUTUBE_MESSAGES.busy, {
+      retryable: error.retryable,
+      cause: error,
+    });
+  }
   let data: unknown;
   try {
     data = JSON.parse(new TextDecoder().decode(resource.bytes));
@@ -254,7 +264,12 @@ export async function youtubeTranscript(
 ): Promise<YouTubeTranscript> {
   const fetch = options.fetch ?? youtubeFetcher();
   const answer = await player(videoId, fetch, options.signal);
-  const status = answer.playabilityStatus?.status ?? "OK";
+  // No status at all is no player's answer (an error envelope, a changed API).
+  const status = answer.playabilityStatus?.status;
+  if (status === undefined) {
+    console.warn(`YouTube's player answer for ${videoId} has no playability status`);
+    throw new ExtractionError(YOUTUBE_MESSAGES.busy, { retryable: true });
+  }
   if (status !== "OK") {
     console.warn(
       `YouTube refused video ${videoId}: ${status}`,
@@ -271,6 +286,11 @@ export async function youtubeTranscript(
     );
   }
   const list = answer.captions?.playerCaptionsTracklistRenderer;
+  // YouTube's default track, by its index in the list as YouTube sent it.
+  const defaultIndex =
+    list?.audioTracks?.[list.defaultAudioTrackIndex ?? 0]?.defaultCaptionTrackIndex;
+  const defaultTrack =
+    defaultIndex == null ? undefined : list?.captionTracks?.[defaultIndex];
   const tracks = (list?.captionTracks ?? []).filter(
     (track) => captionUrl(track.baseUrl) !== null,
   );
@@ -278,19 +298,25 @@ export async function youtubeTranscript(
     console.warn(`YouTube video ${videoId}: no caption track on the caption path`);
     throw new ExtractionError(YOUTUBE_MESSAGES.unreadable);
   }
-  const defaultIndex =
-    list?.audioTracks?.[list.defaultAudioTrackIndex ?? 0]?.defaultCaptionTrackIndex;
-  const track = chooseTrack(tracks, { language: options.language, defaultIndex });
+  const track = chooseTrack(tracks, { language: options.language, defaultTrack });
   if (!track) throw new ExtractionError(YOUTUBE_MESSAGES.noCaptions);
 
   let body: string;
   try {
-    const resource = await fetch(captionUrl(track.baseUrl)!, { signal: options.signal });
+    // Answered where it is: a redirect would leave YouTube's caption path (a consent or
+    // "sorry" page).
+    const resource = await fetch(captionUrl(track.baseUrl)!, {
+      signal: options.signal,
+      noRedirects: true,
+    });
     body = new TextDecoder().decode(resource.bytes);
   } catch (error) {
     // An empty answer (sniffed as nothing): the token wall's answer.
-    if (error instanceof FetchRefused && error.reason === "unsupported-type") {
-      console.warn(`YouTube video ${videoId}: the caption track came back empty`);
+    if (
+      error instanceof FetchRefused &&
+      (error.reason === "unsupported-type" || error.reason === "bad-redirect")
+    ) {
+      console.warn(`YouTube video ${videoId}: no caption track (${error.reason})`);
       throw new ExtractionError(YOUTUBE_MESSAGES.unreadable, { cause: error });
     }
     if (error instanceof FetchRefused) {

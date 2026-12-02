@@ -298,6 +298,17 @@ describe("guardedFetch", () => {
     expect(hits.map((hit) => hit.path)).toEqual(["/moved"]);
   });
 
+  test("a GET with noRedirects follows none either", async () => {
+    const target = route("/stay", (_req, res) => res.writeHead(200).end("x".repeat(600)));
+    const moved = route("/elsewhere", (_req, res) =>
+      res.writeHead(302, { location: target }).end(),
+    );
+    hits.length = 0;
+    const error = await refusal(guardedFetch(moved, { noRedirects: true }, transport()));
+    expect(error.reason).toBe("bad-redirect");
+    expect(hits.map((hit) => hit.path)).toEqual(["/elsewhere"]);
+  });
+
   test("allows 5 redirects and refuses the 6th", async () => {
     route("/hop", (req, res) => {
       const left = Number(new URL(req.url ?? "", "http://x").searchParams.get("left"));

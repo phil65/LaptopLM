@@ -97,8 +97,8 @@ describe("chooseTrack", () => {
 
   test("YouTube's default track names the language without an automatic one", () => {
     const manual = [track("fr"), track("es")];
-    expect(chooseTrack(manual, { defaultIndex: 1 })?.languageCode).toBe("es");
-    expect(chooseTrack(manual, { defaultIndex: 7 })?.languageCode).toBe("fr");
+    expect(chooseTrack(manual, { defaultTrack: manual[1] })?.languageCode).toBe("es");
+    expect(chooseTrack(manual, {})?.languageCode).toBe("fr");
   });
 
   test("none without tracks", () => {
@@ -204,6 +204,60 @@ describe("youtubeTranscript", () => {
         YOUTUBE_MESSAGES.unreadable,
       );
     }
+  });
+
+  test("an answer without a playability status is YouTube's trouble, retried (review)", async () => {
+    for (const player of [{}, { error: { code: 400, message: "Bad request" } }]) {
+      const { fetch } = youtube(player);
+      const error = await failure(youtubeTranscript(ID, { fetch }));
+      expect(error.message).toBe(YOUTUBE_MESSAGES.busy);
+      expect(error.retryable).toBe(true);
+    }
+  });
+
+  test("the player's refusals are YouTube's, whatever the guarded fetch says (review)", async () => {
+    for (const refusal of [
+      new FetchRefused("bad-redirect"),
+      new FetchRefused("unsupported-type"),
+      new FetchRefused("http-error", "The site answered with an error (HTTP 403).", 403),
+    ]) {
+      const fetch = async (): Promise<FetchedResource> => {
+        throw refusal;
+      };
+      expect((await failure(youtubeTranscript(ID, { fetch }))).message).toBe(
+        YOUTUBE_MESSAGES.busy,
+      );
+    }
+  });
+
+  test("YouTube's default track counts in the list as sent, before filtering (review)", async () => {
+    const bad = { baseUrl: "https://evil.example/api/timedtext", languageCode: "de" };
+    const { fetch, calls } = youtube(
+      {
+        ...playable([bad, track("fr"), track("es")]),
+        captions: {
+          playerCaptionsTracklistRenderer: {
+            captionTracks: [bad, track("fr"), track("es")],
+            audioTracks: [{ defaultCaptionTrackIndex: 1 }],
+            defaultAudioTrackIndex: 0,
+          },
+        },
+      },
+      { events: [{ tStartMs: 0, segs: [{ utf8: "Bonjour." }] }] },
+    );
+    await youtubeTranscript(ID, { fetch });
+    expect(calls[1]!.url).toContain("lang=fr");
+  });
+
+  test("the caption track is read where it is, no redirect followed (review)", async () => {
+    const { fetch, calls } = youtube(
+      playable([track("en")]),
+      new FetchRefused("bad-redirect"),
+    );
+    expect((await failure(youtubeTranscript(ID, { fetch }))).message).toBe(
+      YOUTUBE_MESSAGES.unreadable,
+    );
+    expect(calls[1]!.options?.noRedirects).toBe(true);
   });
 
   test("a video without tracks has no captions", async () => {

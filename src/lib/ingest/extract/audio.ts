@@ -11,7 +11,7 @@ import { JobError } from "@/lib/jobs/registry";
 import type { SniffedType } from "@/lib/sniff";
 import { parseTimestamp } from "@/lib/timestamps";
 import { findLimitError } from "@/lib/usage/errors";
-import { takeAudioMinutes } from "@/lib/usage/limits";
+import { releaseQuota, takeAudioMinutes } from "@/lib/usage/limits";
 import { AUDIO_INPUT_BYTES_PER_SECOND } from "@/lib/usage/prices";
 import { captureScope } from "@/lib/usage/scope";
 
@@ -33,7 +33,8 @@ import { ExtractionError } from "./meta";
 //   a file claiming more than an hour is refused before it's decoded.
 // - ffmpeg then decodes the first audio stream only, to MP3 (mono, 16 kHz, 32 kbit/s:
 //   speech stays clear, a minute is 240 KB) in ten-minute pieces, and stops just past the
-//   hour whatever the file claimed; the pieces' own times are the real length.
+//   hour whatever the file claimed; the encoded bytes are the real length (constant
+//   bitrate), not the container's times.
 // - The user's daily minutes are counted (src/lib/usage/limits.ts), then the pieces go
 //   to the fast model a few at a time, each a metered call (src/lib/ai).
 //
@@ -108,7 +109,9 @@ export type AudioOptions = {
   // Seams for tests; production uses the defaults.
   generate?: GenerateTranscript;
   // Counts the minutes for the user (null: no user, as in the unscoped tests).
-  takeMinutes?: (userId: string, seconds: number) => Promise<void>;
+  // Counts the minutes for the user and returns what releaseQuota takes back.
+  takeMinutes?: (userId: string, seconds: number) => Promise<string[] | null>;
+  releaseMinutes?: (taken: string[] | null) => Promise<void>;
   ffmpeg?: string;
   ffprobe?: string;
   // Tests' shorter limits.
@@ -257,10 +260,10 @@ export async function decodeAudio(
             "libmp3lame",
             "-b:a",
             `${(AUDIO_INPUT_BYTES_PER_SECOND * 8) / 1000}k`,
-            // Just past the cap, whatever the header claimed: the pieces' times then show
-            // a file that is too long.
+            // Past the cap and its second of slack, whatever the header claimed: the
+            // encoded length then shows a file that is too long.
             "-t",
-            String(maxSeconds + 1),
+            String(maxSeconds + 2),
             "-map_metadata",
             "-1",
             "-f",
@@ -283,17 +286,23 @@ export async function decodeAudio(
       signal,
     );
     const list = parseSegmentList(await readFile(join(dir, "pieces.csv"), "utf8"));
-    const total = list.at(-1)?.end ?? 0;
-    if (total > maxSeconds) throw new ExtractionError(AUDIO_MESSAGES.tooLong);
-    if (list.length === 0 || total <= 0)
-      throw new ExtractionError(AUDIO_MESSAGES.noAudio);
-    return await Promise.all(
-      list.map(async (piece) => ({
-        bytes: new Uint8Array(await readFile(join(dir, piece.name))),
-        start: piece.start,
-        end: piece.end,
-      })),
+    const files = await Promise.all(
+      list.map(async (piece) => new Uint8Array(await readFile(join(dir, piece.name)))),
     );
+    // The length from what was encoded, not from the list's times: those carry a
+    // container's start offset (an M4A's audio set 2,000 s after its video) and the
+    // encoder's padding. The MP3 is constant bitrate: its bytes are its seconds.
+    const pieces: Piece[] = [];
+    let at = 0;
+    for (const file of files) {
+      const length = file.byteLength / AUDIO_INPUT_BYTES_PER_SECOND;
+      pieces.push({ bytes: file, start: at, end: at + length });
+      at += length;
+    }
+    // A second's slack: the encoder's frame padding on an exact hour.
+    if (at > maxSeconds + 1) throw new ExtractionError(AUDIO_MESSAGES.tooLong);
+    if (pieces.length === 0 || at <= 0) throw new ExtractionError(AUDIO_MESSAGES.noAudio);
+    return pieces;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -395,10 +404,6 @@ async function transcribePiece(
   }
 }
 
-async function defaultTakeMinutes(userId: string, seconds: number): Promise<void> {
-  await takeAudioMinutes(userId, seconds);
-}
-
 /** The recording's transcript as Markdown with times, for the source's text. */
 export async function transcribeAudio(
   bytes: Uint8Array,
@@ -409,9 +414,10 @@ export async function transcribeAudio(
   const seconds = pieces.at(-1)!.end;
   // Whose minutes: the job's owner, as for its model calls (src/lib/usage/scope.ts).
   const { userId } = await captureScope()();
+  let taken: string[] | null = null;
   if (userId) {
     try {
-      await (options.takeMinutes ?? defaultTakeMinutes)(userId, seconds);
+      taken = await (options.takeMinutes ?? takeAudioMinutes)(userId, seconds);
     } catch (error) {
       const limit = findLimitError(error);
       // Not the file's fault: it stays, and can be retried tomorrow.
@@ -420,11 +426,22 @@ export async function transcribeAudio(
     }
   }
   const generate = options.generate ?? generateObject<AudioTranscript>;
-  const cues = (
-    await inBatches(pieces, CONCURRENCY, options.signal, (piece, signal) =>
-      transcribePiece(piece, generate, signal),
-    )
-  ).flat();
+  let cues: Cue[];
+  try {
+    cues = (
+      await inBatches(pieces, CONCURRENCY, options.signal, (piece, signal) =>
+        transcribePiece(piece, generate, signal),
+      )
+    ).flat();
+  } catch (error) {
+    // Not transcribed: the minutes weren't used, and a retry counts them again
+    // (review: a busy model on one piece would otherwise use up a guest's day). What the
+    // model calls cost before the failure stays counted in the budget.
+    await (options.releaseMinutes ?? releaseQuota)(taken).catch((release: unknown) => {
+      console.warn("Could not release the audio minutes", release);
+    });
+    throw error;
+  }
   const markdown = transcriptMarkdown(cues);
   if (markdown === "") throw new ExtractionError(AUDIO_MESSAGES.silent);
   return markdown;

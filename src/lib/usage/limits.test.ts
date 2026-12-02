@@ -14,6 +14,7 @@ import {
   admitAiRequest,
   DAY_MS,
   quotasFor,
+  releaseQuota,
   takeAudioMinutes,
   takeQuota,
   userTier,
@@ -142,19 +143,33 @@ describe("units", () => {
     }
   });
 
-  test("audio minutes: rounded up, guests told how to get more", async () => {
+  test("audio minutes: rounded up past a second's slack, guests told how to get more", async () => {
     const guest = await createTestUser({ isAnonymous: true });
     expect(quotasFor("guest").audioMinutesPerDay).toBe(30);
     expect(quotasFor("user").audioMinutesPerDay).toBeGreaterThan(30);
-    await takeAudioMinutes(guest.id, 25 * 60 + 1);
-    expect(await events(guest.id, "audio-minutes")).toBe(26);
-    const error = await takeAudioMinutes(guest.id, 5 * 60 - 30).catch((e) => e);
+    // An exact 25 minutes with the encoder's padding counts 25, a second more 26.
+    const taken = await takeAudioMinutes(guest.id, 25 * 60 + 0.07);
+    expect(taken).toHaveLength(25);
+    await takeAudioMinutes(guest.id, 60 + 2);
+    expect(await events(guest.id, "audio-minutes")).toBe(27);
+    const error = await takeAudioMinutes(guest.id, 4 * 60 - 30).catch((e) => e);
     expect(error).toBeInstanceOf(LimitError);
     expect(error.message).toBe(
-      `This recording is 5 minutes long, more than what's left of the 30 minutes of audio you can add a day. ${MESSAGES.signIn}.`,
+      `This recording is 4 minutes long, more than what's left of the 30 minutes of audio you can add a day. ${MESSAGES.signIn}.`,
     );
     await takeAudioMinutes(guest.id, 10);
-    expect(await events(guest.id, "audio-minutes")).toBe(27);
+    expect(await events(guest.id, "audio-minutes")).toBe(28);
+    // Given back when the transcription fails.
+    await releaseQuota(taken);
+    expect(await events(guest.id, "audio-minutes")).toBe(3);
+  });
+
+  test("audio minutes for a user that's gone: refused, nothing written (review)", async () => {
+    const gone = crypto.randomUUID();
+    const error = await takeAudioMinutes(gone, 60).catch((e) => e);
+    expect(error).toBeInstanceOf(LimitError);
+    expect(error.message).toBe(MESSAGES.gone);
+    expect(await events(gone, "audio-minutes")).toBe(0);
   });
 });
 

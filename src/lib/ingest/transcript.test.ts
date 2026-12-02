@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { chunk } from "./chunk";
+import { sanitizeMarkdown } from "./extract/markdown";
 import { cueText, timeMarks, transcriptMarkdown } from "./transcript";
 
 describe("transcriptMarkdown", () => {
@@ -66,6 +67,18 @@ describe("timeMarks", () => {
       { start: 13, page: 45 },
       { start: 26, page: 3723 },
     ]);
+  });
+
+  test("times survive the sanitizer escaping every bracket (review)", () => {
+    const nested = "[[[[hi](javascript:a)](javascript:b)](javascript:c)](javascript:d)";
+    const markdown = transcriptMarkdown([
+      { start: 0, text: `Look: ${nested}` },
+      { start: 65, text: "Normal words." },
+      { start: 130, text: `${"[".repeat(300)} unbalanced` },
+    ]);
+    const sanitized = sanitizeMarkdown(markdown);
+    expect(sanitized).not.toBe(markdown);
+    expect(timeMarks(sanitized).map((mark) => mark.page)).toEqual([0, 65, 130]);
   });
 
   test("only at a line's start, and never backwards", () => {

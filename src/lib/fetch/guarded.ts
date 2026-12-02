@@ -505,6 +505,9 @@ export type GuardedFetchOptions = {
   // A POST instead of a GET. It follows no redirect: a 307 would send the body on to
   // wherever the answer points, a 303 turn it into a GET of somewhere else.
   post?: GuardedPost;
+  // No redirect followed (a refusal instead): for a URL that must be answered where it
+  // is (a YouTube caption track, src/lib/ingest/extract/youtube.ts).
+  noRedirects?: boolean;
 };
 
 // GETs (or POSTs to) a URL given by a user: http(s) only, public addresses only (every hop), at most
@@ -538,7 +541,7 @@ export async function guardedFetch(
 
       if (REDIRECT_STATUSES.has(status)) {
         response.destroy();
-        if (options.post) throw new FetchRefused("bad-redirect");
+        if (options.post || options.noRedirects) throw new FetchRefused("bad-redirect");
         const location = response.headers.location;
         if (!location) throw new FetchRefused("bad-redirect");
         if (redirects === MAX_REDIRECTS) throw new FetchRefused("too-many-redirects");
