@@ -9,6 +9,7 @@ import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
 import { pruneDone } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
+import { presentationJob } from "@/lib/presentation/job";
 import { mindMapJob } from "@/lib/studio/mind-map-job";
 import { flashcardsJob } from "@/lib/studio-outputs/flashcards";
 import { infographicJob } from "@/lib/studio-outputs/infographic";
@@ -28,6 +29,7 @@ const defined = [
   audioJob(),
   mindMapJob,
   infographicJob(),
+  presentationJob,
 ];
 const jobs = createRegistry([...defined, ...placeholderStudioJobs(defined)]);
 

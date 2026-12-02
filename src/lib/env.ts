@@ -115,6 +115,14 @@ export const schemas = {
     // Its bearer token; a local docler may run without one.
     DOCLER_API_TOKEN: z.string().min(1).optional(),
   }),
+  browser: z.object({
+    // Chromium for the slides (marp-cli, src/lib/presentation/render.ts); without it the
+    // usual paths are tried (Debian's chromium-headless-shell and chromium first).
+    CHROME_PATH: z.string().min(1).optional(),
+    // Chromium's sandbox needs user namespaces, which Docker's default seccomp profile
+    // denies: the image sets it (marp-cli turns the sandbox off with it).
+    CHROME_NO_SANDBOX: z.stringbool().optional(),
+  }),
   limits: z.object({
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(20),
     MAX_URLS_PER_ADD: z.coerce.number().int().positive().default(10),
@@ -152,6 +160,7 @@ export const observabilityEnv = lazyEnv("observability", schemas.observability);
 export const aiEnv = lazyEnv("ai", schemas.ai);
 export const doclerEnv = lazyEnv("docler", schemas.docler);
 export const limitsEnv = lazyEnv("limits", schemas.limits);
+export const browserEnv = lazyEnv("browser", schemas.browser);
 
 export type AuthEnv = ReturnType<typeof authEnv>;
 export type AiEnv = ReturnType<typeof aiEnv>;

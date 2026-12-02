@@ -40,7 +40,7 @@ x-laptoplm: &laptoplm
   depends_on:
     laptoplm-migrate:
       condition: service_completed_successfully
-  # tini as PID 1: forwards signals and reaps child processes (ffmpeg, later Chromium).
+  # tini as PID 1: forwards signals and reaps child processes (ffmpeg, Chromium).
   init: true
   restart: unless-stopped
 
@@ -123,7 +123,7 @@ services:
       - default
       - docler_default
       - rustrak_default
-    # Room for Chromium (Marp) and ffmpeg later.
+    # Room for Chromium (marp-cli, one browser at a time) and ffmpeg.
     mem_limit: 2g
 
 volumes:

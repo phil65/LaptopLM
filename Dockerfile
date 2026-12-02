@@ -1,6 +1,6 @@
 # One image for the app (`next start`), the worker and the one-shot migrate service.
 # No `output: "standalone"`: it would leave out the worker, migrate.ts and drizzle/.
-# Debian, not Alpine: Chromium (Marp) comes later.
+# Debian, not Alpine: Debian packages Chromium (Marp) and ffmpeg.
 FROM oven/bun:1.4.5 AS base
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -25,12 +25,20 @@ RUN bun run build && rm -rf .next/cache
 
 FROM base AS runtime
 ENV NODE_ENV=production
-# ffmpeg for the audio overview (M3).
+# ffmpeg for the audio overview; Chromium for the slides (marp-cli renders PNG, PDF and
+# PPTX with it): Debian's headless shell, the smallest build (no GTK; about 320 MB on top
+# of ffmpeg's libraries, the full browser 200 MB more), and Liberation's fonts (Arial's
+# metrics) for Marp's default theme. In the app's image too, which is the worker's.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg \
+  && apt-get install -y --no-install-recommends ffmpeg chromium-headless-shell \
+    fonts-liberation \
   && rm -rf /var/lib/apt/lists/*
-# A fixed UID/GID: packages installed later (Chromium in M5) can't shift it under the
-# existing `files` volume.
+# Chromium's sandbox needs user namespaces, which Docker's default seccomp profile denies.
+# Without it Chromium only ever renders our own Markdown (HTML off, every text escaped)
+# with no network (src/lib/presentation/render.ts).
+ENV CHROME_PATH=/usr/bin/chromium-headless-shell CHROME_NO_SANDBOX=1
+# A fixed UID/GID: packages installed later can't shift it under the existing `files`
+# volume.
 RUN groupadd --system --gid 10001 app \
   && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app \
     --shell /usr/sbin/nologin app \
