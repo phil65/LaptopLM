@@ -81,7 +81,7 @@ export function runIsolated(
   payload: Uint8Array,
   { timeoutMs, maxRssBytes = MAX_ISOLATED_RSS, signal }: IsolateOptions,
 ): Promise<unknown> {
-  signal?.throwIfAborted();
+  if (signal?.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(
       ENV_KEYS.flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : [])),

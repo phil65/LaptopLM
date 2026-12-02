@@ -92,15 +92,18 @@ export const MESSAGES = {
 // What docler says went wrong stays in the log: it can name internals (paths, hashes).
 const MAX_LOGGED_DETAIL = 500;
 
-// A body up to `max` bytes, as text; `complete` false when there was more (not read).
+// A body up to `max` bytes, as text; `complete` false when there was more (not read). A
+// prefix keeps what fits (an error's detail); without, an answer too large is refused as
+// soon as it says or shows so, and nothing of it is decoded.
 async function readUpTo(
   response: Response,
   max: number,
+  { prefix = false } = {},
 ): Promise<{ text: string; complete: boolean }> {
   const declared = Number(response.headers.get("content-length") ?? Number.NaN);
   const reader = response.body?.getReader();
   if (!reader) return { text: "", complete: true };
-  if (declared > max) {
+  if (!prefix && declared > max) {
     await reader.cancel();
     return { text: "", complete: false };
   }
@@ -114,6 +117,7 @@ async function readUpTo(
     if (size > max) {
       // oxlint-disable-next-line no-await-in-loop -- once, on the way out
       await reader.cancel();
+      if (!prefix) return { text: "", complete: false };
       chunks.push(value.subarray(0, value.byteLength - (size - max)));
       return { text: new TextDecoder().decode(Buffer.concat(chunks)), complete: false };
     }
@@ -124,7 +128,7 @@ async function readUpTo(
 
 async function detailOf(response: Response): Promise<string> {
   try {
-    return (await readUpTo(response, MAX_LOGGED_DETAIL * 4)).text.slice(
+    return (await readUpTo(response, MAX_LOGGED_DETAIL * 4, { prefix: true })).text.slice(
       0,
       MAX_LOGGED_DETAIL,
     );

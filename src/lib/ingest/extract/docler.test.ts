@@ -191,6 +191,23 @@ describe("convert", () => {
     );
   });
 
+  test("an encrypted PDF, with a long error body (review of the M7 fixes)", async () => {
+    const body = JSON.stringify({
+      detail: "Error during conversion: PDF requires a password",
+      traceback: "x".repeat(5000),
+    });
+    mock.reply((_request, res) => {
+      res.writeHead(400, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      });
+      res.end(body);
+    });
+    expect((await failure(client().convert(pdf, "pdf"))).message).toBe(
+      MESSAGES.protected,
+    );
+  });
+
   test("an answer in another shape", async () => {
     mock.reply((_request, res) => json(res, 200, { markdown: "# Text" }));
     const error = await failure(client().convert(pdf, "pdf"));

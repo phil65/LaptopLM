@@ -132,15 +132,19 @@ const OPENERS = /[\\[<]/g;
 // Brackets left open within one paragraph (`[[[[…a](x)](x)…`) or closed without an opener
 // (`a]]]]…`) make micromark's work grow with the square of their number: 100 KB take
 // minutes, 1 MB hours, all of it synchronous (security review INPUT-2). No document nests
-// links (CommonMark doesn't even allow it) nor leaves dozens of brackets unmatched: such a
-// paragraph (text between blank lines, which no link crosses) is escaped as a whole before
-// parsing, in one linear pass; escaped brackets parse in linear time. The worker parses in
-// a child process with a timeout as well (../isolated.ts): micromark has other slow
-// inputs; this keeps the common one cheap, also in the app's process.
-const MAX_OPEN_BRACKETS = 32;
-const MAX_STRAY_BRACKETS = 64;
+// links (CommonMark doesn't even allow it) nor leaves hundreds of brackets unmatched in one
+// paragraph (half-open intervals like `[0, 10)` leave some): such a paragraph (text between
+// blank lines, which no link crosses) is escaped as a whole, in one linear pass, before
+// each parse (taking images apart can leave such brackets for the next pass); escaped
+// brackets parse in linear time. The count is a heuristic: brackets in code spans,
+// autolinks or link targets count as matching where micromark ignores them. The worker
+// parses in a child process with a timeout as well (../isolated.ts), which bounds those
+// and micromark's other slow inputs; this keeps the common case cheap, also in the app's
+// process (model output there is a few thousand tokens at most).
+const MAX_OPEN_BRACKETS = 256;
+const MAX_STRAY_BRACKETS = 256;
 const BRACKETS = /[\\[\]<]/g;
-const BLANK_LINE = /(\n[ \t]*\n)/;
+const BLANK_LINE = /(\r?\n[ \t]*\r?\n)/;
 
 function unbalanced(block: string): boolean {
   let open = 0;
@@ -171,13 +175,15 @@ export function escapeUnbalancedBrackets(markdown: string): string {
 export function sanitizeMarkdown(markdown: string): string {
   // Images, links and definitions all need a bracket; autolinks (<scheme:…>) an angle one.
   if (!/[[<]/.test(markdown)) return markdown;
-  let text = escapeUnbalancedBrackets(markdown);
+  let text = markdown;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const next = sanitizeOnce(text);
+    const next = sanitizeOnce(escapeUnbalancedBrackets(text));
     if (next === text) return text;
     text = next;
   }
-  return sanitizeOnce(text) === text ? text : text.replaceAll(OPENERS, "\\$&");
+  return sanitizeOnce(escapeUnbalancedBrackets(text)) === text
+    ? text
+    : text.replaceAll(OPENERS, "\\$&");
 }
 
 // Generated texts that may carry emphasis and nothing else (the notebook summary): a

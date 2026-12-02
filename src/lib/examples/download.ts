@@ -41,12 +41,18 @@ export async function download(
     });
     const location = response.headers.get("location");
     if (response.status < 300 || response.status >= 400 || location === null) break;
+    // oxlint-disable-next-line no-await-in-loop -- the redirect's own body is not wanted
+    await response.body?.cancel();
     if (hop === MAX_REDIRECTS) throw new Error("too many redirects");
     target = new URL(location, target);
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > maxBytes) throw new Error(`too large (${declared} bytes)`);
+  if (!response.ok || declared > maxBytes) {
+    await response.body?.cancel();
+    throw new Error(
+      response.ok ? `too large (${declared} bytes)` : `HTTP ${response.status}`,
+    );
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {

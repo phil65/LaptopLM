@@ -148,6 +148,24 @@ describe("sanitizeMarkdown: hostile nesting (security review INPUT-2)", () => {
     expect(sanitizeMarkdown(markdown)).toBe(markdown);
   });
 
+  test("a table of half-open intervals, code and links stays as it is (review of the M7 fixes)", () => {
+    const rows = Array.from(
+      { length: 60 },
+      (_, i) => `| [${i}, ${i + 10}) | \`x[0]\` | [ref](https://example.org/${i}) |`,
+    );
+    const markdown = ["| Range | Code | Link |", "| --- | --- | --- |", ...rows].join(
+      "\n",
+    );
+    expect(sanitizeMarkdown(markdown)).toBe(markdown);
+  });
+
+  test("paragraphs split at CRLF blank lines too", () => {
+    const result = sanitizeMarkdown(
+      `[ok](https://example.org/)\r\n\r\n${"[".repeat(300)}`,
+    );
+    expect(result).toStartWith("[ok](https://example.org/)\r\n\r\n\\[");
+  });
+
   test("a paragraph of many links side by side keeps them", () => {
     const table = Array.from(
       { length: 2000 },

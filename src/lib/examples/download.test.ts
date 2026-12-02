@@ -52,6 +52,28 @@ describe("download (security review INPUT-6)", () => {
     expect(pulled).toBeLessThan(20);
   });
 
+  test("bodies not read are cancelled: a redirect's, an error's (review of the M7 fixes)", async () => {
+    const cancelled: string[] = [];
+    const body = (name: string) =>
+      new ReadableStream<Uint8Array>({
+        cancel: () => {
+          cancelled.push(name);
+        },
+      });
+    const { get } = sites({
+      "https://site.example/a.pdf": () =>
+        new Response(body("redirect"), {
+          status: 302,
+          headers: { location: "/b.pdf" },
+        }),
+      "https://site.example/b.pdf": () => new Response(body("error"), { status: 403 }),
+    });
+    await expect(download("https://site.example/a.pdf", { fetch: get })).rejects.toThrow(
+      "HTTP 403",
+    );
+    expect(cancelled).toEqual(["redirect", "error"]);
+  });
+
   test("too many redirects", async () => {
     const { get } = sites({ "https://site.example/a.pdf": () => redirect("/a.pdf") });
     await expect(download("https://site.example/a.pdf", { fetch: get })).rejects.toThrow(

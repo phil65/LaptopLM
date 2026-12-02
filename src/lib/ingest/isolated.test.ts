@@ -57,6 +57,22 @@ describe("runIsolated (security review INPUT-2 to 4)", () => {
     expect(error).toBe(reason);
   });
 
+  test("an already cancelled call rejects, it doesn't throw (review of the M7 fixes)", async () => {
+    const reason = new Error("cancelled");
+    let thrown: unknown = null;
+    let call: Promise<unknown> | undefined;
+    try {
+      call = runIsolated("echo", {}, bytes(""), {
+        timeoutMs: 10_000,
+        signal: AbortSignal.abort(reason),
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeNull();
+    expect(await call?.catch((e: unknown) => e)).toBe(reason);
+  });
+
   test("an ExtractionError in the child comes back as one", async () => {
     using _ = spyOn(console, "warn").mockImplementation(() => {});
     const deep = "<div>".repeat(600) + "x";
