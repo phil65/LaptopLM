@@ -309,4 +309,22 @@ describe("verifyMarp", () => {
     );
     expect(() => verifyMarp(markdown, subject.slides)).toThrow("unexpected <img>");
   });
+
+  test("refuses a directive that loads a URL, though the notes are intact (review 5.4 #4)", () => {
+    const subject = deck([slide()]);
+    const markdown = deckToMarp(subject);
+    for (const directive of [
+      "<!-- _backgroundImage: url(https://evil.example/x.png) -->",
+      "<!-- backgroundImage: url('https://evil.example/x.png') -->",
+      '<!-- style: "section { background: url(https://evil.example/x.png) }" -->',
+      "<!-- style: \"@import 'https://evil.example/x.css';\" -->",
+    ]) {
+      const injected = markdown.replace(
+        "<!-- _class: content -->",
+        `<!-- _class: content -->\n\n${directive}`,
+      );
+      expect(() => verifyMarp(injected, subject.slides)).toThrow("load a URL");
+    }
+    expect(() => verifyMarp(markdown, subject.slides)).not.toThrow();
+  });
 });

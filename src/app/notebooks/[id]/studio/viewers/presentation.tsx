@@ -81,6 +81,26 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
+  // In fullscreen the keys work wherever the focus is (a click on the black bars around
+  // the slide takes it off the controls). A key a control has handled is left alone.
+  const shown = useRef(index);
+  useEffect(() => {
+    shown.current = index;
+  }, [index]);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey)
+        return;
+      const next = slideForKey(event.key, shown.current, count);
+      if (next === null) return;
+      event.preventDefault();
+      setCurrent(next);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [fullscreen, count]);
+
   // The current thumbnail stays in view (without scrolling the page around it).
   useEffect(() => {
     thumbnails.current[index]?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -158,10 +178,11 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
           variant="secondary"
           size="icon-sm"
           aria-label="Previous slide"
-          disabled={index === 0}
+          // Not `disabled`: a disabled button loses the focus, and the keys with it.
+          aria-disabled={index === 0}
           onClick={() => go(index - 1)}
           onKeyDown={onKeyDown}
-          className="absolute top-1/2 left-2 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
+          className="absolute top-1/2 left-2 aria-disabled:opacity-40 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
         >
           <ChevronLeft />
         </Button>
@@ -169,10 +190,10 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
           variant="secondary"
           size="icon-sm"
           aria-label="Next slide"
-          disabled={index === count - 1}
+          aria-disabled={index === count - 1}
           onClick={() => go(index + 1)}
           onKeyDown={onKeyDown}
-          className="absolute top-1/2 right-2 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
+          className="absolute top-1/2 right-2 aria-disabled:opacity-40 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
         >
           <ChevronRight />
         </Button>

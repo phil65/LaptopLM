@@ -1,16 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative as relativePath } from "node:path";
 
 import type { Deck } from "./deck";
 import { deckToMarp } from "./marp";
 import {
   BrowserMissingError,
   findBrowser,
+  killProcessesUnder,
   RenderError,
   renderDeck,
   type RenderStep,
@@ -110,6 +111,16 @@ describe("findBrowser", () => {
     await expect(findBrowser({ CHROME_PATH: dir }, [exe])).rejects.toThrow("CHROME_PATH");
   });
 
+  test("a relative CHROME_PATH comes back absolute (review 5.4 #7)", async () => {
+    const dir = await mkdtemp(join(base, "browsers-"));
+    const exe = join(dir, "chrome");
+    await writeFile(exe, "#!/bin/sh\n");
+    await chmod(exe, 0o755);
+    const relative = relativePath(process.cwd(), exe);
+    expect(relative.startsWith("/")).toBe(false);
+    expect(await findBrowser({ CHROME_PATH: relative }, [])).toBe(exe);
+  });
+
   test("else the first executable of the usual paths, else a clear error", async () => {
     const dir = await mkdtemp(join(base, "browsers-"));
     const exe = join(dir, "chromium");
@@ -119,6 +130,34 @@ describe("findBrowser", () => {
     await expect(findBrowser({}, [join(dir, "nope")])).rejects.toThrow(
       /No Chromium found.*CHROME_PATH/,
     );
+  });
+});
+
+describe("killProcessesUnder", () => {
+  test("kills every process naming the folder, in any group or session (review 5.4 #3)", async () => {
+    const dir = await mkdtemp(join(base, "procs-"));
+    // Detached: a group and session of their own, as Puppeteer's browser and Chromium's
+    // crash handlers have; the folder only in their command line.
+    const children = [1, 2].map(() =>
+      spawn("sh", ["-c", "sleep 30", `${dir}/profile`], {
+        detached: true,
+        stdio: "ignore",
+      }),
+    );
+    expect(await waitUntil(() => processesUnder(dir).length === 2)).toBe(true);
+    const other = spawn("sh", ["-c", "sleep 30", `${base}/unrelated`], {
+      detached: true,
+      stdio: "ignore",
+    });
+    try {
+      expect(killProcessesUnder(dir)).toBe(2);
+      expect(await waitUntil(() => processesUnder(dir).length === 0)).toBe(true);
+      expect(children.every((child) => child.pid !== undefined)).toBe(true);
+      // Another folder's process is left alone.
+      expect(processesUnder(`${base}/unrelated`)).toHaveLength(1);
+    } finally {
+      other.kill("SIGKILL");
+    }
   });
 });
 

@@ -156,19 +156,23 @@ const ALLOWED_TAGS = new Set([
   "li",
 ]);
 const TAG = /<\/?([a-zA-Z][\w-]*)/g;
+// A URL in a slide's style (a background image directive) or the CSS (a `style`
+// directive's @import or url()): the default theme's own are data: URIs.
+const URL_IN_CSS = /url\(\s*(?!['"]?data:)|@import/i;
 let checker: Marp | undefined;
 
 /**
  * Renders the Markdown with Marp Core (in process, no browser) and checks what came
- * out: one section per slide, each slide's notes exactly its comment's text, and no
- * element but the ones slideMarkdown writes. A difference means the escaping missed
- * something: the job fails rather than render it.
+ * out: one section per slide, each slide's notes exactly its comment's text, no element
+ * but the ones slideMarkdown writes, and no URL in the HTML's styles or the CSS (what a
+ * directive such as `backgroundImage` or `style` would add). A difference means the
+ * escaping missed something: the job fails rather than render it.
  */
 export function verifyMarp(markdown: string, slides: readonly DeckSlide[]): void {
   // One instance, made on first use (that takes a while): render is synchronous and
   // keeps nothing from one call to the next that matters here.
   checker ??= new Marp({ ...MARP_OPTIONS, script: false });
-  const { html, comments } = checker.render(markdown);
+  const { html, css, comments } = checker.render(markdown);
   if (comments.length !== slides.length) {
     throw new MarpCheckError(
       `Marp made ${comments.length} slides of a deck with ${slides.length}`,
@@ -186,5 +190,9 @@ export function verifyMarp(markdown: string, slides: readonly DeckSlide[]): void
     if (!ALLOWED_TAGS.has(name!.toLowerCase())) {
       throw new MarpCheckError(`Marp's HTML has an unexpected <${name}> element`);
     }
+  }
+  const styles = [...html.matchAll(/style="([^"]*)"/g)].map((match) => match[1]!);
+  if (styles.some((style) => /url\(/i.test(style)) || URL_IN_CSS.test(css)) {
+    throw new MarpCheckError("Marp's styles load a URL");
   }
 }

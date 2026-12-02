@@ -1,7 +1,7 @@
 import "server-only";
 
 import { spawn } from "node:child_process";
-import { constants, readFileSync } from "node:fs";
+import { constants, readdirSync, readFileSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve as resolvePath } from "node:path";
 
 import { browserEnv } from "@/lib/env";
 
@@ -66,7 +66,9 @@ export async function findBrowser(
   paths: readonly string[] = BROWSER_PATHS,
 ): Promise<string> {
   if (env.CHROME_PATH !== undefined) {
-    if (await isExecutable(env.CHROME_PATH)) return env.CHROME_PATH;
+    // Absolute: marp-cli runs in the render's directory, not this one.
+    const path = resolvePath(env.CHROME_PATH);
+    if (await isExecutable(path)) return path;
     throw new BrowserMissingError(
       `CHROME_PATH (${env.CHROME_PATH}) is not an executable file: point it at a Chrome or Chromium`,
     );
@@ -116,11 +118,8 @@ const STDERR_TAIL = 2000;
 // loopback through the proxy too. No name resolves either, and WebRTC can't go around the
 // proxy. The other flags keep Chromium from calling home, from starting crash handlers
 // (each in a session of its own) and from a small /dev/shm (64 MB in a container).
-// Puppeteer starts the browser in a process group of its own, so killing marp-cli's
-// doesn't reach it: the wrapper notes its PID (the group's, and Chromium's after `exec`)
-// for killBrowsers.
+// The path is absolute (findBrowser), so it can't be read as an option.
 const OFFLINE_CHROMIUM = `#!/bin/sh
-echo "$$" >> "$LAPTOPLM_BROWSER_PIDS"
 exec "$LAPTOPLM_CHROMIUM" \\
   --proxy-server=127.0.0.1:9 \\
   --proxy-bypass-list='<-loopback>' \\
@@ -136,26 +135,53 @@ exec "$LAPTOPLM_CHROMIUM" \\
   "$@"
 `;
 
-/**
- * Kills the process group of every browser the wrapper started for this render that is
- * still running. A PID is only trusted while its command line still names the render's
- * directory (Chromium's profile is in it): a PID reused by another process is left alone.
- */
-function killBrowsers(pidsFile: string, dir: string): void {
-  let pids: string[];
+// The processes of a render: every one whose command line names its directory (marp-cli
+// its input and config, Chromium and each of its helpers the profile below it). The
+// directory's name is random, so no other process matches. Puppeteer starts the browser
+// in a process group (and crash handlers in sessions) of their own, which killing
+// marp-cli's group doesn't reach; and a helper can outlive its browser.
+function processesUnder(dir: string): number[] {
+  let entries: string[];
   try {
-    pids = readFileSync(pidsFile, "utf8").split("\n");
+    entries = readdirSync("/proc");
   } catch {
-    return;
+    return [];
   }
-  for (const pid of pids) {
-    if (!/^\d+$/.test(pid)) continue;
+  return entries.flatMap((entry) => {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) return [];
     try {
-      if (!readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(dir)) continue;
-      process.kill(-Number(pid), "SIGKILL");
+      return readFileSync(`/proc/${entry}/cmdline`, "utf8").includes(dir)
+        ? [Number(entry)]
+        : [];
     } catch {
-      // Gone already (or not ours to read).
+      // Gone meanwhile, or not ours to read.
+      return [];
     }
+  });
+}
+
+/** Kills every process of the render (SIGKILL); the number it found. */
+export function killProcessesUnder(dir: string): number {
+  const pids = processesUnder(dir);
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+  return pids.length;
+}
+
+const REAP_WAIT_MS = 3000;
+
+// Kills the render's processes and waits until they're gone (a dying Chromium can still
+// hold or recreate files in the directory), a few seconds at most.
+async function reap(dir: string): Promise<void> {
+  const until = Date.now() + REAP_WAIT_MS;
+  while (killProcessesUnder(dir) > 0 && Date.now() < until) {
+    // oxlint-disable-next-line no-await-in-loop -- polling until they're gone
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -197,10 +223,10 @@ export async function renderDeck(
   }
   signal?.throwIfAborted();
   const browser = options.browser ?? (await findBrowser());
+  if (!isAbsolute(browser)) throw new RangeError("browser must be an absolute path");
   const noSandbox = options.noSandbox ?? browserEnv().CHROME_NO_SANDBOX ?? false;
 
   const dir = await mkdtemp(join(tmpdir(), "laptoplm-slides-"));
-  const browserPids = join(dir, "browser.pids");
   try {
     // Server-made names only: nothing from the deck reaches a path or an argument.
     const home = join(dir, "home");
@@ -208,13 +234,17 @@ export async function renderDeck(
     const input = join(dir, "deck.md");
     const config = join(dir, "marp.config.json");
     const wrapper = join(dir, "chromium.sh");
-    await Promise.all([
+    // allSettled: on a failed write, the others finish before `finally` removes the
+    // directory (a late one would recreate a file in it).
+    const setup = await Promise.allSettled([
       mkdir(home),
       mkdir(out),
       writeFile(input, markdown),
       writeFile(config, JSON.stringify(CONFIG)),
       writeFile(wrapper, OFFLINE_CHROMIUM, { mode: 0o700 }),
     ]);
+    const failed = setup.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
     // Chromium's profile, crash reports and shared memory, and marp-cli's own temporary
     // files, all land in the directory removed below. TMPDIR is the directory itself:
     // Chromium puts a Unix socket there, whose path can't be longer than 107 bytes.
@@ -228,7 +258,6 @@ export async function renderDeck(
       LANG: "C.UTF-8",
       NO_COLOR: "1",
       LAPTOPLM_CHROMIUM: browser,
-      LAPTOPLM_BROWSER_PIDS: browserPids,
       ...(noSandbox ? { CHROME_NO_SANDBOX: "1" } : {}),
     };
 
@@ -257,7 +286,7 @@ export async function renderDeck(
           env,
           signal,
           timeoutMs,
-          onStop: () => killBrowsers(browserPids, dir),
+          onStop: () => killProcessesUnder(dir),
         },
       );
     };
@@ -274,9 +303,14 @@ export async function renderDeck(
     );
     return { slides, pdf, pptx };
   } finally {
-    // A browser marp-cli didn't close (it failed, or was killed): it would write on.
-    killBrowsers(browserPids, dir);
-    await rm(dir, { recursive: true, force: true });
+    // A browser marp-cli didn't close (it failed, or was killed) would write on. Then the
+    // directory goes; if that fails, the render's own outcome still stands.
+    await reap(dir);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(
+      (error: unknown) => {
+        console.warn("Couldn't remove a slide render's directory", dir, error);
+      },
+    );
   }
 }
 
@@ -325,7 +359,7 @@ async function readOutput(
 
 // Runs marp-cli with this runtime (Bun in the worker; marp-cli runs on it) in a process
 // group of its own; abort and timeout kill that group and, through `onStop`, the
-// browser's. Settles only once the process has exited, so the caller's cleanup never
+// browser's processes. Settles only once the process has exited, so the caller's cleanup never
 // races it.
 function runMarp(
   args: string[],
@@ -335,7 +369,7 @@ function runMarp(
     signal?: AbortSignal;
     timeoutMs: number;
     // Kills what runs outside marp-cli's group (its browser).
-    onStop: () => void;
+    onStop: () => unknown;
   },
 ): Promise<void> {
   const { cwd, env, signal, timeoutMs, onStop } = options;
@@ -358,14 +392,16 @@ function runMarp(
 
     const stop = (reason: unknown) => {
       stopped ??= reason;
-      if (exited || child.pid === undefined) return;
-      onStop();
-      try {
-        // marp-cli's whole group (Bun's or Node's helpers with it).
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
+      // marp-cli's group first, so that it can't start another browser; only while it
+      // runs: once it has exited, its PID (the group's ID) may belong to another process.
+      if (!exited && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
       }
+      onStop();
     };
     const onAbort = () => stop(signal!.reason);
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -373,6 +409,9 @@ function runMarp(
       () => stop(new RenderError(`marp-cli timed out after ${timeoutMs} ms`)),
       timeoutMs,
     );
+    child.on("exit", () => {
+      exited = true;
+    });
     const done = () => {
       exited = true;
       clearTimeout(timer);

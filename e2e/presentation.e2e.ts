@@ -86,6 +86,26 @@ test("a presentation is rendered, shown slide by slide, and downloads as PDF and
   await expect(viewer.getByText("Slide 3 of 4")).toBeVisible();
   await expect(viewer.getByText("Plate tectonics")).toBeVisible();
 
+  // Fullscreen: the keys work with the focus anywhere (review 5.4 #5).
+  await viewer.getByRole("button", { name: "Fullscreen" }).click();
+  await expect(viewer.getByRole("button", { name: "Exit fullscreen" })).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer.getByText("Slide 4 of 4")).toBeVisible();
+  // Next takes the viewer to the last slide and keeps the focus there (aria-disabled,
+  // not disabled), so the keys still work.
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer.getByText("Slide 3 of 4")).toBeVisible();
+  const next = viewer.getByRole("button", { name: "Next slide", exact: true });
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect(viewer.getByText("Slide 4 of 4")).toBeVisible();
+  await expect(next).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(viewer.getByText("Slide 1 of 4")).toBeVisible();
+  await viewer.getByRole("button", { name: "Exit fullscreen" }).click();
+  await expect(viewer.getByRole("button", { name: "Fullscreen" })).toBeVisible();
+
   // The files through the owner-checked route.
   for (const [name, type, magic] of [
     ["PDF", "application/pdf", "%PDF-"],

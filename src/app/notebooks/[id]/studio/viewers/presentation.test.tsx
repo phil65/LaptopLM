@@ -107,6 +107,14 @@ describe("the presentation viewer", () => {
     expect(document.body.textContent).toContain("Welcome <b>all</b>.");
     expect(document.querySelector("b")).toBeNull();
     expect(document.body.textContent).toContain("Slide 1 of 2");
+    // Not disabled: a disabled button would drop the focus, and the keys with it
+    // (review 5.4 #5).
+    const previous = document.querySelector('[aria-label="Previous slide"]')!;
+    expect(previous.hasAttribute("disabled")).toBe(false);
+    expect(previous.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      document.querySelector('[aria-label="Next slide"]')!.getAttribute("aria-disabled"),
+    ).toBe("false");
   });
 
   test("without content or downloads it still shows the slides", () => {
