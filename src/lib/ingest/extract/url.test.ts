@@ -9,6 +9,7 @@ import { FetchRefused } from "@/lib/fetch/guarded";
 import { sanitizeMarkdown } from "./markdown";
 import { ExtractionError } from "./meta";
 import {
+  EMPTY_PAGE,
   MAX_DEPTH,
   MAX_TAGS,
   MIN_TEXT_CHARS,
@@ -324,7 +325,7 @@ describe("extractHtml: too little text", () => {
       `<form><select>${Array.from({ length: 200 }, (_, i) => `<option>Country ${i}</option>`).join("")}</select></form>`,
     ],
   ])("%s isn't article text (review 9)", async (_name, filler) => {
-    const html = `<html><body><article><p>Sign in to continue.</p>${filler}</article></body></html>`;
+    const html = `<html><head><script src="/app.js"></script></head><body><article><p>Sign in to continue.</p>${filler}</article></body></html>`;
     const error = await rejected(() => extractHtml(page(html)));
     expect(error.message).toBe(NEEDS_JAVASCRIPT);
   });
@@ -332,6 +333,61 @@ describe("extractHtml: too little text", () => {
   test("an article passes", async () => {
     const result = await extractHtml(page(await fixture("article.html")));
     expect(result.markdown).toContain("Orkney");
+  });
+});
+
+// Issue #1: a short page is only a page that needs JavaScript when it shows signs of it.
+describe("extractHtml: short pages", () => {
+  const example = `<!doctype html><html lang="en"><head><title>Example Domain</title>
+    <style>body{margin:15vh auto}</style></head><body><div><h1>Example Domain</h1>
+    <p>This domain is for use in documentation examples without needing permission.
+    Avoid use in operations.<p><a href="https://iana.org/domains/example">Learn more</a>
+    </div></body></html>`;
+
+  test("a short static page (example.com) keeps its text", async () => {
+    const result = await extractHtml(page(example, "https://example.com/"));
+    expect(result.clientRendered).toBe(false);
+    expect(result.markdown).toContain("documentation examples");
+    expect(result.meta.title).toBe("Example Domain");
+  });
+
+  test("a script beside enough text of its own isn't a shell", async () => {
+    const html = example.replace(
+      "</head>",
+      `<script src="https://analytics.example/a.js"></script>
+       <script type="application/ld+json">{"@type":"WebSite"}</script></head>`,
+    );
+    const result = await extractHtml(page(html, "https://example.com/"));
+    expect(result.markdown).toContain("documentation examples");
+  });
+
+  test("data scripts alone are no code", async () => {
+    const html = `<html><head><script type="application/ld+json">{"a":1}</script></head>
+      <body><p>Opening hours: Monday to Friday, nine to five.</p></body></html>`;
+    const result = await extractHtml(page(html));
+    expect(result.markdown).toContain("Opening hours");
+  });
+
+  test("an empty app root with scripts needs JavaScript, whatever text is beside it", async () => {
+    const html = `<html><head><script src="/main.js"></script></head><body>
+      <header>${"Products Pricing Docs Blog Company Careers ".repeat(4)}</header>
+      <div id="__next"></div></body></html>`;
+    const error = await rejected(() => extractHtml(page(html)));
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
+  test("a body of scripts and a loading line needs JavaScript", async () => {
+    const html = `<html><body><p>Loading…</p><script>start()</script></body></html>`;
+    const error = await rejected(() => extractHtml(page(html)));
+    expect(error.message).toBe(NEEDS_JAVASCRIPT);
+  });
+
+  test("a page without text says so", async () => {
+    const error = await rejected(() =>
+      extractHtml(page("<html><head><title>Nothing</title></head><body></body></html>")),
+    );
+    expect(error.message).toBe(EMPTY_PAGE);
+    expect(error.retryable).toBe(false);
   });
 });
 

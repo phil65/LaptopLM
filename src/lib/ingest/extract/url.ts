@@ -32,11 +32,14 @@ export type Fetcher = (
   options?: GuardedFetchOptions,
 ) => Promise<FetchedResource>;
 
-// Below this the page is a shell a script fills in (or a bot check, like the AWS WAF
-// challenge EUR-Lex and the European Parliament answer with HTTP 202): no source.
+// Below this a page with signs of client-side rendering (clientRendered) is a shell a
+// script fills in, or a bot check (the AWS WAF challenge EUR-Lex and the European
+// Parliament answer with HTTP 202): no source. A short page without them is just short
+// (example.com, issue #1) and is kept.
 export const MIN_TEXT_CHARS = 500;
 
 export const NEEDS_JAVASCRIPT = "This page needs JavaScript to show its content.";
+export const EMPTY_PAGE = "This page has no text.";
 
 // The guarded fetch's refusals that may work later (a name that doesn't resolve is
 // almost always a typo).
@@ -61,7 +64,13 @@ export async function fetchUrl(
   }
 }
 
-export type HtmlExtraction = { markdown: string; meta: RawMeta; textLength: number };
+export type HtmlExtraction = {
+  markdown: string;
+  meta: RawMeta;
+  textLength: number;
+  /** The page shows signs of being filled in by a script (clientRendered). */
+  clientRendered: boolean;
+};
 
 type Element = ReturnType<typeof parseHTML>["document"]["documentElement"];
 
@@ -199,6 +208,46 @@ const REMOVED = [
   "input",
   "svg",
 ].join(", ");
+
+// A body with scripts and at most this much text of its own is a shell ("Loading…").
+const SHELL_TEXT_CHARS = 100;
+// The elements single-page apps mount into (React, Next.js, Nuxt, Gatsby, Angular, Vue).
+const APP_ROOTS = ["#root", "#app", "#__next", "#__nuxt", "#___gatsby", "app-root"].join(
+  ", ",
+);
+// Script types that hold data, not code (JSON-LD, import maps, templates).
+const DATA_SCRIPT = /json|template|importmap|speculationrules/i;
+
+function outermost(document: ParentNode, selector: string): Element[] {
+  return Array.from(document.querySelectorAll(selector)).filter(
+    (element) => !element.parentElement?.closest(selector),
+  ) as unknown as Element[];
+}
+
+// Signs that a script fills the page in: a <noscript> that asks for JavaScript, or code
+// with an empty app root or a body without text of its own. Read before Readability
+// changes the document; only asked about pages with too little article text.
+function clientRendered(document: ReturnType<typeof parseHTML>["document"]): boolean {
+  const asksForScript = Array.from(document.querySelectorAll("noscript")).some(
+    (element) => /javascript/i.test(element.textContent ?? ""),
+  );
+  if (asksForScript) return true;
+  const code = Array.from(document.querySelectorAll("script")).some(
+    (element) => !DATA_SCRIPT.test(element.getAttribute("type") ?? ""),
+  );
+  if (!code) return false;
+  const emptyRoot = Array.from(document.querySelectorAll(APP_ROOTS)).some(
+    (element) => collapsedLength(element.textContent) === 0,
+  );
+  if (emptyRoot) return true;
+  const body = document.body;
+  if (!body) return true;
+  const hidden = outermost(body as unknown as ParentNode, REMOVED).reduce(
+    (sum, element) => sum + collapsedLength(element.textContent),
+    0,
+  );
+  return collapsedLength(body.textContent) - hidden <= SHELL_TEXT_CHARS;
+}
 
 // A wiki's editing and citation chrome inside the article (MediaWiki's classes).
 const PAGE_NOISE = [".mw-editsection", "sup.reference", "sup.noprint"].join(", ");
@@ -369,6 +418,7 @@ function convert(html: string, pageUrl: string): HtmlExtraction {
   const baseHref = document.querySelector("base[href]")?.getAttribute("href");
   const base = linkTarget(baseHref ?? null, pageUrl) ?? pageUrl;
   const lang = document.documentElement?.getAttribute("lang");
+  const scripted = clientRendered(document);
 
   // Wikipedia's "[edit]" links and reference marks ("[26]"), which the passages would
   // show (exploration F8). Before Readability: it drops the classes that name them.
@@ -401,14 +451,19 @@ function convert(html: string, pageUrl: string): HtmlExtraction {
     language: firstLanguage(article?.lang, lang, own.locale),
   };
   const content = article?.content;
-  if (!content) return { markdown: "", meta, textLength: 0 };
+  if (!content) return { markdown: "", meta, textLength: 0, clientRendered: scripted };
   // Measured as converted: text in what Turndown would drop (a long <noscript>, a <select>
   // of countries) doesn't make a page an article.
   for (const element of Array.from(content.querySelectorAll(REMOVED))) element.remove();
   const markdown = withoutLeadingNavigation(
     createTurndown(base).turndown(content as unknown as Node),
   );
-  return { markdown, meta, textLength: collapsedLength(content.textContent) };
+  return {
+    markdown,
+    meta,
+    textLength: collapsedLength(content.textContent),
+    clientRendered: scripted,
+  };
 }
 
 /** A page's article as Markdown and what the page says about itself. */
@@ -430,7 +485,9 @@ export type PageConverter = (
 ) => HtmlExtraction | Promise<HtmlExtraction>;
 
 /**
- * A fetched page (HTML) as Markdown; too little text fails as a page that needs JS. The
+ * A fetched page (HTML) as Markdown. Too little text fails as a page that needs JS when
+ * the page shows signs of client-side rendering; a short page without them is kept, an
+ * empty one fails as such. The
  * worker converts in a child process (../isolated.ts, through ./index.ts); htmlToMarkdown
  * converts in this one.
  */
@@ -442,6 +499,10 @@ export async function extractHtml(
     html: true,
   });
   const result = await convertPage(html, resource.finalUrl);
-  if (result.textLength < MIN_TEXT_CHARS) throw new ExtractionError(NEEDS_JAVASCRIPT);
+  if (result.textLength >= MIN_TEXT_CHARS) return result;
+  if (result.clientRendered) throw new ExtractionError(NEEDS_JAVASCRIPT);
+  if (result.textLength === 0 || result.markdown.trim() === "") {
+    throw new ExtractionError(EMPTY_PAGE);
+  }
   return result;
 }
