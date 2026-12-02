@@ -32,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { callAction } from "@/lib/call-action";
 
+import { settleChange } from "./data";
 import { useWorkspace } from "./workspace";
 
 // The row menu's dialogs: rename, note, remove (confirmed).
@@ -50,6 +51,8 @@ type Change = {
   // Saved, or the source is gone (removed meanwhile, in another tab): the dialog has
   // nothing left to do either way.
   close: () => void;
+  // The change takes the source away (settleChange says why that matters).
+  leaves?: boolean;
   // Only when saved.
   saved?: () => void;
   failed?: string;
@@ -59,17 +62,18 @@ type Change = {
 function useSourceChange() {
   const { mutate } = useWorkspace();
   const [isPending, startTransition] = useTransition();
-  function run({ action, close, saved, failed = "Couldn't save, try again" }: Change) {
+  function run({
+    action,
+    close,
+    leaves,
+    saved,
+    failed = "Couldn't save, try again",
+  }: Change) {
     startTransition(async () => {
       const result = await callAction(action, failed);
-      await mutate();
-      if (!result.ok) {
-        toast.error(result.error);
-        if ("notFound" in result && result.notFound) close();
-        return;
-      }
-      close();
-      saved?.();
+      await settleChange(result, { leaves, close, refresh: mutate });
+      if (result.ok) saved?.();
+      else toast.error(result.error);
     });
   }
   return { isPending, run };
@@ -192,6 +196,7 @@ function RemoveDialog({ source, open, onOpenChange, onRemoved }: Props) {
     run({
       action: () => removeSourceAction({ id: source.id }),
       // Gone either way: the source view goes back to the list.
+      leaves: true,
       close: () => {
         onOpenChange(null);
         onRemoved?.();

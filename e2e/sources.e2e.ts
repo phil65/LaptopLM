@@ -234,13 +234,23 @@ test("a failed source shows why and retries; rename, note, select, remove", asyn
     .first()
     .click();
   await expect(sources.getByText("From a lecture")).toBeVisible();
-  await sources.getByRole("button", { name: "Back to sources" }).click();
 
-  await renamed.getByRole("button", { name: "Actions for Subduction" }).click();
+  // Removed from its open view: the view closes without loading the removed source
+  // again (issue #2: a trailing GET /api/sources/<id> answered 404).
+  const missing: string[] = [];
+  page.on("response", (response) => {
+    if (response.status() === 404 && new URL(response.url()).pathname.startsWith("/api/"))
+      missing.push(response.url());
+  });
+  await sources.getByRole("button", { name: "Actions for Subduction" }).click();
   await page.getByRole("menuitem", { name: "Remove" }).click();
   const confirm = page.getByRole("alertdialog", { name: "Remove source?" });
   await confirm.getByRole("button", { name: "Remove" }).click();
   await expect(confirm).toBeHidden();
+  await expect(sources.getByRole("button", { name: "Back to sources" })).toBeHidden();
   await expect(renamed).toHaveCount(0);
   await expect(failed).toBeVisible();
+  // Long enough for a revalidation that would follow the list's reload.
+  await page.waitForTimeout(1000);
+  expect(missing).toEqual([]);
 });

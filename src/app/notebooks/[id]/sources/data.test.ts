@@ -10,6 +10,7 @@ import {
   precheckFile,
   searchedCounts,
   selectionSummary,
+  settleChange,
   topicPrompt,
   urlLines,
   withAllSelected,
@@ -269,5 +270,46 @@ describe("what an answer searches", () => {
     expect(countLabel({ sources: 1, notes: 0 })).toBe("1 source");
     expect(countLabel({ sources: 3, notes: 1 })).toBe("3 sources · 1 note");
     expect(countLabel({ sources: 0, notes: 2 })).toBe("0 sources · 2 notes");
+  });
+});
+
+// What settleChange calls, in order.
+function recorder() {
+  const calls: string[] = [];
+  return {
+    calls,
+    close: () => calls.push("close"),
+    refresh: async () => {
+      calls.push("refresh");
+    },
+  };
+}
+
+describe("settleChange", () => {
+  test("a removal closes the view before the list drops the source (issue #2)", async () => {
+    const { calls, ...callbacks } = recorder();
+    await settleChange({ ok: true }, { leaves: true, ...callbacks });
+    expect(calls).toEqual(["close", "refresh"]);
+  });
+
+  test("a removal of a source already gone closes first too", async () => {
+    const { calls, ...callbacks } = recorder();
+    await settleChange(
+      { ok: false, error: "Not found", notFound: true },
+      { leaves: true, ...callbacks },
+    );
+    expect(calls).toEqual(["close", "refresh"]);
+  });
+
+  test("a rename closes once the list shows the new title", async () => {
+    const { calls, ...callbacks } = recorder();
+    await settleChange({ ok: true }, callbacks);
+    expect(calls).toEqual(["refresh", "close"]);
+  });
+
+  test("a refused change keeps the dialog open", async () => {
+    const { calls, ...callbacks } = recorder();
+    await settleChange({ ok: false, error: "Too long" }, { leaves: true, ...callbacks });
+    expect(calls).toEqual(["refresh"]);
   });
 });

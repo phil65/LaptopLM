@@ -49,6 +49,29 @@ export function retryLoad(error: unknown): boolean {
   return !(error instanceof FetchError && (error.status === 401 || error.status === 404));
 }
 
+type ChangeResult = { ok: true } | { ok: false; error: string; notFound?: true };
+
+/**
+ * After a change to a source (rename, note, remove): the list reloads, and the dialog
+ * closes when it has nothing left to do (saved, or the source is gone). A change that
+ * `leaves` (a removal, which also closes the source's view) closes before the list
+ * reloads: the open view would otherwise reload the source the list just dropped and get
+ * a 404 (issue #2).
+ */
+export async function settleChange(
+  result: ChangeResult,
+  {
+    leaves = false,
+    close,
+    refresh,
+  }: { leaves?: boolean; close: () => void; refresh: () => Promise<unknown> },
+): Promise<void> {
+  const done = result.ok || result.notFound === true;
+  if (done && leaves) close();
+  await refresh();
+  if (done && !leaves) close();
+}
+
 export function isPending(status: SourceStatus): boolean {
   return status === "queued" || status === "processing";
 }
