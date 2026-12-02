@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { eq } from "drizzle-orm";
+
 import { getDb, schema } from "@/lib/db";
 import { ensureExampleOwner } from "@/lib/examples/seed";
 import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
@@ -38,6 +40,13 @@ describe("note downloads", () => {
       title: "Writing",
       status: "streaming",
     });
+
+    const [writing] = await getDb()
+      .select({ id: schema.note.id })
+      .from(schema.note)
+      .where(eq(schema.note.title, "Writing"));
+    // Not written yet: nothing to download (as "all" leaves it out).
+    expect((await noteDownload(user.id, writing!.id)).status).toBe(409);
 
     const one = await noteDownload(user.id, first.id);
     expect(one.status).toBe(200);

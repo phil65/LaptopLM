@@ -529,6 +529,19 @@ function NoteEditor({
     };
   }, [note.id, saveNow, saver]);
 
+  // Until what the user typed while it saved is saved too; false when a save failed or
+  // the editor closed meanwhile (the note was deleted: nothing to export).
+  async function saveAll(): Promise<boolean> {
+    clearTimeout(timer.current);
+    for (;;) {
+      const saving = draft.current;
+      // oxlint-disable-next-line no-await-in-loop -- each round saves the edits of the last
+      const saved = await saver.flush(saving);
+      if (!saved || !mounted.current) return false;
+      if (draft.current === saving) return true;
+    }
+  }
+
   async function back() {
     clearTimeout(timer.current);
     // Until what the user typed while it saved is saved too. Stays open when a save
@@ -574,10 +587,7 @@ function NoteEditor({
           title={title || note.title}
           canRename={false}
           canExport
-          beforeExport={() => {
-            clearTimeout(timer.current);
-            return saver.flush(draft.current);
-          }}
+          beforeExport={saveAll}
           onDelete={() => setDialog("delete")}
         />
       </NoteBar>

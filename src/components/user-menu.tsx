@@ -2,7 +2,7 @@
 
 import { LogOut, Monitor, Moon, Sun, UserRound, type LucideIcon } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useEffect, useId, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
 
@@ -140,19 +140,41 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
 }
 
 // Today's limits, loaded each time the menu opens: what's left of each count and how
-// much of the AI budget is spent. Not menu items: text the menu shows.
+// much of the AI budget is spent. One menu item, so the arrow keys reach it, named by
+// the whole summary for screen readers (a menu reads only its items); selecting it does
+// nothing, the menu stays open.
 function Usage({ isGuest }: { isGuest: boolean }) {
   const { data, error } = useSWR(USAGE_URL, fetchUsage, {
     revalidateOnMount: true,
     revalidateOnFocus: false,
     dedupingInterval: 0,
+    shouldRetryOnError: false,
   });
-  const budgetId = useId();
   const percent = data ? Math.round(data.budgetUsed * 100) : 0;
+  const hint = isGuest ? "Sign in with GitHub to raise these limits." : "";
+  const name = error
+    ? "Usage today: couldn't load your usage."
+    : !data
+      ? "Usage today: loading."
+      : [
+          `Usage today: AI budget ${percent}% used.`,
+          ...data.items.map(
+            (item) =>
+              `${item.label}: ${Math.max(0, item.max - item.used)} of ${item.max} left.`,
+          ),
+          hint,
+        ]
+          .filter(Boolean)
+          .join(" ");
   return (
-    <section aria-label="Usage today" className="grid gap-2 px-1.5 py-1 text-xs">
-      <h3 className="text-muted-foreground">Usage today</h3>
-      {error && !data ? (
+    <DropdownMenuItem
+      aria-label={name}
+      onSelect={(event) => event.preventDefault()}
+      className="grid cursor-default gap-2 py-1 text-xs focus:bg-muted/50"
+    >
+      <p className="text-muted-foreground">Usage today</p>
+      {/* A refresh that failed: not the counts from before, which may be wrong now. */}
+      {error ? (
         <p className="text-muted-foreground">Couldn&apos;t load your usage.</p>
       ) : !data ? (
         <p className="text-muted-foreground">Loading…</p>
@@ -160,12 +182,11 @@ function Usage({ isGuest }: { isGuest: boolean }) {
         <>
           <div className="grid gap-1">
             <p className="flex justify-between gap-2">
-              <span id={budgetId}>AI budget</span>
+              <span>AI budget</span>
               <span className="text-muted-foreground tabular-nums">{percent}% used</span>
             </p>
             <Progress
               value={percent}
-              aria-labelledby={budgetId}
               className={percent >= 100 ? "*:bg-destructive" : undefined}
             />
           </div>
@@ -178,8 +199,8 @@ function Usage({ isGuest }: { isGuest: boolean }) {
                   <dd
                     className={
                       left === 0
-                        ? "text-destructive tabular-nums"
-                        : "text-muted-foreground tabular-nums"
+                        ? "text-right text-destructive tabular-nums"
+                        : "text-right text-muted-foreground tabular-nums"
                     }
                   >
                     {left} of {item.max} left
@@ -193,12 +214,8 @@ function Usage({ isGuest }: { isGuest: boolean }) {
           </p>
         </>
       )}
-      {isGuest && (
-        <p className="text-muted-foreground">
-          Sign in with GitHub to raise these limits.
-        </p>
-      )}
-    </section>
+      {hint && <p className="text-muted-foreground">{hint}</p>}
+    </DropdownMenuItem>
   );
 }
 

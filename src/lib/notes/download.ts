@@ -29,6 +29,14 @@ function notFound(message: string): Response {
 export async function noteDownload(userId: string, noteId: string): Promise<Response> {
   try {
     const note = await getNote(userId, noteId);
+    // A studio note being written (or that failed) has no text yet: as "Export all"
+    // leaves it out, so does this.
+    if (note.status !== "ready") {
+      return Response.json(
+        { error: "not-ready", message: "This note isn't written yet." },
+        { status: 409 },
+      );
+    }
     return download(note.title, noteMarkdown(note));
   } catch (error) {
     if (error instanceof NotFoundError) return notFound("Note not found");

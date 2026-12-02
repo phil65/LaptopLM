@@ -18,7 +18,8 @@ export function speedLabel(speed: Speed): string {
 
 // Set in this tab: storage events only reach the other tabs.
 const CHANGED = "laptoplm:audio-speed";
-// What was chosen, for a browser that doesn't store it.
+// The speed as last chosen here or in another tab; null until then (storage is read). It
+// wins over storage, which may refuse a write and keep an older value (review #3).
 let chosen: Speed | null = null;
 
 export function storeSpeed(speed: Speed): void {
@@ -33,8 +34,11 @@ export function storeSpeed(speed: Speed): void {
 
 /** For useSyncExternalStore: the speed, from storage, following other tabs too. */
 export function subscribeSpeed(onChange: () => void): () => void {
+  // Another tab's choice, its removal, or the storage cleared (key null).
   const onStorage = (event: StorageEvent) => {
-    if (event.key === SPEED_KEY) onChange();
+    if (event.key !== SPEED_KEY && event.key !== null) return;
+    chosen = event.key === null ? null : parseSpeed(event.newValue);
+    onChange();
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener(CHANGED, onChange);
@@ -45,10 +49,10 @@ export function subscribeSpeed(onChange: () => void): () => void {
 }
 
 export function speedSnapshot(): Speed {
+  if (chosen !== null) return chosen;
   try {
-    const stored = window.localStorage.getItem(SPEED_KEY);
-    return stored === null && chosen !== null ? chosen : parseSpeed(stored);
+    return parseSpeed(window.localStorage.getItem(SPEED_KEY));
   } catch {
-    return chosen ?? 1;
+    return 1;
   }
 }

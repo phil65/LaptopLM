@@ -38,6 +38,12 @@ describe("plainText", () => {
     );
   });
 
+  test("an empty table cell keeps its column", () => {
+    expect(plainText("| a | b | c |\n| - | - | - |\n| 1 |   | 3 |")).toBe(
+      "a\tb\tc\n1\t\t3",
+    );
+  });
+
   test("raw HTML is copied as the text it shows", () => {
     expect(plainText("a <b>bold</b> claim")).toBe("a <b>bold</b> claim");
   });

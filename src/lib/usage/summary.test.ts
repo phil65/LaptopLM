@@ -145,10 +145,8 @@ describe("usageSummary", () => {
     const other = await createTestUser({ isAnonymous: true });
     await spend(guest.id, 0.1, true);
     await spend(other.id, 3, true);
-    expect((await usageSummary(guest.id, { limits: LIMITS }))?.budgetUsed).toBeCloseTo(
-      0.775,
-      10,
-    );
+    // 3.1 of 4: whole percent.
+    expect((await usageSummary(guest.id, { limits: LIMITS }))?.budgetUsed).toBe(0.78);
   });
 
   test("a user that's gone: null", async () => {
@@ -169,6 +167,11 @@ describe("budgetUsed", () => {
     const busy = { ...spent, guests: 3 };
     expect(budgetUsed(busy, true, LIMITS)).toBe(0.75);
     expect(budgetUsed(busy, false, LIMITS)).toBe(0);
+  });
+
+  test("in whole percent: finer steps would show others' calls as they happen", () => {
+    expect(budgetUsed({ ...spent, total: 0.0123 }, false, LIMITS)).toBe(0);
+    expect(budgetUsed({ ...spent, total: 1.234 }, false, LIMITS)).toBe(0.12);
   });
 
   test("a limit of 0 is used up", () => {

@@ -80,10 +80,11 @@ function blockText(node: Nodes): string {
           );
         })
         .join("\n");
+    // Every cell, empty ones too: a column left out would shift the rest (review #4).
     case "table":
-      return node.children.map((row) => children(row, "\t")).join("\n");
+      return node.children.map((row) => blockText(row)).join("\n");
     case "tableRow":
-      return children(node, "\t");
+      return node.children.map((cell) => blockText(cell)).join("\t");
     // Nothing of these shows in the answer.
     case "definition":
     case "footnoteDefinition":

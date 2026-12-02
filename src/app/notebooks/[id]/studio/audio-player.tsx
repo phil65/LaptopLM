@@ -98,8 +98,10 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     const element = audio.current;
     if (!element) return;
     // Another track, or this one after it failed (offline for a moment): load it anew.
+    // A seek still waiting for an earlier load isn't this play's (seek sets its own after).
     if (loaded.current?.src !== next.src || element.error !== null) {
       element.src = next.src;
+      pendingSeek.current = null;
       setFailed(false);
     }
     loaded.current = next;
@@ -256,11 +258,17 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
           preload="metadata"
           className="h-10 w-full"
           onLoadedMetadata={(event) => {
+            const element = event.currentTarget;
             const pending = pendingSeek.current;
-            pendingSeek.current = null;
-            if (pending && pending.src === loaded.current?.src) {
-              event.currentTarget.currentTime = pending.seconds;
+            // Only the metadata of the track the seek is for (currentSrc is absolute).
+            if (
+              !pending ||
+              element.currentSrc !== new URL(pending.src, location.href).href
+            ) {
+              return;
             }
+            pendingSeek.current = null;
+            element.currentTime = pending.seconds;
           }}
           onPlay={() => setPlaying(true)}
           onPlaying={() => setFailed(false)}
@@ -269,6 +277,7 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
           onError={() => {
             // An element without a source (closed) reports an error too.
             if (audio.current?.getAttribute("src")) setFailed(true);
+            pendingSeek.current = null;
             setPlaying(false);
           }}
         />

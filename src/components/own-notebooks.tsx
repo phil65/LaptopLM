@@ -21,12 +21,17 @@ export function OwnNotebooks({
 }) {
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
-  const shown = notebooks.filter((notebook) => matchesTitle(notebook.title, deferred));
+  // Only while the box is shown: a delete down to one notebook hides it, and a query
+  // left behind would hide that one with nothing to clear it (review #1).
+  const searchable = notebooks.length > 1;
+  const shown = searchable
+    ? notebooks.filter((notebook) => matchesTitle(notebook.title, deferred))
+    : notebooks;
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <OwnHeading />
-        {notebooks.length > 1 && (
+        {searchable && (
           <div className="relative w-full sm:w-64">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"

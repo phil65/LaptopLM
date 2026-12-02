@@ -34,16 +34,23 @@ test("the user menu shows what's left today; a refused output links there", asyn
   await addTextSource(page, "Solar power");
 
   await page.getByRole("button", { name: "Guest" }).click();
-  const usage = page.getByRole("region", { name: "Usage today" });
+  // One menu item, named by the whole summary.
+  const usage = page.getByRole("menuitem", {
+    name: /^Usage today: AI budget \d+% used\./,
+  });
   // The guest's defaults (src/lib/env.ts): one of three notebooks made, nothing else used.
   await expect(left(usage, "Notebooks")).toHaveText("2 of 3 left");
   await expect(left(usage, "Audio overviews")).toHaveText("3 of 3 left");
   await expect(left(usage, "Infographics")).toHaveText("3 of 3 left");
   await expect(left(usage, "Web searches")).toHaveText("5 of 5 left");
   await expect(left(usage, "Audio minutes")).toHaveText("30 of 30 left");
-  await expect(usage.getByRole("progressbar", { name: "AI budget" })).toBeVisible();
+  await expect(usage.locator('[role="progressbar"]')).toBeVisible();
   await expect(usage).toContainText(/\d+% used/);
   await expect(usage).toContainText("Sign in with GitHub to raise these limits.");
+  await expect(usage).toHaveAccessibleName(/Notebooks: 2 of 3 left\./);
+  // Selecting it keeps the menu open.
+  await usage.click();
+  await expect(usage).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(usage).toBeHidden();
 

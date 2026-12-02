@@ -2,7 +2,7 @@
 
 import { cn } from "cn";
 import { SlidersHorizontal } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { getChatSettingsAction, saveChatSettingsAction } from "@/app/actions/chat";
@@ -42,14 +42,19 @@ export function ConfigureChat({
 }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<ChatSettings | null>(null);
+  // Each opening's load: only the latest one's answer counts (closed and opened again
+  // while the first was loading, its answer is old: review #5).
+  const opening = useRef(0);
 
   async function show() {
+    const current = ++opening.current;
     setSettings(null);
     setOpen(true);
     const result = await callAction(
       () => getChatSettingsAction({ id: notebookId }),
       "Couldn't load the chat's settings, try again",
     );
+    if (current !== opening.current) return;
     if (!result.ok) {
       setOpen(false);
       toast.error(result.error);

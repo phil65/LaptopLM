@@ -111,7 +111,12 @@ export function NotesGroup({
           className="shrink-0 rounded-full text-muted-foreground"
           asChild
         >
-          <a href={notesMarkdownUrl(notebookId)} download aria-label="Export all notes">
+          <a
+            href={notesMarkdownUrl(notebookId)}
+            download
+            aria-label="Export all notes"
+            title="Export all notes"
+          >
             <Download />
           </a>
         </Button>
@@ -208,7 +213,7 @@ function NoteRow({ note, onOpen }: { note: NoteItem; onOpen: () => void }) {
                 <Ellipsis />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" className="min-w-48">
               {/* The server takes no changes to a studio note before it's written. */}
               <DropdownMenuItem
                 disabled={note.status !== "ready"}

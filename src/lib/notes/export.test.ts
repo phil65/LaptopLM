@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { ChatCitation } from "@/lib/db/schema";
 
-import { markdownFileName, noteMarkdown, notesMarkdown } from "./export";
+import { escapeRawHtml, markdownFileName, noteMarkdown, notesMarkdown } from "./export";
 
 function citation(n: number, overrides: Partial<ChatCitation> = {}): ChatCitation {
   return {
@@ -58,6 +58,27 @@ describe("noteMarkdown", () => {
     );
   });
 
+  test("titles and page labels are text: a document's or a model's can't make Markdown", () => {
+    const citations = [
+      citation(1, { page: 1, pageLabel: "![](https://evil.example/p)" }),
+    ];
+    expect(
+      noteMarkdown({ title: "<img src=x> Topic #", markdown: "See [1].", citations }),
+    ).toBe(
+      [
+        "# \\<img src=x\\> Topic \\#",
+        "",
+        "See [1].",
+        "",
+        "**Sources**",
+        "",
+        "- \\[1\\] Source 1, p. \\!\\[\\](https://evil.example/p) (PDF p. 1)",
+        "",
+      ].join("\n"),
+    );
+    expect(notesMarkdown("*Rocks*", [])).toBe("# \\*Rocks\\*\n\nNo notes yet.\n");
+  });
+
   test("a title over several lines is one heading line", () => {
     expect(noteMarkdown({ title: "a\nb", markdown: "", citations: [] })).toBe("# a b\n");
   });
@@ -85,5 +106,25 @@ describe("markdownFileName", () => {
     expect(markdownFileName("...hidden")).toBe("hidden.md");
     expect(markdownFileName("  ")).toBe("Notes.md");
     expect(markdownFileName("x".repeat(300))).toBe(`${"x".repeat(100)}.md`);
+  });
+});
+
+describe("escapeRawHtml", () => {
+  test("raw HTML, inline and as a block, stays text; code keeps its <", () => {
+    expect(escapeRawHtml('a <img src="https://evil.example/p"> b')).toBe(
+      'a \\<img src="https://evil.example/p"> b',
+    );
+    expect(escapeRawHtml("<div>\nblock\n</div>")).toBe("\\<div>\nblock\n</div>");
+    expect(escapeRawHtml("<!-- hidden -->")).toBe("\\<!-- hidden -->");
+    expect(escapeRawHtml("`<b>` and\n\n```\n<b>\n```")).toBe(
+      "`<b>` and\n\n```\n<b>\n```",
+    );
+    expect(escapeRawHtml("x < y and 2<3")).toBe("x < y and 2<3");
+  });
+
+  test("in an exported note", () => {
+    expect(
+      noteMarkdown({ title: "Answer", markdown: "Rises <b>fast</b>.", citations: [] }),
+    ).toBe("# Answer\n\nRises \\<b>fast\\</b>.\n");
   });
 });

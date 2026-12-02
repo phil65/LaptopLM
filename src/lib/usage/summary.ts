@@ -53,7 +53,11 @@ function ratio(spent: number, limit: number): number {
   return limit <= 0 ? 1 : spent / limit;
 }
 
-/** The share of what the user may spend today that is spent (0 to 1). */
+/**
+ * The share of what the user may spend today that is spent (0 to 1), in whole percent:
+ * it follows everyone's spending (the demo's budget, the guests' pool), and finer steps
+ * would show each other user's calls as they happen (review #4).
+ */
 export function budgetUsed(
   spent: { total: number; user: number; guests: number },
   guest: boolean,
@@ -64,7 +68,7 @@ export function budgetUsed(
     ratio(spent.total, limits.daily),
   ];
   if (guest) ratios.push(ratio(spent.guests, limits.guestsDaily));
-  return Math.min(1, Math.max(0, ...ratios));
+  return Math.round(Math.min(1, Math.max(0, ...ratios)) * 100) / 100;
 }
 
 /** The user's usage today; null for a user that no longer exists. */
