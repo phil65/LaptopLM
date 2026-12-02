@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, RotateCcw, Shuffle } from "lucide-react";
-import { useId, useReducer, type KeyboardEvent } from "react";
+import { useId, useReducer, useRef, type KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { StudioOutputView } from "@/lib/studio-outputs/queries";
@@ -43,6 +43,8 @@ export function Flashcards({ content }: { content: FlashcardsContent }) {
   const first = state.position === 0;
   const last = state.position === total - 1;
   const shuffled = state.order.some((value, index) => value !== index);
+  // "In order" goes away once used: focus moves to "Shuffle" first, which stays.
+  const shuffleButton = useRef<HTMLButtonElement>(null);
   const citations = content.citations.filter((citation) =>
     card.citations.includes(citation.n),
   );
@@ -66,13 +68,21 @@ export function Flashcards({ content }: { content: FlashcardsContent }) {
         </p>
         <div className="flex gap-1">
           {shuffled && (
-            <Button variant="ghost" size="sm" onClick={() => dispatch({ type: "reset" })}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                shuffleButton.current?.focus();
+                dispatch({ type: "reset" });
+              }}
+            >
               <RotateCcw aria-hidden />
               In order
             </Button>
           )}
           {total > 1 && (
             <Button
+              ref={shuffleButton}
               variant="ghost"
               size="sm"
               onClick={() =>
@@ -95,11 +105,16 @@ export function Flashcards({ content }: { content: FlashcardsContent }) {
         aria-describedby={`${id}-keys`}
         onClick={() => dispatch({ type: "flip" })}
         onKeyDown={onCardKey}
-        className="group h-60 w-full rounded-2xl outline-none perspective-distant focus-visible:ring-3 focus-visible:ring-ring/50 sm:h-64"
+        className="group w-full rounded-2xl outline-none perspective-distant focus-visible:ring-3 focus-visible:ring-ring/50"
       >
+        {/* A new card is a new element: turning back from the old card's back would show
+            the new card's back for the first half of the turn. Both faces share one grid
+            cell, so the card is as tall as its longer side: no scrolling inside the
+            button. */}
         <span
+          key={`${state.position}:${state.order[state.position]}`}
           className={cn(
-            "relative block size-full transition-transform duration-500 transform-3d motion-reduce:transition-none",
+            "grid transition-transform duration-500 transform-3d motion-reduce:transition-none",
             state.flipped && "rotate-y-180",
           )}
         >
@@ -175,7 +190,7 @@ function CardFace({
       id={id}
       aria-hidden={hidden || undefined}
       className={cn(
-        "absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto rounded-2xl border p-6 text-center backface-hidden",
+        "col-start-1 row-start-1 flex min-h-60 flex-col items-center justify-center gap-2 rounded-2xl border p-6 text-center backface-hidden sm:min-h-64",
         className,
       )}
     >

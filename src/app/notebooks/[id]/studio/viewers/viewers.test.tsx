@@ -163,6 +163,20 @@ describe("FlashcardsViewer", () => {
     expect(html).toContain("motion-reduce:transition-none");
   });
 
+  test("a long side makes the card taller, nothing scrolls inside the button (review 5.3 #2)", () => {
+    const { body } = render(<FlashcardsViewer output={view("flashcards", CARDS)} />);
+    const card = [...body.querySelectorAll("button")].find((b) =>
+      b.hasAttribute("aria-labelledby"),
+    )!;
+    const faces = [...card.querySelectorAll("[id]")];
+    expect(faces).toHaveLength(2);
+    for (const face of faces) {
+      expect(face.className).toContain("col-start-1 row-start-1");
+      expect(face.className).not.toMatch(/overflow|absolute/);
+    }
+    expect(card.className).not.toMatch(/(?:^|\s)(?:sm:)?h-\d/);
+  });
+
   test("content that isn't a flashcard set: a message", () => {
     const { body } = render(
       <FlashcardsViewer output={view("flashcards", { ...CARDS, cards: [] })} />,
