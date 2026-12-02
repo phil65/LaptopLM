@@ -14,6 +14,7 @@ import {
   chipCitations,
   isFinished,
   linksChecked,
+  searchQueries,
   searchSteps,
   type ChatUIMessage,
 } from "./messages";
@@ -288,4 +289,10 @@ describe("a stopped answer's stored copy (M2 milestone review #5)", () => {
     expect(withStoredAnswer(list, [question("q1", "First?")], "a1")).toBeNull();
     expect(withStoredAnswer(list, [streaming()], "a1")).toBeNull();
   });
+});
+
+test("search queries in quotes, unless they have their own (exploration F13)", () => {
+  expect(searchQueries(["plates", "crust"])).toBe("“plates”, “crust”");
+  expect(searchQueries(['"Bell Rock" 1955 keeper'])).toBe('"Bell Rock" 1955 keeper');
+  expect(searchQueries(["„Leuchtturm“"])).toBe("„Leuchtturm“");
 });

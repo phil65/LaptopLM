@@ -276,7 +276,8 @@ function NoteMeta({ note, listed }: { note: NoteDetail; listed: NoteItem | undef
       <p className="flex items-center gap-1.5">
         <NoteIcon note={note} className="size-3.5" />
         {note.kind === "studio" ? `${label} · Studio` : label}
-        {state === "indexing" && (
+        {/* An empty note has nothing to index (exploration F13). */}
+        {state === "indexing" && note.markdown.trim() !== "" && (
           <>
             <span aria-hidden>·</span>
             <LoaderCircle className="size-3 animate-spin" aria-hidden />

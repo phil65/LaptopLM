@@ -212,3 +212,11 @@ export function withStoredAnswer(
   if (!copy) return null;
   return messages.map((message) => (message.id === id ? copy : message));
 }
+
+/**
+ * The searches as the folded step names them: each in quotes, unless it has its own (a
+ * model's phrase search, `"Bell Rock" 1955`, read `""Bell Rock" 1955"`: exploration F13).
+ */
+export function searchQueries(queries: readonly string[]): string {
+  return queries.map((query) => (/["“”„]/.test(query) ? query : `“${query}”`)).join(", ");
+}

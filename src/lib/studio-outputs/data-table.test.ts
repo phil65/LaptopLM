@@ -11,6 +11,7 @@ import { runJob } from "@/lib/jobs/worker";
 import type { StudioContext } from "@/lib/studio/context";
 
 import {
+  capitalized,
   columnsRequest,
   dataTableInstructions,
   dataTableRun,
@@ -359,4 +360,13 @@ test("the data table job: ready, with valid content, the model's title, its sour
   expect(content.citations).toEqual([
     expect.objectContaining({ n: 1, sourceId: source.id, passage: text }),
   ]);
+});
+
+test("a table's title starts upper-case (exploration F13)", () => {
+  expect(capitalized("recommender algorithms and their scores")).toBe(
+    "Recommender algorithms and their scores",
+  );
+  expect(capitalized("élan vital")).toBe("Élan vital");
+  expect(capitalized("2024 results")).toBe("2024 results");
+  expect(capitalized("")).toBe("");
 });

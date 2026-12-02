@@ -24,6 +24,7 @@ import {
   answerText,
   linksChecked,
   messageText,
+  searchQueries,
   searchSteps,
   type ChatUIMessage,
   type SearchStep,
@@ -101,7 +102,7 @@ function stepLabel(step: SearchStep): string {
 function SearchSteps({ steps }: { steps: SearchStep[] }) {
   const running = steps.some((step) => step.state === "running");
   const found = steps.reduce((sum, step) => sum + (step.count ?? 0), 0);
-  const queries = steps.map((step) => `“${step.query}”`).join(", ");
+  const queries = searchQueries(steps.map((step) => step.query));
   return (
     <details className="group rounded-2xl border bg-background/60 text-sm">
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-2xl px-3 py-2 text-muted-foreground select-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">

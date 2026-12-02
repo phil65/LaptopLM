@@ -200,8 +200,10 @@ export function finishDataTable(
   }
   if (rows.length === 0) return null;
 
+  // A title reads as one: models wrote it lower-case, as a phrase (exploration F13).
   const title =
-    linklessText(raw.title, MAX_TABLE_TITLE) || FALLBACK_TITLES[options.language];
+    capitalized(linklessText(raw.title, MAX_TABLE_TITLE)) ||
+    FALLBACK_TITLES[options.language];
   const parsed = dataTableContent.safeParse({
     title,
     columns,
@@ -267,3 +269,8 @@ export function dataTableRun(deps: StudyJobDeps = {}): StudioRun {
 }
 
 export const dataTableJob = defineStudioJob("data_table", dataTableRun());
+
+/** The text with its first letter upper-case ("recommender algorithms" → "Recommender …"). */
+export function capitalized(text: string): string {
+  return text.replace(/^\p{Ll}/u, (letter) => letter.toLocaleUpperCase());
+}
