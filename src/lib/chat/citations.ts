@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Nodes } from "mdast";
+import type { Nodes, Paragraph, Root, Text } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
@@ -99,11 +99,13 @@ export function withoutDefinitions(markdown: string): string {
   return text.replaceAll("]:", "]\\:");
 }
 
-// Characters that continue an address: a passage's `https://a.example/report-2024` doesn't
-// give `https://a.example/report`. Sentence punctuation after it (`.`, `,`, `)`) ends it,
-// unless more of the address follows.
+// Characters that continue an address, on either side: a passage's
+// `https://a.example/report-2024` doesn't give `https://a.example/report`, nor its
+// `alice@b.example` `e@b.example`, nor `?next=https://evil.example` that address. Sentence
+// punctuation after it (`.`, `,`, `)`) ends it, unless more of the address follows.
 const ADDRESS_CHAR = /[\p{L}\p{N}/?#&=%~+_@-]/u;
 const TRAILING_CHAR = /[.,:;!'*]/;
+const LEADING_CHAR = /[\p{L}\p{N}/?#&=%~+_@.:-]/u;
 
 function continues(text: string, at: number): boolean {
   const next = text[at];
@@ -118,7 +120,9 @@ function givenIn(address: string, passages: readonly string[]): boolean {
   return passages.some((passage) => {
     let at = passage.indexOf(address);
     while (at !== -1) {
-      if (!continues(passage, at + address.length)) return true;
+      const before = passage[at - 1];
+      const starts = before === undefined || !LEADING_CHAR.test(before);
+      if (starts && !continues(passage, at + address.length)) return true;
       at = passage.indexOf(address, at + 1);
     }
     return false;
@@ -130,17 +134,25 @@ function givenIn(address: string, passages: readonly string[]): boolean {
 // `mailto:a@b.example`).
 function addresses(url: string): string[] {
   if (url.startsWith("http://www.")) return [url, url.slice("http://".length)];
-  if (url.startsWith("mailto:")) return [url, url.slice("mailto:".length)];
+  if (url.startsWith("mailto:") && url.includes("@")) {
+    return [url, url.slice("mailto:".length)];
+  }
   return [url];
 }
 
-// A code span shows its text as it is and is never a link (GFM's literal links ignore
-// escapes: `https\://…` still is one).
-function codeSpan(text: string): string {
+function isGiven(url: string, passages: readonly string[]): boolean {
+  return addresses(url).some((address) => givenIn(address, passages));
+}
+
+// A code span shows its text as it is and is never a link. Apart from a backtick next to
+// it, which would join its fence (review of these fixes, #3).
+function codeSpan(text: string, before: string | undefined, after: string | undefined) {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(longest + 1);
   const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${fence}${pad}${text}${pad}${fence}`;
+  const open = before === "`" ? " " : "";
+  const close = after === "`" ? " " : "";
+  return `${open}${fence}${pad}${text}${pad}${fence}${close}`;
 }
 
 type Edit = Range & { text: string };
@@ -152,7 +164,8 @@ function unlink(markdown: string, node: Nodes & { children: Nodes[] }): Edit[] {
   if (!span) return [];
   if (markdown[span.start] !== "[") {
     const shown = markdown.slice(span.start, span.end).replace(/^<(.*)>$/, "$1");
-    return [{ ...span, text: codeSpan(shown) }];
+    const text = codeSpan(shown, markdown[span.start - 1], markdown[span.end]);
+    return [{ ...span, text }];
   }
   const first = node.children[0];
   const last = node.children.at(-1);
@@ -165,30 +178,136 @@ function unlink(markdown: string, node: Nodes & { children: Nodes[] }): Edit[] {
   ];
 }
 
+// GFM's literal links come two ways: those micromark finds (with a position), and those
+// a transform finds afterwards in text nodes, without one: an address after an escape or
+// a character reference (`https\://…`, `a&#64;b.example`), which the renderer links all
+// the same (review of these fixes, #1). So the text is parsed with the transform held
+// back, and each text node run through it alone (it only looks inside one node).
+const GFM_FROM_MARKDOWN = gfmFromMarkdown();
+const LITERAL_TRANSFORMS = GFM_FROM_MARKDOWN.flatMap(
+  (extension) => extension.transforms ?? [],
+);
+const WITHOUT_TRANSFORMS = GFM_FROM_MARKDOWN.map((extension) =>
+  Object.assign({}, extension, { transforms: [] }),
+);
+
+function parseWithPositions(markdown: string): Root {
+  return fromMarkdown(markdown, {
+    extensions: [gfm()],
+    mdastExtensions: WITHOUT_TRANSFORMS,
+  });
+}
+
+// Where in a literal address a zero-width space stops GFM from linking it.
+function breakAt(address: string): number {
+  const scheme = address.indexOf("://");
+  if (scheme !== -1) return scheme + 1;
+  const www = address.search(/www\./i);
+  if (www !== -1) return www + 3;
+  const at = address.indexOf("@");
+  return at === -1 ? 0 : at;
+}
+
+const ZWSP = "\u200B";
+// Every character Markdown could read as syntax.
+const MARKDOWN_SPECIAL = /[\\`*_{}[\]()#+\-.!|<>~&:]/g;
+
+// A text node the transform would link somewhere not given: its text written out again,
+// escaped, with a zero-width space in each such address. Null when it links nothing.
+function unlinkedText(value: string, passages: readonly string[]): string | null {
+  const text: Text = { type: "text", value };
+  const paragraph: Paragraph = { type: "paragraph", children: [text] };
+  const root: Root = { type: "root", children: [paragraph] };
+  for (const transform of LITERAL_TRANSFORMS) transform(root);
+  const breaks: number[] = [];
+  let at = 0;
+  for (const child of paragraph.children) {
+    const shown =
+      child.type === "link" ? toString(child) : "value" in child ? child.value : "";
+    if (child.type === "link" && !isGiven(child.url, passages)) {
+      breaks.push(at + breakAt(shown));
+    }
+    at += shown.length;
+  }
+  if (breaks.length === 0) return null;
+  let result = value;
+  for (const index of breaks.toSorted((a, b) => b - a)) {
+    result = result.slice(0, index) + ZWSP + result.slice(index);
+  }
+  return result.replaceAll(MARKDOWN_SPECIAL, "\\$&");
+}
+
+function toString(node: Nodes): string {
+  if ("value" in node) return node.value;
+  return "children" in node ? (node.children as Nodes[]).map(toString).join("") : "";
+}
+
 /**
  * The text with only links to addresses one of `passages` gives, exactly: a link to
  * anywhere else is its text (`[Verify](https://evil.example/?d=…)` becomes `Verify`), a
- * bare address a code span. The model's rules say "no links unless a passage gives the
- * exact URL"; an injected source could still make it write one that carries what it read
- * in the other passages to someone else's site (security review OUTPUT-1).
+ * bare address a code span (or, written with escapes, its text with a zero-width space
+ * in it). The model's rules say "no links unless a passage gives the exact URL"; an
+ * injected source could still make it write one that carries what it read in the other
+ * passages to someone else's site (security review OUTPUT-1).
  */
 export function withGivenLinks(markdown: string, passages: readonly string[]): string {
   const edits: Edit[] = [];
   const visit = (node: Nodes) => {
     if (node.type === "link") {
-      const given = addresses(node.url).some((address) => givenIn(address, passages));
-      if (!given) edits.push(...unlink(markdown, node));
-      // Links don't nest.
+      if (!isGiven(node.url, passages)) edits.push(...unlink(markdown, node));
+      // Links don't nest, and the transform leaves their text alone.
+      return;
+    }
+    if (node.type === "text") {
+      const span = range(node);
+      const text = span ? unlinkedText(node.value, passages) : null;
+      if (span && text !== null) edits.push({ ...span, text });
       return;
     }
     if ("children" in node) for (const child of node.children) visit(child as Nodes);
   };
-  visit(parse(markdown));
+  visit(parseWithPositions(markdown));
   let result = markdown;
   for (const edit of edits.toSorted((a, b) => b.start - a.start)) {
     result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
   }
   return result;
+}
+
+/**
+ * Whether the text, parsed as the renderer parses it, has nothing that could carry an
+ * address the passages don't give: every link given, no image, definition or reference.
+ */
+export function onlyGivenLinks(markdown: string, passages: readonly string[]): boolean {
+  const ok = (node: Nodes): boolean => {
+    switch (node.type) {
+      case "link":
+        return isGiven(node.url, passages);
+      case "image":
+      case "imageReference":
+      case "linkReference":
+      case "definition":
+      case "footnoteDefinition":
+        return false;
+      default:
+        return !("children" in node) || (node.children as Nodes[]).every(ok);
+    }
+  };
+  return ok(parse(markdown));
+}
+
+/**
+ * Text that opens nothing: every backslash, ampersand, `[` and `<` escaped (no link,
+ * image, definition, marker, autolink or character reference), and a zero-width space in
+ * every `://`, `www.` and before every `@` (no literal link). For text the passes can't
+ * settle: only hostile text gets there.
+ */
+export function inertText(markdown: string): string {
+  return markdown
+    .replaceAll(/[\\&[<]/g, "\\$&")
+    .replaceAll("://", `:${ZWSP}//`)
+    .replaceAll(/(www)(\.)/gi, `$1${ZWSP}$2`)
+    .replaceAll("@", `${ZWSP}@`);
 }
 
 /**
@@ -201,7 +320,9 @@ export function withGivenLinks(markdown: string, passages: readonly string[]): s
  * Repeated until nothing changes: removing a marker can make a definition of the line it
  * was on (`[99][1]: https://…` becomes `[1]: https://…`, a line freed from a paragraph
  * can start one: review 2.4 #1), removing a definition can change what is a marker, and
- * taking a link or an image apart can free either.
+ * taking a link or an image apart can free either. The result is checked as the renderer
+ * reads it; text that doesn't settle or doesn't pass is made inert (inertText), and
+ * nothing is cited.
  */
 export function resolveCitations(
   answer: string,
@@ -214,6 +335,7 @@ export function resolveCitations(
     const clean = withGivenLinks(sanitizeMarkdown(withoutDefinitions(text)), given);
     const resolved = resolveMarkers(clean, passages);
     if (resolved.text === text) {
+      if (!onlyGivenLinks(text, given)) break;
       const citations = [...resolved.cited]
         .toSorted((a, b) => a - b)
         .flatMap((n) => {
@@ -224,12 +346,7 @@ export function resolveCitations(
     }
     text = resolved.text;
   }
-  // Only hostile text gets here (markers nested deeper than the passes, each removing one
-  // layer): every `[` and `<` becomes a character reference, which renders as itself and
-  // opens no link, image, definition or marker (sanitizing finds nothing to change then);
-  // what can still be a link is a literal one, checked once more; nothing is cited.
-  const inert = text.replaceAll("[", "&#91;").replaceAll("<", "&#60;");
-  return { text: withGivenLinks(inert, given).trimEnd(), citations: [] };
+  return { text: inertText(text).trimEnd(), citations: [] };
 }
 
 // One pass over the plain text the reader sees: text nodes outside code (code nodes have

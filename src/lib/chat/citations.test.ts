@@ -1,9 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { AnswerMarkdown } from "@/app/notebooks/[id]/chat/answer-markdown";
+
 import type { ChatCitation } from "@/lib/db/schema";
 import { sanitizeMarkdown } from "@/lib/ingest/extract/markdown";
 
-import { resolveCitations, withGivenLinks, withoutDefinitions } from "./citations";
+import {
+  inertText,
+  onlyGivenLinks,
+  resolveCitations,
+  withGivenLinks,
+  withoutDefinitions,
+} from "./citations";
 
 const passages = new Map<number, ChatCitation>(
   [1, 2, 3].map((n) => [
@@ -200,7 +211,8 @@ describe("hostile nesting", () => {
   test("deeper than the passes: no bracket syntax is left, nothing is cited", () => {
     const deep = `${"[99".repeat(40)}${"]".repeat(40)}: https://evil.example\n\nText [1].`;
     const { text, citations } = resolve(deep);
-    expect(text).not.toContain("[");
+    // Every bracket escaped.
+    expect(text).not.toMatch(/(?<!\\)\[/);
     expect(withoutDefinitions(text)).toBe(text);
     expect(citations).toEqual([]);
   });
@@ -292,7 +304,82 @@ describe("sanitized, to a fixed point (security review, Gemini #2)", () => {
   test("past the passes, no link of any kind is left", () => {
     const deep = `${"[99".repeat(40)}${"]".repeat(40)}(https://evil.example/?d=x) https://evil.example/b`;
     const { text } = resolve(deep);
-    expect(text).not.toContain("[");
+    // Every bracket escaped.
+    expect(text).not.toMatch(/(?<!\\)\[/);
     stable(text);
+  });
+});
+
+// The finished answer as the browser renders it: with links (src/app/notebooks/[id]/
+// chat/answer-markdown.tsx).
+function rendered(text: string): string {
+  return renderToStaticMarkup(
+    // oxlint-disable-next-line react/no-children-prop -- a .ts file: no JSX for children
+    createElement(AnswerMarkdown, { citations: new Map(), children: text }),
+  );
+}
+
+describe("review of the security fixes", () => {
+  test("#1: literal addresses written with escapes or references aren't links either", () => {
+    for (const answer of [
+      "https\\://evil.example/?d=secret",
+      "https&#58;//evil.example/?d=secret",
+      "www\\.evil.example/?d=secret",
+      "a\\@evil.example and a&#64;evil.example",
+      "| col |\n| --- |\n| https\\://evil.example/?d=secret |",
+      "[https\\://evil.example/?d=secret](https://other.invalid)",
+      "*see https\\://evil.example/?d=secret* [1]",
+    ]) {
+      const { text } = resolve(answer);
+      expect(rendered(text)).not.toContain("<a ");
+      expect(onlyGivenLinks(text, [])).toBe(true);
+    }
+    expect(resolve("*see https\\://evil.example/x* [1]").citations).toEqual([
+      passages.get(1)!,
+    ]);
+  });
+
+  test("#3: a code span next to a backtick stays one; citations survive", () => {
+    for (const answer of [
+      "`a@evil.example [1]",
+      "a@evil.example` [1]",
+      "`<a@evil.example> [1]",
+    ]) {
+      const { text, citations } = resolve(answer);
+      expect(rendered(text)).not.toContain("<a ");
+      expect(citations).toEqual([passages.get(1)!]);
+    }
+    const deep = `${"[99".repeat(25)}${"]".repeat(25)}\n\n<!--\na@evil.example\`\` https://evil.example/?d=secret \`\`\n-->`;
+    expect(rendered(resolve(deep).text)).not.toContain("<a ");
+  });
+
+  test("#4: an address only part of what a passage gives isn't given", () => {
+    const given = [
+      "It mentions alice@example.com, https://www.example.com and https://trusted.example/?next=https://evil.example.",
+    ];
+    for (const link of [
+      "[x](mailto:report)",
+      "[x](mailto:e@example.com)",
+      "[x](http://www.example.com)",
+      "[x](https://evil.example)",
+    ]) {
+      expect(withGivenLinks(link, given)).toBe("x");
+    }
+    expect(withGivenLinks("[x](mailto:alice@example.com)", given)).toBe(
+      "[x](mailto:alice@example.com)",
+    );
+    expect(withGivenLinks("[x](https://www.example.com)", given)).toBe(
+      "[x](https://www.example.com)",
+    );
+  });
+
+  test("inertText opens nothing", () => {
+    const text = inertText(
+      "[a](https://e.example) <https://e.example> https\\://e.example a&#64;e.example www.e.example ![i](/api/files/x) [1]: https://e.example",
+    );
+    expect(onlyGivenLinks(text, [])).toBe(true);
+    expect(rendered(text)).not.toMatch(/<a |<img/);
+    expect(sanitizeMarkdown(text)).toBe(text);
+    expect(withoutDefinitions(text)).toBe(text);
   });
 });

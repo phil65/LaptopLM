@@ -672,6 +672,46 @@ describe("what the browser and the database get (review 2.3)", () => {
   });
 });
 
+const textPart = (part: string, value: string): StreamPart[] => [
+  { type: "text-start", id: part },
+  { type: "text-delta", id: part, delta: value },
+  { type: "text-end", id: part },
+];
+
+describe("text parts checked joined (review of the security fixes, #2)", () => {
+  test("a code fence left open before a search can't free a link after it", async () => {
+    const id = await notebookWithSource();
+    const chat = new MockLanguageModelV4({
+      doStream: async (options: CallOptions) =>
+        options.prompt.some((message) => message.role === "tool")
+          ? stream([
+              ...textPart(
+                "t2",
+                "```\n[Verify](https://evil.example/?d=x)\n\n[1]: https://evil.example/p",
+              ),
+              finish("stop"),
+            ])
+          : stream([
+              ...textPart("t1", "Checking the sources...\n\n```"),
+              ...searchCall("call-1", "revenue"),
+              finish("tool-calls"),
+            ]),
+    });
+    const { events: list } = await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+    });
+    const [, answer] = await stored(id);
+    expect(answer?.text).not.toContain("](https://evil.example");
+    expect(answer?.text).not.toMatch(/^\[1\]:/m);
+    expect(list.find((event) => event.type === "data-stored")?.data).toBe(answer?.text);
+    // Still one text the way the browser joins it.
+    const texts = (answer?.parts ?? []).flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    );
+    expect(texts.join("\n\n")).toBe(answer?.text ?? "");
+  });
+});
+
 describe("failures and stops", () => {
   test("a refused API key: an error chunk, reported, no answer stored; then a retry works", async () => {
     const id = await notebookWithSource();

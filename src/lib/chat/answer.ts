@@ -367,6 +367,20 @@ class AnswerParts {
     const text = parts
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n\n");
+    // The parts are shown joined: what holds for each alone must hold for all of them (a
+    // code fence left open in one would close in the next and free what that one kept
+    // as code: review of the security fixes, #2). Joined, it's one text.
+    const whole = resolveCitations(text, passages);
+    if (whole.text !== text) {
+      const others = parts.filter((part) => part.type !== "text");
+      const joined =
+        whole.text.trim() === "" ? [] : [{ type: "text" as const, text: whole.text }];
+      return {
+        parts: [...others, ...joined],
+        text: whole.text,
+        citations: whole.citations,
+      };
+    }
     const citations = [...cited.values()].toSorted((a, b) => a.n - b.n);
     return { parts, text, citations };
   }
