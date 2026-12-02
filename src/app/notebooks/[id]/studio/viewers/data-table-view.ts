@@ -17,11 +17,48 @@ export function nextSort(sort: Sort, column: number): Sort {
   return sort.direction === "ascending" ? { column, direction: "descending" } : null;
 }
 
-// A number, maybe signed, maybe after a currency sign, maybe with a unit or a percent
-// sign after it: "12", "-3.5", "€1,200", "10 cm/yr", "12 %". Not a range ("1998–2004")
-// or a number inside words.
+// A number, maybe signed, maybe after a currency sign, maybe in e-notation, maybe with a
+// unit, a scale word or a percent sign after it: "12", "-3.5", "€1,200", "10 cm/yr",
+// "12 %", "2.5 million", "5e6". The unit has no digits: not a date ("15. März 2025"), a
+// quarter ("2024 Q3"), a range ("1998–2004") or a number inside words (review 5.8 #3).
 const NUMBER =
-  /^([-+−]?)\s*[$€£¥]?\s*(\d[\d.,'\u00a0\u202f]*)(?:\s*(?:%|‰|[\p{L}°$€£¥][\p{L}\p{N}°/²³.\s]*))?$/u;
+  /^([-+−]?)\s*[$€£¥]?\s*(\d[\d.,'\u00a0\u202f]*)(e[-+]?\d+)?\s*(%|‰|[\p{L}°$€£¥²³][\p{L}°$€£¥²³/.\s]*)?$/iu;
+
+// What a scale word after a number multiplies it by (review 5.8 #4); "billion" is a
+// thousand times more in German.
+const SCALES: Record<TableLanguage, Record<string, number>> = {
+  en: {
+    thousand: 1e3,
+    k: 1e3,
+    million: 1e6,
+    mn: 1e6,
+    billion: 1e9,
+    bn: 1e9,
+    trillion: 1e12,
+  },
+  de: {
+    tausend: 1e3,
+    mio: 1e6,
+    million: 1e6,
+    millionen: 1e6,
+    mrd: 1e9,
+    milliarde: 1e9,
+    milliarden: 1e9,
+    billion: 1e12,
+    billionen: 1e12,
+  },
+};
+
+function scale(unit: string | undefined, language: TableLanguage): number {
+  const word = unit?.trim().split(/\s/)[0]?.replace(/\.$/, "").toLowerCase();
+  return (word && SCALES[language][word]) || 1;
+}
+
+// Groups of three after a first of one to three digits: "1,200,000", not "12.03.2024".
+function grouped(integer: string, separator: string): boolean {
+  const parts = integer.split(separator);
+  return parts[0]!.length <= 3 && parts.slice(1).every((part) => part.length === 3);
+}
 
 /**
  * The cell's value as a number, or null. "1,200.5" and "1.200,5" both read right; a
@@ -35,27 +72,29 @@ export function parseNumber(value: string, language: TableLanguage): number | nu
   const digits = match[2]!.replaceAll(/['\u00a0\u202f]/g, "").replace(/[.,]+$/, "");
   const comma = digits.lastIndexOf(",");
   const dot = digits.lastIndexOf(".");
-  let decimal: "," | "." | null = null;
+  let integer = digits;
+  let fraction = "";
   if (comma !== -1 && dot !== -1) {
-    decimal = comma > dot ? "," : ".";
+    // Both: the last one is the decimal separator, the other groups thousands.
+    const decimal = comma > dot ? "," : ".";
+    const at = Math.max(comma, dot);
+    integer = digits.slice(0, at);
+    fraction = digits.slice(at + 1);
+    if (!grouped(integer, decimal === "," ? "." : ",")) return null;
   } else if (comma !== -1 || dot !== -1) {
     const separator = comma === -1 ? "." : ",";
     const parts = digits.split(separator);
     const thousands = language === "de" ? "." : ",";
     const grouping =
       parts.length > 2 || (parts[1]!.length === 3 && separator === thousands);
-    // Groups of three after the first ("12.03.2024" is a date, not a number).
-    const groups = parts.slice(1).every((part) => part.length === 3);
-    if (grouping && (!groups || parts[0]!.length > 3)) return null;
-    decimal = grouping ? null : separator;
+    if (grouping && !grouped(digits, separator)) return null;
+    if (!grouping) [integer, fraction] = [parts[0]!, parts[1]!];
   }
-  const other = decimal === "," ? "." : ",";
-  const normal =
-    decimal === null
-      ? digits.replaceAll(/[.,]/g, "")
-      : digits.replaceAll(other, "").replace(decimal, ".");
-  if (!/^\d+(?:\.\d+)?$/.test(normal)) return null;
-  return sign * Number(normal);
+  integer = integer.replaceAll(/[.,]/g, "");
+  if (!/^\d+$/.test(integer) || !/^\d*$/.test(fraction)) return null;
+  const number = Number(`${integer}.${fraction || "0"}${match[3] ?? ""}`);
+  if (!Number.isFinite(number)) return null;
+  return sign * number * scale(match[4], language);
 }
 
 /** Whether every filled cell of the column is a number (and one is filled). */
@@ -100,8 +139,9 @@ export function sortedRows(
 }
 
 // What a spreadsheet would run as a formula when a field starts with it (OWASP's CSV
-// injection list): such a field gets a leading apostrophe, which shows it as text.
-const FORMULA_START = /^[=+\-@\t\r]/;
+// injection list), also after spaces or line breaks, which an import may trim (a source's
+// title isn't trimmed): such a field gets a leading apostrophe, which shows it as text.
+const FORMULA_START = /^\s*[=+\-@]|^[\t\r]/;
 
 /** One CSV field: neutralized, quoted, its quotes doubled (RFC 4180). */
 export function csvField(value: string): string {

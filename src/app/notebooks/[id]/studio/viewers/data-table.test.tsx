@@ -95,8 +95,8 @@ describe("DataTableViewer", () => {
     const chips = [...cells[0]![1]!.querySelectorAll("button")];
     expect(chips.map((chip) => chip.textContent)).toEqual(["1", "2"]);
     expect(chips.map((chip) => chip.getAttribute("aria-label"))).toEqual([
-      "Open Atlas, p. 17 (PDF p. 23) at the passage",
-      "Open Field notes at the passage",
+      "Source 1: open Atlas, p. 17 (PDF p. 23) at the passage",
+      "Source 2: open Field notes at the passage",
     ]);
     expect(cells[0]![0]!.textContent).toBe("Pacific1");
     expect(cells[1]![0]!.textContent).toBe(HOSTILE);

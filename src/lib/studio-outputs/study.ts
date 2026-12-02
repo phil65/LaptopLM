@@ -130,12 +130,19 @@ export function plainText(value: unknown, max: number): string {
 }
 
 // A text shows no addresses (an infographic's image, a table's cell): a link or an email
-// address (a source's planted "visit …" included) goes, a Markdown link keeps its text.
+// address (a source's planted "visit …" included) goes, a Markdown link to an address
+// keeps its text.
 // Not after a letter or digit ("metadata:" is no scheme), but after anything else, an
 // underscore too.
 const LINKS =
   /(?<![\p{L}\p{N}])(?:[a-z][a-z\d+.-]*:\/\/|www\.|(?:javascript|data|vbscript|mailto|tel):)\S*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
-const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\n]*\)/g;
+// Only a target that is an address (a scheme, www., a path or an anchor; one level of
+// parentheses inside, as Wikipedia's have): "[2](2025)" or "[Na+](aq)" is no link. Its
+// text gets a space after it, so nothing left can glue onto it and hide from LINKS
+// (review 5.8 #1); a citation marker as the text goes too (review 5.8 #2).
+const MARKDOWN_LINK =
+  /!?\[([^\]\n]*)\]\(\s*<?(?:[a-z][a-z\d+.-]*:|www\.|\/|#)[^\s()]*(?:\([^\s()]*\)[^\s()]*)*>?\s*\)/giu;
+const MARKER_TEXT = /^\s*\d+(?:\s*[,;–-]\s*\d+)*\s*$/;
 
 /**
  * A plain text without links. Plain first, then without links: emphasis can hide one
@@ -144,7 +151,10 @@ const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\n]*\)/g;
  */
 export function linklessText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
-  const plain = plainText(value.replaceAll(MARKDOWN_LINK, "$1"), max * 4);
+  const unlinked = value.replaceAll(MARKDOWN_LINK, (_link, text: string) =>
+    MARKER_TEXT.test(text) ? " " : `${text} `,
+  );
+  const plain = plainText(unlinked, max * 4);
   return cleanText(plain.replaceAll(LINKS, " "), max) ?? "";
 }
 

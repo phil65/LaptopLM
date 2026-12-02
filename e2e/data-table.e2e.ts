@@ -134,7 +134,7 @@ test("a data table: the columns asked for, sorted, a chip opens the source, a sa
 
   // A value's chip opens its source at the passage.
   await table
-    .getByRole("button", { name: `Open ${SOURCE} at the passage` })
+    .getByRole("button", { name: `Source 1: open ${SOURCE} at the passage`, exact: true })
     .first()
     .click();
   await expect(sources.getByRole("article", { name: SOURCE })).toBeVisible();

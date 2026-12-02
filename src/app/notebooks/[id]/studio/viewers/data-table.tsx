@@ -239,7 +239,8 @@ function Cell({
             key={citation.n}
             type="button"
             title={label}
-            aria-label={`Open ${label} at the passage`}
+            // The visible number in the name too (WCAG 2.5.3, review 5.8 #8).
+            aria-label={`Source ${index + 1}: open ${label} at the passage`}
             className="ml-1 inline-flex h-4.5 min-w-4.5 -translate-y-px items-center justify-center rounded-full bg-muted px-1 align-middle text-[10px] leading-none font-medium tabular-nums transition-colors outline-none hover:bg-primary hover:text-primary-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
             onClick={() => open(citation)}
           >

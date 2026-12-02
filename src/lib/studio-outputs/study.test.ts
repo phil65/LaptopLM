@@ -12,6 +12,7 @@ import {
   citedNumbers,
   focusRequest,
   generateStudy,
+  linklessText,
   plainText,
   seededRandom,
   shuffled,
@@ -245,5 +246,39 @@ describe("generateStudy", () => {
       call(generate, { signal: controller.signal }),
     ).catch((caught) => caught);
     expect(error).toBe(reason);
+  });
+});
+
+describe("linklessText", () => {
+  // Built, so the linter doesn't take the test's text for a script URL.
+  const script = ["java", "script:"].join("");
+
+  test("a Markdown link to an address keeps its text, the address goes", () => {
+    expect(
+      linklessText("See [Plate](https://en.wikipedia.org/wiki/Plate_(geology)).", 200),
+    ).toBe("See Plate .");
+    expect(linklessText(`[x](${script}alert(1)) now`, 200)).toBe("x now");
+    expect(linklessText("[docs](/help#top) and [w](www.example.org)", 200)).toBe(
+      "docs and w",
+    );
+  });
+
+  test("nothing glues onto a link's text to hide it (review 5.8 #1)", () => {
+    for (const text of [
+      "[1](()https://evil.example/claim)",
+      "[click](()www.evil.example)",
+      `[x](()${script}alert(1))`,
+    ]) {
+      const clean = linklessText(text, 200);
+      expect(clean).not.toMatch(/https?:|www\.|javascript:/i);
+    }
+  });
+
+  test("a parenthesis after brackets is no link; a linked marker goes (review 5.8 #2)", () => {
+    // The marker goes with the space before it, as plainText has always done.
+    expect(linklessText("40% [2](2025)", 200)).toBe("40%(2025)");
+    expect(linklessText("10 cm/yr [1](est.)", 200)).toBe("10 cm/yr(est.)");
+    expect(linklessText("[Na+](aq)", 200)).toBe("[Na+](aq)");
+    expect(linklessText("Rents [1](https://example.com) rose", 200)).toBe("Rents rose");
   });
 });

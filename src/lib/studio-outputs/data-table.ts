@@ -70,7 +70,6 @@ const NOT_GIVEN = new Set([
   "–",
   "—",
   "n/a",
-  "na",
   "n.a",
   "unknown",
   "not stated",
@@ -145,10 +144,14 @@ export function dataTableInstructions(options: {
   ].join(" ");
 }
 
-/** The user's column description as it goes into the prompt. */
+/** The user's column description as it goes into the prompt, its lines kept. */
 export function columnsRequest(columns: string, boundary: string): string {
   // The options' schema capped and cleaned it; the boundary goes, so it can't close a tag.
-  return cleanText(withoutBoundary(columns, boundary), MAX_COLUMNS_LENGTH) ?? "";
+  // Line by line: one column a line is a list too (review 5.8 #5).
+  return withoutBoundary(columns, boundary)
+    .split("\n")
+    .flatMap((line) => cleanText(line, MAX_COLUMNS_LENGTH) ?? [])
+    .join("\n");
 }
 
 function finishCell(

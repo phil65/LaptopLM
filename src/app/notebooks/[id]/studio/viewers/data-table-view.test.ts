@@ -29,7 +29,11 @@ describe("parseNumber", () => {
     ["1,200.5", 1200.5],
     ["1.200,5", 1200.5],
     ["1,000,000", 1_000_000],
-    ["2.5 million", 2.5],
+    ["2.5 million", 2_500_000],
+    ["500 thousand", 500_000],
+    ["1.2 bn", 1_200_000_000],
+    ["5e6", 5_000_000],
+    ["1.5E-3", 0.0015],
     ["5.", 5],
     ["1'000", 1000],
   ])("%p is %p (en)", (value, number) => {
@@ -43,6 +47,13 @@ describe("parseNumber", () => {
     expect(parseNumber("1,200", "de")).toBe(1.2);
     expect(parseNumber("1,5", "en")).toBe(1.5);
     expect(parseNumber("1,5", "de")).toBe(1.5);
+  });
+
+  test("German scale words: a Billion is a thousand Milliarden", () => {
+    expect(parseNumber("2 Mrd.", "de")).toBe(2e9);
+    expect(parseNumber("1,5 Millionen", "de")).toBe(1_500_000);
+    expect(parseNumber("1 Billion", "de")).toBe(1e12);
+    expect(parseNumber("1 billion", "en")).toBe(1e9);
   });
 
   test.each([
@@ -125,12 +136,20 @@ describe("csvField", () => {
     expect(csvField("")).toBe('""');
   });
 
-  test.each(["=1+2", "+1", "-1", "@SUM(A1)", "\tx", "\rx", '=HYPERLINK("evil","x")'])(
-    "a formula start (%p) gets an apostrophe",
-    (value) => {
-      expect(csvField(value)).toBe(`"'${value.replaceAll('"', '""')}"`);
-    },
-  );
+  test.each([
+    "=1+2",
+    "+1",
+    "-1",
+    "@SUM(A1)",
+    "\tx",
+    "\rx",
+    '=HYPERLINK("evil","x")',
+    " =1+2",
+    "\n@x",
+    "\u00a0-1",
+  ])("a formula start (%p) gets an apostrophe", (value) => {
+    expect(csvField(value)).toBe(`"'${value.replaceAll('"', '""')}"`);
+  });
 });
 
 test("tableCsv: headers, values in the given order, the cited sources; CRLF", () => {
