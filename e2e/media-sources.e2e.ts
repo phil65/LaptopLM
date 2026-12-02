@@ -122,6 +122,7 @@ test("a video without readable captions is read by Gemini; private and long ones
         "https://www.youtube.com/watch?v=noCaptions0",
         "https://youtu.be/privateVid0",
         "https://youtu.be/longVideo00",
+        "https://youtu.be/recitation0",
       ].join("\n"),
     );
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
@@ -152,6 +153,18 @@ test("a video without readable captions is read by Gemini; private and long ones
       /^This video is longer than what's left of the 30 minutes of audio you can add a day/,
     ),
   ).toBeVisible(INGESTED);
+
+  // A transcript Gemini refuses as recitation: its notes instead, marked as such.
+  const recited = "Mock video recitation0";
+  const notes = sources.getByRole("listitem").filter({ hasText: recited });
+  await expect(notes.getByRole("checkbox", { name: `Use ${recited}` })).toBeEnabled(
+    INGESTED,
+  );
+  await notes.getByRole("button", { name: new RegExp(`^${recited}`) }).click();
+  await expect(sources.getByRole("article", { name: recited })).toContainText(
+    "(Gemini's notes, not the speaker's words, until 4:01:)",
+  );
+  await sources.getByRole("button", { name: "Back to sources" }).click();
 
   // The transcript with its times; a citation of it shows a time.
   await row.getByRole("button", { name: new RegExp(`^${title}`) }).click();

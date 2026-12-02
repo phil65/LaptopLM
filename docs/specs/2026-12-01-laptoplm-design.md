@@ -219,7 +219,12 @@ A job per source:
      single seconds of it first (it refuses a clip past the video's end):
      the second after the limit, then halving to the minute, at most seven
      probes of about $0.00005. The minutes are counted before the read (given
-     back if it fails unbilled), the transcription is clipped at the length.
+     back if it fails unbilled), the transcription is clipped at the length
+     and read in ten-minute pieces, three at a time. Gemini's recitation
+     check stops a word-for-word transcript of a well-known video at random
+     (measured in production and locally): such a piece is asked again for
+     notes in Gemini's words, a sentence or two per half minute, marked as
+     such in the text; its safety filter fails the source, saying so.
      Private, removed, age-restricted and live videos fail with "This video
      can't be read (…)".
    - Audio uploads (task 8.3, `src/lib/ingest/extract/audio.ts`): MP3, M4A,

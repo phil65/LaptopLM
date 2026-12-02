@@ -27,6 +27,7 @@ import {
   MOCK_LONG_VIDEO,
   MOCK_LONG_VIDEO_SECONDS,
   MOCK_PRIVATE_VIDEO,
+  MOCK_RECITED_VIDEO,
   MOCK_VIDEO_SECONDS,
   MOCK_VIDEO_SEGMENTS,
 } from "@/lib/ingest/extract/audio-transcript";
@@ -540,6 +541,24 @@ function videoAnswer(options: CallOptions): GenerateResult {
     );
   }
   const format = options.responseFormat;
+  const videoTokens = Math.ceil((end - start) * VIDEO_TOKENS_PER_SECOND);
+  // Gemini's recitation check: the transcript stopped, nothing written (production's
+  // answer, 2026-12-02); notes pass.
+  if (
+    videoId === MOCK_RECITED_VIDEO &&
+    format?.type === "json" &&
+    format.name === AUDIO_TRANSCRIPT_OUTPUT_NAME
+  ) {
+    return {
+      content: [],
+      finishReason: { unified: "content-filter", raw: "RECITATION" },
+      usage: {
+        inputTokens: { ...USAGE.inputTokens, total: videoTokens + 80 },
+        outputTokens: USAGE.outputTokens,
+      },
+      warnings: [],
+    };
+  }
   const text =
     format?.type === "json"
       ? JSON.stringify({
@@ -548,7 +567,6 @@ function videoAnswer(options: CallOptions): GenerateResult {
           ).map(({ start: at, text: said }) => ({ start: at, text: said })),
         })
       : "OK";
-  const videoTokens = Math.ceil((end - start) * VIDEO_TOKENS_PER_SECOND);
   return {
     content: [{ type: "text", text }],
     finishReason: { unified: "stop", raw: undefined },

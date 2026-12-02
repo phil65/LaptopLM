@@ -4,6 +4,9 @@ import { z } from "zod";
 // (src/lib/ai/mock.ts), which answer this output by its name.
 
 export const AUDIO_TRANSCRIPT_OUTPUT_NAME = "audio_transcript";
+// A YouTube video's piece in Gemini's words, where its transcript was refused as
+// recitation (./youtube-gemini.ts): the same schema.
+export const VIDEO_NOTES_OUTPUT_NAME = "video_notes";
 
 // No bounds in the schema itself: Gemini refuses a schema with long array or string
 // limits ("too many states for serving", measured through OpenRouter on 2026-12-02).
@@ -41,12 +44,14 @@ export const MOCK_AUDIO_SEGMENTS = [
 
 // A YouTube video read by Gemini under AI_MOCK (./youtube-gemini.ts, the mock video model
 // in src/lib/ai/mock.ts, the mock YouTube in ./youtube-mock.ts): a four-minute talk on
-// volcanoes, a segment every 30 seconds. Two videos answer otherwise: one is two hours
-// long, one is private (oEmbed and Gemini refuse it).
+// volcanoes, a segment every 30 seconds. Three videos answer otherwise: one is two hours
+// long, one is private (Gemini refuses it), one's transcript is refused as recitation.
 export const MOCK_VIDEO_SECONDS = 240;
 export const MOCK_LONG_VIDEO = "longVideo00";
 export const MOCK_LONG_VIDEO_SECONDS = 2 * 60 * 60;
 export const MOCK_PRIVATE_VIDEO = "privateVid0";
+// A video whose transcript Gemini refuses as recitation (its notes it writes).
+export const MOCK_RECITED_VIDEO = "recitation0";
 export const MOCK_VIDEO_SEGMENTS = [
   "Hello, and welcome to this short talk about volcanoes.",
   "A volcano is an opening in the crust where molten rock reaches the surface.",

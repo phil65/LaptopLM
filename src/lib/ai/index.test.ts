@@ -29,6 +29,7 @@ import {
   createAi,
   createModels,
   openRouterModelId,
+  VideoRefusedError,
   videoTokensOf,
   WebSearchUnavailableError,
   type Models,
@@ -1484,6 +1485,45 @@ describe("a YouTube video, read by Gemini", () => {
     expect(videoTokensOf(usage([{ modality: "TEXT", tokenCount: 80 }]))).toBeUndefined();
     expect(videoTokensOf(usage([]))).toBeUndefined();
     expect(videoTokensOf(undefined)).toBeUndefined();
+  });
+
+  test("a recitation stop (production, 2026-12-02): VideoRefusedError with Gemini's reason", async () => {
+    const env = parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "gemini-key" });
+    const stopped = (async () =>
+      Response.json({
+        candidates: [{ finishReason: "RECITATION", index: 0 }],
+        usageMetadata: {
+          promptTokenCount: 28145,
+          totalTokenCount: 28145,
+          promptTokensDetails: [{ modality: "VIDEO", tokenCount: 28003 }],
+        },
+      })) as unknown as typeof fetch;
+    const settled: Settlement[] = [];
+    const meter: Meter = {
+      async start() {
+        return {
+          async settle(settlement) {
+            settled.push(settlement);
+          },
+        };
+      },
+    };
+    const ai = createAi(createModels(env, { fetch: stopped }), { meter });
+    const error = await ai
+      .readVideo({
+        videoId: "aircAruvnKk",
+        endSeconds: 600,
+        instructions: "x",
+        prompt: "x",
+        schema: z.object({ segments: z.array(z.string()) }),
+        maxOutputTokens: 1024,
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(VideoRefusedError);
+    expect((error as VideoRefusedError).reason).toBe("RECITATION");
+    expect((error as VideoRefusedError).recitation).toBe(true);
+    // Billed for the video it read.
+    expect(settled[0]).toMatchObject({ inputTokens: 28145 });
   });
 
   test("anything but a video ID is refused before a request", async () => {

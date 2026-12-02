@@ -178,6 +178,23 @@ export type VideoObjectOptions<T> = VideoOptions & {
   name?: string;
 };
 
+/**
+ * Gemini stopped reading a video for its content filter: `reason` is Gemini's own
+ * finish reason. RECITATION (the answer would repeat text it may not: a transcript of a
+ * well-known video, measured on 2026-12-02 with 28,145 tokens in and none out, at random)
+ * can pass in other words; SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII don't.
+ */
+export class VideoRefusedError extends Error {
+  constructor(readonly reason: string | undefined) {
+    super(`Gemini stopped reading the video (${reason ?? "content filter"})`);
+    this.name = "VideoRefusedError";
+  }
+
+  get recitation(): boolean {
+    return this.reason === "RECITATION";
+  }
+}
+
 // `videoTokens`: what Gemini billed for the video (its usage's VIDEO and AUDIO tokens),
 // when it said.
 export type VideoAnswer<T> = { output: T; videoTokens: number | undefined };
@@ -435,15 +452,9 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
         providerOptions: VIDEO_CALL,
         ...traced(),
       });
-      // As generateObject: a refusal without text says so.
-      if (result.finishReason === "content-filter" && result.text === "") {
-        throw new NoObjectGeneratedError({
-          message: "The provider's content filter refused the request",
-          text: "",
-          response: result.response,
-          usage: result.usage,
-          finishReason: result.finishReason,
-        });
+      // Stopped by Gemini's filter, with or without part of an answer: which filter.
+      if (result.finishReason === "content-filter") {
+        throw new VideoRefusedError(result.rawFinishReason);
       }
       return {
         output: result.output,

@@ -3,7 +3,11 @@ import "server-only";
 import type { FetchedResource, GuardedFetchOptions } from "@/lib/fetch/guarded";
 import { FetchRefused } from "@/lib/fetch/guarded";
 
-import { MOCK_LONG_VIDEO, MOCK_PRIVATE_VIDEO } from "./audio-transcript";
+import {
+  MOCK_LONG_VIDEO,
+  MOCK_PRIVATE_VIDEO,
+  MOCK_RECITED_VIDEO,
+} from "./audio-transcript";
 
 // YouTube under AI_MOCK (E2E runs, local work without the network): the player's answer
 // and a caption track, deterministic, in the shapes YouTube sends (./youtube.ts parses
@@ -15,7 +19,12 @@ export const MOCK_NO_CAPTIONS_VIDEO = "noCaptions0";
 // Videos the player answers with its bot check, as it answers the production server:
 // Gemini reads them (./youtube-gemini.ts, the mock video model in src/lib/ai/mock.ts).
 export const MOCK_BOT_CHECK_VIDEO = "botCheck000";
-const BOT_CHECKED = new Set([MOCK_BOT_CHECK_VIDEO, MOCK_LONG_VIDEO, MOCK_PRIVATE_VIDEO]);
+const BOT_CHECKED = new Set([
+  MOCK_BOT_CHECK_VIDEO,
+  MOCK_LONG_VIDEO,
+  MOCK_PRIVATE_VIDEO,
+  MOCK_RECITED_VIDEO,
+]);
 
 // Three minutes of a talk about tides, a cue every 10 seconds.
 export const MOCK_CAPTIONS = [

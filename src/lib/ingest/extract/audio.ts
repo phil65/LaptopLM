@@ -340,7 +340,7 @@ export function piecesCues(
 // first failure aborts the signal `work` gets (the pieces in flight stop) and starts no
 // more; it's thrown once every lane has stopped, so what the others did is known by then
 // (review: the minutes given back are counted from it).
-async function inBatches<T, R>(
+export async function inBatches<T, R>(
   items: readonly T[],
   limit: number,
   signal: AbortSignal | undefined,
