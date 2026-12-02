@@ -139,14 +139,14 @@ function SelectAll() {
 
   return (
     <div className="flex items-center justify-between gap-2 py-1 pr-2 pl-4 text-sm text-muted-foreground">
-      <span>
+      <span className="min-w-0 truncate">
         {ready === 0
           ? "None ready yet"
           : `${selected} of ${ready} ${ready === 1 ? "source" : "sources"} selected`}
       </span>
-      <div className="flex items-center gap-2">
-        <Label htmlFor={id} className="cursor-pointer font-normal">
-          Select all sources
+      <div className="flex shrink-0 items-center gap-2">
+        <Label htmlFor={id} className="cursor-pointer font-normal whitespace-nowrap">
+          Select all
         </Label>
         {/* In a box like the rows' own, so the checkboxes line up. */}
         <div className="flex size-9 items-center justify-center">
