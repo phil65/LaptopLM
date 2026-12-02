@@ -353,6 +353,7 @@ describe("generateMindMap", () => {
     const ai = createAi({
       language: { chat: model, generate: model, fast: model },
       embedding: undefined as never,
+      speech: undefined as never,
     });
     const error = await generateMindMap(options(), {
       generate: (call) => ai.generateObject(call),
