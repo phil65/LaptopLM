@@ -5,6 +5,7 @@ import { AuthErrorToast } from "@/components/auth-error-toast";
 import { EmptyState as EmptyStateView } from "@/components/empty-state";
 import { NewNotebookButton } from "@/components/new-notebook-button";
 import { NotebookCard } from "@/components/notebook-card";
+import { OwnHeading, OwnNotebooks } from "@/components/own-notebooks";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UserMenu } from "@/components/user-menu";
 import { requireUser } from "@/lib/auth/session";
@@ -44,10 +45,16 @@ export default function Home() {
           <ExampleGrid />
         </Suspense>
         <section aria-labelledby="own-heading">
-          <h2 id="own-heading" className="mb-4 text-lg font-semibold">
-            Your notebooks
-          </h2>
-          <Suspense fallback={<GridSkeleton />}>
+          <Suspense
+            fallback={
+              <>
+                <div className="mb-4">
+                  <OwnHeading />
+                </div>
+                <GridSkeleton />
+              </>
+            }
+          >
             <NotebookGrid />
           </Suspense>
         </section>
@@ -101,16 +108,7 @@ async function ExampleGrid() {
 async function NotebookGrid() {
   const user = await requireUser();
   const notebooks = await listNotebooks(user.id);
-  if (notebooks.length === 0) return <EmptyState />;
-  return (
-    <ul className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-4">
-      {notebooks.map((notebook) => (
-        <li key={notebook.id}>
-          <NotebookCard notebook={cardData(notebook)} />
-        </li>
-      ))}
-    </ul>
-  );
+  return <OwnNotebooks notebooks={notebooks.map(cardData)} empty={<EmptyState />} />;
 }
 
 function EmptyState() {
