@@ -326,6 +326,21 @@ describe("images", () => {
     expect(error).toBeInstanceOf(InvalidImageError);
   });
 
+  test("an answer that isn't base64 is an InvalidImageError too (review 5.6 #4)", async () => {
+    const ai = createAi(
+      models(
+        {},
+        embeddingModel(),
+        speechModel(),
+        imageModel(() => ({ images: ["data:image/png;base64,%%%"] })),
+      ),
+    );
+    const error = await ai
+      .generateImage({ prompt: "Draw.", aspectRatio: "1:1" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidImageError);
+  });
+
   test("an empty answer is tried once more (billed: not twice), then NoImageGeneratedError", async () => {
     const calls: ImageCall[] = [];
     const ai = createAi(

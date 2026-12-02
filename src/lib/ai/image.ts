@@ -82,17 +82,16 @@ function jpegSize(bytes: Uint8Array): [number, number] | null {
   return null;
 }
 
+const uint24 = (bytes: Uint8Array, at: number) =>
+  bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16);
+
 // WebP: the RIFF container's first chunk, lossy (VP8), lossless (VP8L) or extended
-// (VP8X, the canvas size).
+// (VP8X, the canvas size). Each header ends by byte 30.
 function webpSize(bytes: Uint8Array): [number, number] | null {
   if (bytes.length < 30) return null;
   const chunk = ascii(bytes, 12, 4);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (chunk === "VP8X") {
-    const width = 1 + (view.getUint32(24, true) & 0xffffff);
-    const height = 1 + (view.getUint32(27, true) & 0xffffff);
-    return [width, height];
-  }
+  if (chunk === "VP8X") return [1 + uint24(bytes, 24), 1 + uint24(bytes, 27)];
   if (chunk === "VP8L") {
     if (bytes[20] !== 0x2f) return null;
     const bits = view.getUint32(21, true);
@@ -115,18 +114,25 @@ export function checkImage(bytes: Uint8Array): ImageInfo {
     throw new InvalidImageError(`The image has ${bytes.length} bytes, too many`);
   }
   let contentType: ImageType;
-  let size: [number, number] | null;
+  let read: (bytes: Uint8Array) => [number, number] | null;
   if (startsWith(bytes, PNG)) {
     contentType = "image/png";
-    size = pngSize(bytes);
+    read = pngSize;
   } else if (startsWith(bytes, [0xff, 0xd8, 0xff])) {
     contentType = "image/jpeg";
-    size = jpegSize(bytes);
+    read = jpegSize;
   } else if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
     contentType = "image/webp";
-    size = webpSize(bytes);
+    read = webpSize;
   } else {
     throw new InvalidImageError("The answer is not a PNG, JPEG or WebP image");
+  }
+  // A header cut short is a broken answer, whichever read noticed it.
+  let size: [number, number] | null;
+  try {
+    size = read(bytes);
+  } catch {
+    size = null;
   }
   if (!size) throw new InvalidImageError(`The ${contentType} has no readable size`);
   const [width, height] = size;

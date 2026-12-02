@@ -73,6 +73,13 @@ const riff = (chunk: string, body: number[]) =>
     ...Array.from({ length: 16 }, () => 0),
   ]);
 
+// A WebP file of `length` bytes: its header up to the chunk's name, the rest zeros.
+const webpHead = (chunk: string, length: number) => {
+  const bytes = new Uint8Array(length);
+  bytes.set(new TextEncoder().encode(`RIFF\0\0\0\0WEBP${chunk}`));
+  return bytes;
+};
+
 describe("checkImage", () => {
   test("PNG, JPEG and WebP: the type and pixels from the bytes", () => {
     expect(checkImage(mockPng(7, 5, "a"))).toEqual({
@@ -123,6 +130,20 @@ describe("checkImage", () => {
       InvalidImageError,
     );
     expect(invalid(new Uint8Array())).toBeInstanceOf(InvalidImageError);
+  });
+
+  test("a truncated WebP header is refused, not a RangeError (review 5.6 #3)", () => {
+    for (const [chunk, length] of [
+      ["VP8X", 29],
+      ["VP8L", 24],
+      ["VP8 ", 29],
+    ] as const) {
+      expect(invalid(webpHead(chunk, length))).toBeInstanceOf(InvalidImageError);
+    }
+    // 30 bytes are a whole VP8X header: its canvas size is read (it threw a RangeError).
+    const whole = webpHead("VP8X", 30);
+    whole.set([99, 0, 0, 49, 0, 0], 24);
+    expect(checkImage(whole)).toMatchObject({ width: 100, height: 50 });
   });
 
   test("a signature without a readable size is refused", () => {

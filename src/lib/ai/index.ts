@@ -21,7 +21,7 @@ import type { z } from "zod";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, type AiEnv } from "@/lib/env";
 
-import { checkImage, type ImageInfo } from "./image";
+import { checkImage, InvalidImageError, type ImageInfo } from "./image";
 import { mockModels } from "./mock";
 import { openRouterImageModel, openRouterModels } from "./openrouter";
 import type { Models, Role } from "./types";
@@ -245,13 +245,23 @@ export function createAi(models: Models) {
     // WebP, NoImageGeneratedError for none (isImageRefusal tells a refusal apart).
     async generateImage(options: ImageOptions): Promise<GeneratedImage> {
       // M6: reserve the budget here (IMAGE_PRICE_USD, ./image.ts), settle it after.
-      const { image } = await sdkGenerateImage({
-        ...options,
-        model: models.image,
-        n: 1,
-        maxRetries: IMAGE_RETRIES,
-      });
-      const data = image.uint8Array;
+      // An answer that isn't base64 (a data URL, text) throws where the SDK decodes it:
+      // while it detects the media type, or on the first access (review 5.6 #4).
+      let data: Uint8Array;
+      try {
+        const { image } = await sdkGenerateImage({
+          ...options,
+          model: models.image,
+          n: 1,
+          maxRetries: IMAGE_RETRIES,
+        });
+        data = image.uint8Array;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "InvalidCharacterError") {
+          throw new InvalidImageError("The image's data isn't base64");
+        }
+        throw error;
+      }
       return { ...checkImage(data), data };
     },
 

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { NoImageGeneratedError } from "ai";
+import { NoContentGeneratedError, NoImageGeneratedError } from "ai";
 import { z } from "zod";
 
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/lib/ai";
 import { InvalidImageError, isImageRefusal } from "@/lib/ai/image";
 import type { ChatCitation } from "@/lib/db/schema";
+import { cleanText } from "@/lib/ingest/extract/meta";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { JobError } from "@/lib/jobs/registry";
 import { buildStudioContext, type StudioContext } from "@/lib/studio/context";
@@ -142,13 +143,18 @@ export function briefInstructions(options: {
 }
 
 // An infographic shows no addresses: a link or an email address in a text (a source's
-// planted "visit …" included) goes before it reaches the image.
+// planted "visit …" included) goes before it reaches the image. Not after a letter or
+// digit ("metadata:" is no scheme), but after anything else, an underscore too.
 const LINKS =
-  /\b(?:[a-z][a-z\d+.-]*:\/\/|www\.|(?:javascript|data|vbscript|mailto|tel):)\S*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
+  /(?<![\p{L}\p{N}])(?:[a-z][a-z\d+.-]*:\/\/|www\.|(?:javascript|data|vbscript|mailto|tel):)\S*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
 
+// Plain first, then without links: emphasis can hide one from the pattern
+// (`__https://…__`, `https:**//**…`) until it is gone (review 5.6 #1). Capped last, so a
+// cut can't leave half a link that no longer looks like one.
 function briefText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
-  return plainText(value.replaceAll(LINKS, " "), max);
+  const plain = plainText(value, max * 4);
+  return cleanText(plain.replaceAll(LINKS, " "), max) ?? "";
 }
 
 /**
@@ -303,9 +309,14 @@ export async function drawInfographic(
       console.warn("The infographic was refused by the image model", error);
       throw new JobError(MESSAGES.rejected, { retryable: false, cause: error });
     }
-    // Not what was asked for, or nothing: another attempt may draw it. Reported, since
-    // a model that answers so keeps the budget busy for nothing.
-    if (error instanceof InvalidImageError || NoImageGeneratedError.isInstance(error)) {
+    // Not what was asked for, or nothing (OpenRouter's provider throws
+    // NoContentGeneratedError for an empty answer): another attempt may draw it.
+    // Reported, since a model that answers so keeps the budget busy for nothing.
+    if (
+      error instanceof InvalidImageError ||
+      NoImageGeneratedError.isInstance(error) ||
+      NoContentGeneratedError.isInstance(error)
+    ) {
       console.warn("The image model's answer was unusable", error);
       throw new JobError(MESSAGES.busy, { retryable: true, report: true, cause: error });
     }

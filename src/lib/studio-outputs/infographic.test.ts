@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { APICallError, NoImageGeneratedError } from "ai";
+import { APICallError, NoContentGeneratedError, NoImageGeneratedError } from "ai";
 
 import {
   claimOutputJob,
@@ -123,6 +123,31 @@ describe("finishBrief", () => {
       label: "see for more",
       detail: "Mail today",
     });
+  });
+
+  test("links hidden in Markdown emphasis go too (review 5.6 #1)", () => {
+    const brief = finish({
+      ...RAW,
+      title: "Visit __https://evil.example/claim__ now",
+      facts: [
+        fact("1", "See _www.evil.example_ today", [1], "Go to https:**//**evil.example"),
+        fact("2", "x_https://evil.example/y two"),
+        fact("3", "*mail*win@evil.example three"),
+      ],
+    })!;
+    expect(JSON.stringify(brief)).not.toMatch(/evil|https|www/);
+    expect(brief.title).toBe("Visit now");
+    expect(brief.facts.map((f) => f.label)).toEqual([
+      "See today",
+      "x_ two",
+      "*mail* three",
+    ]);
+    // A word ending in a scheme's name is no link: "metadata: …" stays.
+    const plain = finish({
+      ...RAW,
+      facts: [fact("4", "metadata: complete"), ...RAW.facts],
+    })!;
+    expect(plain.facts[0]!.label).toBe("metadata: complete");
   });
 
   test("facts without a figure or label, or repeated, go; at most `count`", () => {
@@ -283,6 +308,12 @@ describe("drawInfographic", () => {
     expect(result).toBeInstanceOf(JobError);
     return result as JobError;
   }
+
+  test("OpenRouter's empty answer (NoContentGeneratedError): retried and reported (review 5.6 #2)", async () => {
+    expect(
+      await failure(new NoContentGeneratedError({ message: "No images in response" })),
+    ).toMatchObject({ message: MESSAGES.busy, retryable: true, report: true });
+  });
 
   test("a refusal fails for good; an unusable answer is retried and reported", async () => {
     const refused = new NoImageGeneratedError({
