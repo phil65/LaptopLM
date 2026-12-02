@@ -16,6 +16,7 @@ import { getDb, schema } from "@/lib/db";
 import { payloadField } from "@/lib/jobs/queue";
 import { createRegistry, JobError, type JobDefinition } from "@/lib/jobs/registry";
 import { runJob } from "@/lib/jobs/worker";
+import type { Storage } from "@/lib/storage";
 
 import { defineStudioJob, MESSAGES, type StudioRun } from "./job";
 import { createStudioOutput, deleteStudioOutput, failOutput } from "./queries";
@@ -250,6 +251,40 @@ describe("defineStudioJob", () => {
       { storage },
     );
     expect(await runOnce(output.id, definition)).toBe("done");
+    expect(stored(root)).toEqual([]);
+  });
+
+  // Review 5.1: a put still writing when the run failed came back after the cleanup.
+  test("a file still being stored when the run fails is removed once it's written", async () => {
+    const { root, storage } = roots.fresh();
+    const { output } = await queued();
+    const slow = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const delayed: Storage = {
+      ...storage,
+      async put(data, opts) {
+        await slow.promise;
+        const result = await storage.put(data, opts);
+        written.resolve();
+        return result;
+      },
+    };
+    const definition = defineStudioJob(
+      "quiz",
+      async (_row, { store }) => {
+        await Promise.all([
+          store(PNG, { role: "png", contentType: "image/png", index: 0 }),
+          Promise.reject(new JobError("The slides failed.", { retryable: false })),
+        ]);
+        return { content: {} };
+      },
+      { storage: delayed },
+    );
+    expect(await runOnce(output.id, definition)).toBe("failed");
+    slow.resolve();
+    await written.promise;
+    // The late put's own cleanup runs right after it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(stored(root)).toEqual([]);
   });
 

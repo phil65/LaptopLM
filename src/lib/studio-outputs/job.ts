@@ -116,6 +116,8 @@ export function defineStudioJob(
       const signal = AbortSignal.any([jobSignal, gone.signal]);
       const stored: string[] = [];
       let kept = new Set<string>();
+      // Set once the run is over: a store still writing then removes its own file.
+      let cleaning = false;
       const context: StudioRunContext = {
         signal,
         async progress(step, counts) {
@@ -130,6 +132,12 @@ export function defineStudioJob(
           const { key, size } = await storage.put(data, {
             contentType: file.contentType,
           });
+          // Written after the run ended (a sibling of this store failed it): the cleanup
+          // below has passed, so this file goes now.
+          if (cleaning) {
+            await removeFiles(storage, [key]);
+            throw new Error("The studio job ended while a file was being stored");
+          }
           stored.push(key);
           return { ...file, key, size };
         },
@@ -153,6 +161,7 @@ export function defineStudioJob(
         if (gone.signal.aborted && !jobSignal.aborted) return;
         throw error;
       } finally {
+        cleaning = true;
         await removeFiles(
           storage,
           stored.filter((key) => !kept.has(key)),
