@@ -179,12 +179,6 @@ const euAiAct: ExampleNotebook = {
       title: "The AI Omnibus: a rollback of AI safeguards (EDRi and others)",
       note: "Civil society's position against the Omnibus.",
     },
-    {
-      type: "url",
-      url: "https://ccianet.org/news/2026/05/ai-omnibus-eu-negotiators-miss-opportunities-as-they-seal-deal/",
-      title: "AI Omnibus: EU Negotiators Miss Opportunities (CCIA Europe)",
-      note: "The tech industry's position on the Omnibus.",
-    },
   ],
   notes: [
     {
