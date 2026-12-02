@@ -628,6 +628,19 @@ describe("real models", () => {
     });
     // Nothing about the user: no `user` field.
     expect(request?.body).not.toHaveProperty("user");
+
+    // Another vendor's model keeps its own reasoning default (review: Anthropic's `low`
+    // is a 1,024-token budget).
+    const other = createAi(
+      createModels({ ...env, MODEL_FAST: "anthropic/some-model" }, { fetch: fetchStub }),
+    );
+    await other.generateObject({
+      model: "fast",
+      prompt: "Summarize.",
+      schema: z.object({ summary: z.string() }),
+    });
+    expect(requests[1]?.body.model).toBe("anthropic/some-model");
+    expect(requests[1]?.body).not.toHaveProperty("reasoning");
   });
 });
 

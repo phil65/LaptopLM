@@ -21,6 +21,9 @@ const INPUT_REJECTED = new Set([400, 413, 422]);
 // 400s that are ours, not the input's: Gemini answers an invalid API key with 400 (not
 // 401), OpenRouter an unknown model ID ("… is not a valid model ID").
 const CONFIG_PROBLEM = /api[ _-]?key|not a valid model/i;
+// OpenRouter's 403 for input its moderation flagged (for models that require it): the
+// same input is flagged again. Its other 403s (a key's limits) stay ours.
+const MODERATION = /flagged|moderation/i;
 
 type Refusal = { status: number; text: string };
 
@@ -29,26 +32,33 @@ type Refusal = { status: number; text: string };
 // and mid-stream with an error object `{ code, message }` instead of a thrown error.
 function refusal(cause: unknown): Refusal | undefined {
   if (APICallError.isInstance(cause)) {
-    if (cause.statusCode === undefined) return undefined;
     const text = `${cause.message} ${cause.responseBody ?? ""}`;
     const code = errorCode(cause.data);
-    if (cause.statusCode < 300 && code !== undefined) return { status: code, text };
+    if (cause.statusCode === undefined || cause.statusCode < 300) {
+      return code === undefined ? undefined : { status: code, text };
+    }
     return { status: cause.statusCode, text };
   }
   const code = errorCode(cause);
   if (code === undefined) return undefined;
-  const message = (cause as { message?: unknown }).message;
-  return { status: code, text: typeof message === "string" ? message : "" };
+  // The upstream's own words are in `metadata` (`raw`: an invalid key, say).
+  const { message, metadata } = cause as { message?: unknown; metadata?: unknown };
+  const text = [message, metadata === undefined ? "" : JSON.stringify(metadata)]
+    .filter((part) => typeof part === "string")
+    .join(" ");
+  return { status: code, text };
 }
 
-// An HTTP status in an error body's `code` (OpenRouter: a number; other codes are
-// strings like "invalid_request" and say nothing here).
+// An HTTP status in an error body's `code`, at its top or in its `error` envelope
+// (OpenRouter: a number; other codes are strings like "invalid_request" and say nothing
+// here).
 function errorCode(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;
-  const code = (data as { code?: unknown }).code;
-  return typeof code === "number" && Number.isInteger(code) && code >= 400 && code < 600
-    ? code
-    : undefined;
+  const { code, error } = data as { code?: unknown; error?: unknown };
+  if (typeof code === "number" && Number.isInteger(code) && code >= 400 && code < 600) {
+    return code;
+  }
+  return code === undefined ? errorCode(error) : undefined;
 }
 
 // The provider's words stay in the log (they name models, quotas, request IDs). A request
@@ -69,7 +79,10 @@ export function modelFailure(
   const refused = refusal(cause);
   if (refused) {
     const { status, text } = refused;
-    if (INPUT_REJECTED.has(status) && !CONFIG_PROBLEM.test(text)) {
+    const forInput =
+      (INPUT_REJECTED.has(status) && !CONFIG_PROBLEM.test(text)) ||
+      (status === 403 && MODERATION.test(text));
+    if (forInput) {
       return new JobError(messages.rejected, { retryable: false, cause });
     }
     if (status >= 400 && status < 500 && status !== 408 && status !== 429) {

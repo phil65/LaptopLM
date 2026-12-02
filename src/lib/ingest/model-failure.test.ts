@@ -115,6 +115,52 @@ describe("OpenRouter's refusals", () => {
   });
 });
 
+describe("OpenRouter's refusals (review)", () => {
+  test("403 for flagged input: rejected for good; other 403s: ours", () => {
+    expect(
+      failure(
+        openRouterError(
+          403,
+          403,
+          "Your chosen model requires moderation and your input was flagged",
+        ),
+      ),
+    ).toMatchObject({ message: "Rejected.", retryable: false });
+    expect(failure(openRouterError(403, 403, "Key limit exceeded"))).toMatchObject({
+      message: UNAVAILABLE,
+      report: true,
+    });
+  });
+
+  test("a mid-stream 400 whose upstream words name the key: ours, reported", () => {
+    expect(
+      failure({
+        code: 400,
+        message: "Provider returned error",
+        metadata: { raw: "API key not valid", provider_name: "Google" },
+      }),
+    ).toMatchObject({ message: UNAVAILABLE, report: true });
+  });
+
+  test("the code in an `error` envelope, also without a status", () => {
+    const enveloped = new APICallError({
+      message: "Insufficient credits",
+      url: OPENROUTER,
+      requestBodyValues: {},
+      statusCode: 200,
+      data: { error: { code: 402, message: "Insufficient credits" } },
+    });
+    expect(failure(enveloped)).toMatchObject({ message: UNAVAILABLE, report: true });
+    const statusless = new APICallError({
+      message: "Insufficient credits",
+      url: OPENROUTER,
+      requestBodyValues: {},
+      data: { code: 402 },
+    });
+    expect(failure(statusless)).toMatchObject({ message: UNAVAILABLE, report: true });
+  });
+});
+
 describe("Gemini's refusals (unchanged)", () => {
   test("an invalid key is a 400 naming the key: unavailable, reported", () => {
     const error = new APICallError({

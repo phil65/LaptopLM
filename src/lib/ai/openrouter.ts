@@ -83,15 +83,22 @@ export function openRouterModels(
     compatibility: "strict",
     fetch: options.fetch,
   });
-  // Reasoning tokens count against max_tokens, as with Gemini directly: low effort, so a
-  // 2,048-token answer isn't spent on thinking. Not excluded: Gemini's thought
-  // signatures travel in the reasoning details, and its step after a tool call needs
-  // them.
-  const model = (id: string) =>
-    wrapLanguageModel({
-      model: openrouter.chat(openRouterModelId(id), { reasoning: { effort: "low" } }),
+  // Reasoning tokens count against max_tokens (measured): low effort for Gemini, so a
+  // 2,048-token answer isn't spent on thinking (0 reasoning tokens measured at low). Not
+  // excluded: Gemini's thought signatures travel in the reasoning details, and its step
+  // after a tool call needs them. Another vendor's model gets its own default: `low`
+  // means a fixed thinking budget elsewhere (Anthropic: 1,024 tokens, more than some
+  // calls' max_tokens).
+  const model = (id: string) => {
+    const name = openRouterModelId(id);
+    return wrapLanguageModel({
+      model: openrouter.chat(
+        name,
+        name.startsWith("google/") ? { reasoning: { effort: "low" } } : {},
+      ),
       middleware: jsonToolResults,
     });
+  };
   return {
     chat: model(env.MODEL_CHAT),
     generate: model(env.MODEL_GENERATE),
