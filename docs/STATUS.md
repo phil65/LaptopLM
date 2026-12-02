@@ -6,7 +6,8 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-02, after merging 3.5, 5.4, 5.5, 5.6, 6.1 and 6.2 (`8f2fb62`, live).
+Last updated: 2026-12-02, after the M7 security fixes (`431131f`); README and
+diagrams (7.4, 7.6) on the branch `m7-readme`.
 
 ## Where things stand
 
@@ -17,9 +18,9 @@ Last updated: 2026-12-02, after merging 3.5, 5.4, 5.5, 5.6, 6.1 and 6.2 (`8f2fb6
 | M2 chat with citations | Done: 2.0 to 2.6, milestone review (11 findings, all fixed: `docs/reviews/2026-12-02-m2-milestone.md`), real-model check through OpenRouter (`docs/reviews/2026-12-02-m2-task-2.6-real-models.md`) |
 | M3 notes and reports | Done: 3.1 to 3.5 (studio panel: tiles, customize dialogs, output list, reports streaming into notes) |
 | M4 audio overview | Done: 4.1 to 4.4, E2E through the panel; live check: 3.8 min Deep Dive in 135 s, about $0.07 |
-| M5 more studio outputs | Done: 5.1 to 5.6 (mind map, quiz, flashcards, presentation with Marp + Chromium, video overview, infographic via OpenRouter at ~$0.05/image); 5.8 data table running (`data-table`) |
-| M6 | 6.1 + 6.2 budget and quotas done (`DAILY_BUDGET_USD` default 5, guests $1/day share); per-type daily caps for video and infographic running (`quotas-studio`); 6.3 example notebooks running (`examples`); 6.4 polish after 6.3; 6.5 done |
-| M7 | open |
+| M5 more studio outputs | Done: 5.1 to 5.6 (mind map, quiz, flashcards, presentation with Marp + Chromium, video overview, infographic via OpenRouter at ~$0.05/image), 5.8 data table |
+| M6 limits, examples, polish | Done: 6.1 + 6.2 budget and quotas (since M7: `DAILY_BUDGET_USD` default 10, all guests together 4, each guest $1/day), daily caps for audio, video, infographic and presentation, 6.3 example notebooks, 6.4 polish, 6.5 job housekeeping |
+| M7 security review and hand-off | 7.1 security review and 7.2 its fixes done (four groups: `docs/reviews/2026-12-02-m7-security-*.md`, reports in `docs/reviews/security/`); 7.4 README and 7.6 diagrams (`docs/diagrams/`) on `m7-readme`; 7.3, 7.5 open |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
@@ -39,11 +40,11 @@ deploys. The common brief for this wave is in the coordinator's scratchpad
 (`brief-common.md`: studio UI under `src/app/notebooks/[id]/studio/`, one
 viewer per type in `studio/viewers/<type>.tsx`, a type → viewer map in
 `studio/viewers/index.tsx`, the `laptoplm:ask` window event for "ask the chat").
-Worktrees under `~/dev/.laptoplm-worktrees/`: `examples` (6.3), `data-table`
-(5.8), `quotas-studio` (video/infographic caps). Main is the integration point; I
+Worktrees under `~/dev/.laptoplm-worktrees/` (that wave's `examples`, `data-table`
+and `quotas-studio` are merged). Main is the integration point; I
 tell running agents to rebase after each merge (viewer map, worker registry,
-env and mock conflicts: keep both sides). Newest migration: `0011` (usage,
-quota_event).
+env and mock conflicts: keep both sides). Newest migration: `0013` (job owner and
+claim time, guests' usage).
 The machine gets loaded by parallel agents (load ~30): E2E then times out at the
 default worker count; `bun e2e --workers=2` passes. A timing test
 (`meta.test.ts`, 50 ms) can fail under that load; it passes alone.
@@ -91,22 +92,16 @@ notebooks); guest sign-ins are limited to 5 per IP and hour.
   block plain fetches intermittently (AWS WAF), so those PDFs go in as files.
 - Owner at the end: Loom video (max 10 min), invite reviewers (Luis247911 is
   already invited with write access), reply to the email.
-- Polish noted for M6: notebooks stay "Untitled notebook" (NotebookLM titles
-  them; the summary job could suggest a title); the notebook summary still
-  opens with "This collection of sources…"; the home card says "0 sources";
-  the summary is regenerated when a source fails or is removed although the
-  ready set didn't change; arXiv pages keep a few leftover links; job
-  housekeeping (task 6.5).
 - From 2.6 (owner may decide): answers can take up to 24 s to the first word,
   mostly the model pausing 4-15 s between steps (searches take 0.3-0.7 s); a
-  lower reasoning effort would trade quality for speed. A PDF's source title
-  is its file name: ingestion could take the PDF's title or first heading (M6).
+  lower reasoning effort would trade quality for speed. (A PDF's title: decided
+  in 6.4, the file name stays unless it's generic or machine-made.)
 - For M7's security review: markmap 1.1.1 (`@markmap/*`, exact pins) is a very
   new release line with one maintainer; labels go in as text and render as SVG
-  text (checked), but it's a supply-chain point to look at. An audio job's
+  text (checked), but it's a supply-chain point to look at (M7's limits review
+  checked it: the official repository, no install scripts, browser only). An audio job's
   retry records every part again (up to twice the TTS cost; 6.1 territory).
-- Polish for 6.4: viewers are cramped in the narrow studio column (a slide or the
-  mind map at ~300 px): an expand mode (wider column or overlay). The studio list
+- Polish left after 6.4 (expanded viewers are built): the studio list
   polls every ~4 s instead of 2 (SWR dedupe, suspected). The presentation's
   outline isn't editable before rendering (spec says it can be; not built).
   The worker runs one job at a time: a second studio output waits.
@@ -119,14 +114,17 @@ notebooks); guest sign-ins are limited to 5 per IP and hour.
   with apt on phil65.cloud on 2026-12-02 (the image has the same package).
 - Gemini key is free tier (gemini-3.8-flash: 20 requests/day). Language models
   go through OpenRouter (`LANGUAGE_PROVIDER=openrouter`, owner's choice, built
-  and set on the server); embeddings and TTS stay on Gemini directly, so TTS
-  volume is bounded by the free tier: check before the video.
+  and set on the server), and with them embeddings (`EMBEDDING_PROVIDER`, since
+  `5773c3b`) and the infographic's images; only TTS stays on Gemini directly, so
+  TTS volume is bounded by the free tier: check before the video.
 
 ## Notable catches and mistakes (for the README and the video)
 
-Counts so far: about 80 commits; reviews of the spec, the plans (overview, M0,
-M1, M2), every task with logic in M0 and M1, and two milestones. Each plan
-review found ten real gaps before any code existed.
+Counts at `431131f` (the README's "How this was built" has them too): 220
+commits from 2026-12-01 15:38 to 2026-12-02 10:23; 58 review files in
+`docs/reviews/` with about 500 findings (about 390 fixed, about 40 rejected with
+evidence); 2,002 `bun test` tests in 117 files, 54 E2E tests. Each plan review
+found ten real gaps before any code existed.
 
 Caught by reviews or by agents' own checks:
 - **docler page numbers** (found by the chunker agent while checking the
