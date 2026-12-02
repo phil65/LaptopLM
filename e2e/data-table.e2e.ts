@@ -147,3 +147,55 @@ test("a data table: the columns asked for, sorted, a chip opens the source, a sa
     )
     .toContain("lithosphere");
 });
+
+// A wide table scrolls in its own box: the page never scrolls sideways (exploration F6),
+// at a desktop width and on a phone, where the studio is a tab.
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`a wide table doesn't widen the page at ${viewport.width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await guestNotebook(page);
+    const { studio } = panels(page);
+    const phone = viewport.width < 1024;
+    const tab = (name: string) =>
+      page.getByRole("tablist", { name: "Notebook" }).getByRole("tab", { name });
+    if (phone) await tab("Sources").click();
+    await addTextSource(page);
+    if (phone) await tab("Studio").click();
+
+    await studio
+      .getByRole("group", { name: "Create" })
+      .getByRole("button", { name: "Data table" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Customize data table" });
+    await dialog
+      .getByRole("textbox", { name: "Columns" })
+      .fill("Plate, speed, direction, age, thickness, density, boundary, notes");
+    await dialog.getByRole("button", { name: "Generate" }).click();
+    await expect(dialog).toBeHidden();
+    const row = studio
+      .getByRole("list", { name: "Studio outputs" })
+      .getByRole("listitem");
+    await expect(row).toContainText("Mock data table", WORKER);
+    await row.getByRole("button", { name: "Mock data table", exact: true }).click();
+    const table = studio
+      .getByRole("article", { name: "Mock data table" })
+      .getByRole("table");
+    await expect(table.getByRole("columnheader")).toHaveCount(8);
+
+    const widths = await page.evaluate(() => ({
+      page: document.documentElement.scrollWidth,
+      window: window.innerWidth,
+    }));
+    expect(widths.page).toBeLessThanOrEqual(widths.window);
+    // The table is wider than its box, which scrolls.
+    const box = table.locator("xpath=..");
+    expect(
+      await box.evaluate((element) => element.scrollWidth > element.clientWidth),
+    ).toBe(true);
+  });
+}

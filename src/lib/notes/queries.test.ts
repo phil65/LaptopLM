@@ -332,12 +332,29 @@ describe("saving an answer", () => {
       "Plates move [1]. See the map and [docs](https://example.com) [2].",
     );
     expect(note.citations).toEqual(answer.citations);
-    expect(note.title).toBe("Plates move. See the map and [docs](https://example.com).");
+    // No question before it: the answer's first sentence, without Markdown.
+    expect(note.title).toBe("Plates move.");
     const source = await sourceRow(note.sourceId);
     expect(source?.markdown).toBe(
       "Plates move. See the map and [docs](https://example.com).",
     );
     expect((await getNote(user.id, note.id)).citations).toEqual(answer.citations);
+  });
+
+  test("titled by the question it answers (exploration F4)", async () => {
+    const { user, notebook } = await setup();
+    await storedAnswer(notebook.id, { role: "user", text: "An older question?" });
+    await storedAnswer(notebook.id, {
+      role: "user",
+      text: "How long was a keeper's **shift**?",
+    });
+    const answer = await storedAnswer(notebook.id, {
+      text: "* **Shift Duration:** A keeper's shift was six weeks [1].",
+    });
+    // A later question isn't this answer's.
+    await storedAnswer(notebook.id, { role: "user", text: "And then?" });
+    const note = await saveAnswerAsNote(user.id, notebook.id, answer.clientId);
+    expect(note.title).toBe("How long was a keeper's shift?");
   });
 
   test("its text can't be replaced, only its title (security review INPUT-1)", async () => {

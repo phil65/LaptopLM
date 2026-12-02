@@ -105,8 +105,12 @@ test("a question is answered with a cited passage that opens its source; saved, 
   await answer.getByRole("button", { name: "Save to note" }).click();
   await expect(page.getByText("Saved to notes")).toBeVisible();
   const response = await page.request.get(`/api/notebooks/${notebookId}/sources`);
-  const { notes } = (await response.json()) as { notes: { kind: string }[] };
+  const { notes } = (await response.json()) as {
+    notes: { kind: string; title: string }[];
+  };
   expect(notes.map((note) => note.kind)).toEqual(["saved_answer"]);
+  // Titled by its question (exploration F4).
+  expect(notes.map((note) => note.title)).toEqual(["How fast do plates move?"]);
 
   // The server keeps the conversation.
   await page.reload();

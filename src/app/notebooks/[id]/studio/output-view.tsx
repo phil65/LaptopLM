@@ -88,9 +88,12 @@ export function ViewerFrame({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* One column of at most the frame's width (grid-cols-1 is minmax(0, 1fr)): a
+          wide table scrolls in its own box instead of widening the column and the page
+          (exploration F6). */}
         <article
           aria-label={title}
-          className="mx-auto grid w-full max-w-5xl content-start gap-4 p-5"
+          className="mx-auto grid w-full max-w-5xl min-w-0 grid-cols-1 content-start gap-4 p-5"
         >
           <h3 className="text-lg leading-snug font-semibold break-words">{title}</h3>
           {children}

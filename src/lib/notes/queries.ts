@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, eq, getTableColumns, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { withoutCitationMarkers } from "@/lib/chat/messages";
@@ -16,6 +16,7 @@ import {
 } from "@/lib/notebooks/access";
 import { displayTitle, firstLineTitle } from "@/lib/sources/queries";
 import { MESSAGES } from "@/lib/usage/errors";
+import { answerTitle } from "./title";
 import { quotasFor, takeQuota, takeRate, userTier } from "@/lib/usage/limits";
 
 // Notes (the spec's Data model): written by the user, saved from a chat answer, or written
@@ -311,7 +312,11 @@ export async function saveAnswerAsNote(
   const parsed = z.string().min(1).max(64).safeParse(messageId);
   if (!parsed.success) throw new AnswerNotFoundError();
   const [message] = await getDb()
-    .select({ text: chatMessage.text, citations: chatMessage.citations })
+    .select({
+      text: chatMessage.text,
+      citations: chatMessage.citations,
+      seq: chatMessage.seq,
+    })
     .from(chatMessage)
     .where(
       and(
@@ -323,12 +328,25 @@ export async function saveAnswerAsNote(
   if (!message) throw new AnswerNotFoundError();
   const markdown = untrustedText(message.text);
   if (markdown.trim() === "") throw new NoteError("This answer has no text to save.");
+  // The question it answers: the user's message right before it.
+  const [question] = await getDb()
+    .select({ text: chatMessage.text })
+    .from(chatMessage)
+    .where(
+      and(
+        eq(chatMessage.notebookId, owned.id),
+        eq(chatMessage.role, "user"),
+        lt(chatMessage.seq, message.seq),
+      ),
+    )
+    .orderBy(desc(chatMessage.seq))
+    .limit(1);
   return insertNote(
     userId,
     owned.id,
     {
       kind: "saved_answer",
-      title: titleFromText(withoutCitationMarkers(markdown)),
+      title: answerTitle(question?.text ?? null, withoutCitationMarkers(markdown)),
       markdown,
       citations: message.citations,
     },
