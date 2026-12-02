@@ -405,7 +405,8 @@ export async function failStudioNote(id: string): Promise<boolean> {
 /**
  * A new title or text. A changed text queues the note's indexing again (saves in quick
  * succession share one job); until it's done, the note isn't searched. Throws NoteError
- * for a studio note that isn't ready.
+ * for a new text of a note that isn't hand-written, and for a studio note that isn't
+ * ready.
  */
 export async function updateNote(
   userId: string,
@@ -414,6 +415,13 @@ export async function updateNote(
 ): Promise<schema.Note> {
   const { title, markdown } = updateInput.parse(input);
   const existing = await requireNote(userId, id);
+  // Only a hand-written note's text is the user's to change (the UI offers no more). A
+  // saved answer's or a report's text was sanitized once, at its model's length; text sent
+  // for one would be sanitized here, in the app's process, at 100,000 characters, which
+  // can take minutes for everyone (security review INPUT-1).
+  if (markdown !== undefined && existing.kind !== "manual") {
+    throw new NoteError("Only your own notes can be edited. Rename this one instead.");
+  }
   return getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, existing.notebookId, userId))) {
       throw new NoteNotFoundError();
@@ -425,10 +433,7 @@ export async function updateNote(
     if (current.status === "failed") {
       throw new NoteError("This note couldn't be written. Delete it and try again.");
     }
-    let text = current.markdown;
-    if (markdown !== undefined) {
-      text = current.kind === "manual" ? markdown : untrustedText(markdown);
-    }
+    const text = markdown ?? current.markdown;
     const [updated] = await tx
       .update(note)
       .set({ title: title ?? current.title, markdown: text })

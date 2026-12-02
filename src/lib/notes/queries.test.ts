@@ -305,6 +305,21 @@ describe("saving an answer", () => {
     expect((await getNote(user.id, note.id)).citations).toEqual(answer.citations);
   });
 
+  test("its text can't be replaced, only its title (security review INPUT-1)", async () => {
+    const { user, notebook } = await setup();
+    const answer = await storedAnswer(notebook.id);
+    const note = await saveAnswerAsNote(user.id, notebook.id, answer.clientId);
+    // Text that would keep the app's process in micromark for seconds, were it parsed.
+    const hostile = "[".repeat(4000) + "a" + "](javascript:x)".repeat(4000);
+    const begun = performance.now();
+    await expect(updateNote(user.id, note.id, { markdown: hostile })).rejects.toThrow(
+      "Only your own notes can be edited.",
+    );
+    expect(performance.now() - begun).toBeLessThan(1000);
+    const renamed = await updateNote(user.id, note.id, { title: "Plates" });
+    expect(renamed).toMatchObject({ title: "Plates", markdown: note.markdown });
+  });
+
   test("found by its ID in the chat (useChat's), not by the row's", async () => {
     const { user, notebook } = await setup();
     const answer = await storedAnswer(notebook.id, { clientId: "nV3kQ9xLmP2aB7cD" });
