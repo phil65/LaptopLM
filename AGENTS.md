@@ -25,7 +25,7 @@ deliverable.
 Bun 1.4 (runtime, packages, tests, type checks, formatting), Next.js 16 (App
 Router, Cache Components), React 19, Tailwind 4 with shadcn/ui (Radix),
 Postgres 18 with pgvector through Drizzle on `Bun.sql`, Better Auth, the AI SDK
-with Gemini.
+with OpenRouter (language, embeddings, images, web search) and Gemini (speech).
 
 - `bun dev`, `bun run build`, `bun start`; `bun worker` (background jobs).
 - Checks: `bun check` (types), `bun lint`, `bun fmt` (`--check` in CI),

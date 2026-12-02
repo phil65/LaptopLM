@@ -135,7 +135,7 @@ for `/api/health` to report the new commit. Secrets live in the server's `.env`
 
 ## How this was built
 
-All five diagrams on one page: [`docs/diagrams/index.html`](docs/diagrams/index.html) (open it locally; GitHub shows HTML as source).
+All five diagrams on one page: **https://phil65.github.io/LaptopLM/** (GitHub Pages; only `docs/diagrams/` is published), or [`docs/diagrams/index.html`](docs/diagrams/index.html) locally.
 
 ![How it was built: owner, coordinator, implementers in worktrees, Gemini review, checks, merge, deploy](docs/diagrams/how-it-was-built.svg)
 

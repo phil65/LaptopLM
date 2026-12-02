@@ -45,7 +45,7 @@ Everything Bun where Bun has it:
 | UI | Tailwind 4, shadcn/ui, light and dark mode |
 | Database | PostgreSQL 18 with pgvector, Drizzle on `Bun.sql` |
 | Auth | Better Auth: anonymous plugin, GitHub OAuth |
-| AI | AI SDK with `@ai-sdk/google` (Gemini) |
+| AI | AI SDK 7: OpenRouter (`@openrouter/ai-sdk-provider`) for language models, embeddings, images and web search in production; `@ai-sdk/google` for speech (and, with `LANGUAGE_PROVIDER=google`, everything) |
 | Documents | docler-api (owner's library), already running on phil65.cloud; local converters (docling, markitdown) |
 | Audio | Gemini multi-speaker TTS via the AI SDK, ffmpeg for joining and MP3 |
 | Tests | `bun test` (unit, integration), Playwright (E2E) |
@@ -74,7 +74,7 @@ Why the project looks the way it does, and what was considered instead.
 | Next.js full stack, TypeScript only | One language and one codebase for UI and API; the owner's daily stack (Contexter), so it can be explained in depth in the video. | A Python backend with a React frontend: two codebases, an API contract, two deploys |
 | Self-hosted on phil65.cloud with Docker Compose | The owner's server, no cost per request. The worker runs long jobs (OCR, a two-minute audio overview, ffmpeg), which serverless functions limit. | Vercel or similar: time limits for functions, a separate worker host anyway |
 | Self-hosted CI runner on phil65.cloud | No GitHub Actions minutes (they run out; the owner's did in November 2026), no cost, warm caches, so CI is fast too. The price: the repository stays private. | GitHub's runners |
-| Gemini as the default model, through the AI SDK | One API key covers chat, embeddings and two-speaker speech; cheap; a long context for studio texts over whole sources. It is also what NotebookLM runs on. The AI SDK keeps any other provider one setting away. | OpenRouter (no speech), a local model (slow on the server) |
+| Gemini models, through the AI SDK; OpenRouter as the route in production | Gemini is cheap, has a long context for studio texts over whole sources and two-speaker speech, and it is what NotebookLM runs on. The free Gemini key's limits (20 requests a day for the chat model, 1,000 embeddings) made production switch language models (2026-12-02) and embeddings (same vectors, checked) to OpenRouter; only speech goes to Gemini directly. The AI SDK keeps the provider one setting away (`LANGUAGE_PROVIDER`, `EMBEDDING_PROVIDER`). | A local model (slow on the server) |
 | docler-api for documents | The owner's own library, already running on phil65.cloud (its own Compose project): PDF, Office and images to Markdown, with OCR (docling, locally on the CPU, no per-page cost) and page numbers for citations. The converter is a setting; cloud ones (Azure, Mistral) only need keys. | Parsing PDFs in-process (no OCR, no Office formats); a docler container of our own |
 | Agentic retrieval (a search tool) | The model can search several times, rephrase, and compare sources, as a person would; it fits a project about agentic work. Costs some latency, shown as visible steps. | One fixed search before every answer |
 | Hybrid search, exact vectors | Full-text search finds exact names and numbers that embeddings miss. Per notebook the data is small, so an exact vector scan is fast and never drops rows like a filtered approximate index. | Vector search alone; an HNSW index |
@@ -100,7 +100,7 @@ browser ──▶ Caddy ──▶ app (Next.js on Bun) ──▶ postgres (pgvec
                          │   ▲                     ▲
                          │   └── job table ────────┤
                          ▼                         │
-                      Gemini API ◀── worker (Bun) ─┘
+  OpenRouter, Gemini ◀── worker (Bun) ─┘   (the app calls them too: chat, reports)
                                         │
                                         ▼
                                    docler-api (internal)
@@ -481,7 +481,7 @@ example takes the other's files.
 - Migrations run in a one-shot `migrate` service (the same image, Drizzle's
   migrator, so no dev dependency at run time); `app` and `worker` start only
   after it completed (`depends_on: condition: service_completed_successfully`).
-- `scripts/deploy.sh`: pull on the server, `docker compose up -d --build`.
+- `scripts/deploy.sh`: deploys a pinned, pushed commit of `main`: the image is built once, migrations run, then app and worker, and it waits until both are healthy.
   No backups: the deployment lives as long as the application does.
 - Errors and traces (server side) to the Rustrak instance on phil65.cloud
   (`http://rustrak:8080` over `rustrak_default`; its UI is tailnet-only),
