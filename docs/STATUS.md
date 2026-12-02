@@ -6,7 +6,7 @@ or the same one after its context was compressed). Read this first, then
 Decisions table and "How it's built") and the plans in `docs/plans/`.
 Keep it current: update it when a milestone or a decision changes.
 
-Last updated: 2026-12-02, after merging 2.6, the M2 milestone fixes, 4.3/4.4, 5.2 and 5.3 (`d178dc8`).
+Last updated: 2026-12-02, after merging 3.5, 5.4, 5.5, 5.6, 6.1 and 6.2 (`8f2fb62`, live).
 
 ## Where things stand
 
@@ -15,18 +15,18 @@ Last updated: 2026-12-02, after merging 2.6, the M2 milestone fixes, 4.3/4.4, 5.
 | M0 walking skeleton | Done, live, milestone review done |
 | M1 sources and ingestion | Done: all tasks, the milestone review (39 findings: server 21 fixed, 2 rejected, 6 already handled; UI 7 fixed, 3 partly, 2 rejected) and its fixes; outcomes in `docs/reviews/2026-12-01-m1-milestone-{server,ui}.md` |
 | M2 chat with citations | Done: 2.0 to 2.6, milestone review (11 findings, all fixed: `docs/reviews/2026-12-02-m2-milestone.md`), real-model check through OpenRouter (`docs/reviews/2026-12-02-m2-task-2.6-real-models.md`) |
-| M3 notes and reports | 3.1 to 3.4 done; 3.5 studio panel running (worktree `studio-panel`; owns the create route `POST /api/notebooks/[id]/studio/outputs` and `GET /api/studio-outputs/[id]`) |
-| M4 audio overview | 4.1 to 4.4 done (job, player bar, options dialog); its E2E waits for 3.5 |
-| M5 more studio outputs | 5.1, 5.2 mind map, 5.3 quiz + flashcards done (E2E after 3.5); 5.4 presentation (`presentation`) and 5.6 infographic (`infographic`) running; 5.5 video after 5.4; 5.8 optional |
-| M6 | 6.5 done (polish package); 6.1 + 6.2 budget and quotas running (`budget`); 6.3, 6.4 open |
+| M3 notes and reports | Done: 3.1 to 3.5 (studio panel: tiles, customize dialogs, output list, reports streaming into notes) |
+| M4 audio overview | Done: 4.1 to 4.4, E2E through the panel; live check: 3.8 min Deep Dive in 135 s, about $0.07 |
+| M5 more studio outputs | Done: 5.1 to 5.6 (mind map, quiz, flashcards, presentation with Marp + Chromium, video overview, infographic via OpenRouter at ~$0.05/image); 5.8 data table running (`data-table`) |
+| M6 | 6.1 + 6.2 budget and quotas done (`DAILY_BUDGET_USD` default 5, guests $1/day share); per-type daily caps for video and infographic running (`quotas-studio`); 6.3 example notebooks running (`examples`); 6.4 polish after 6.3; 6.5 done |
 | M7 | open |
 
 Live: https://laptoplm.phil65.cloud (guest sign-in works; sources of every
 kind ingest with real Gemini and docler 2.5.3; notebook summary and
 suggested questions appear). CI: GitHub Actions on the self-hosted runner
-`srv2203323-laptoplm`. Deployed: `755e7b1` (M2 complete; the studio types merged since
-have no button until 3.5, so the next deploy comes with it). `scripts/deploy.sh` insists
-on branch main without changes. Production
+`srv2203323-laptoplm`. Deployed: `8f2fb62`; production checked by hand with real
+models: chat, mind map, quiz, presentation, video and audio overviews all ready.
+`scripts/deploy.sh` insists on branch main without changes. Production
 runs language models through OpenRouter (`LANGUAGE_PROVIDER`, `OPENROUTER_API_KEY` set in
 `/opt/laptoplm/.env` on 2026-12-02).
 
@@ -39,17 +39,18 @@ deploys. The common brief for this wave is in the coordinator's scratchpad
 (`brief-common.md`: studio UI under `src/app/notebooks/[id]/studio/`, one
 viewer per type in `studio/viewers/<type>.tsx`, a type → viewer map in
 `studio/viewers/index.tsx`, the `laptoplm:ask` window event for "ask the chat").
-Worktrees under `~/dev/.laptoplm-worktrees/`: `studio-panel` (3.5),
-`presentation` (5.4), `infographic` (5.6), `budget` (6.1 + 6.2); merged but kept
-for their E2E after 3.5: `audio-job`, `mind-map`, `quiz-cards` (resume those
-agents to add E2E against the real panel). Main is the integration point; I
-tell running agents to rebase after each merge (viewer map and worker registry
-conflicts: keep both sides). Newest migration: `0010`.
+Worktrees under `~/dev/.laptoplm-worktrees/`: `examples` (6.3), `data-table`
+(5.8), `quotas-studio` (video/infographic caps). Main is the integration point; I
+tell running agents to rebase after each merge (viewer map, worker registry,
+env and mock conflicts: keep both sides). Newest migration: `0011` (usage,
+quota_event).
 The machine gets loaded by parallel agents (load ~30): E2E then times out at the
 default worker count; `bun e2e --workers=2` passes. A timing test
 (`meta.test.ts`, 50 ms) can fail under that load; it passes alone.
-The production smoke test reuses one guest session (`state.json` next to it):
-guest sign-ins are limited to 5 per IP and hour, and repeated smoke runs hit it.
+The production smoke test (`prod-smoke/smoke.ts`; `studio.ts <notebook-url> <tile>…`
+generates studio outputs, `ask.ts` asks one question and waits for "Save to note")
+signs in as a new guest each run (`rm state.json` first: guests may own 3
+notebooks); guest sign-ins are limited to 5 per IP and hour.
 
 ## How to work here (what proved itself)
 
@@ -104,6 +105,11 @@ guest sign-ins are limited to 5 per IP and hour, and repeated smoke runs hit it.
   new release line with one maintainer; labels go in as text and render as SVG
   text (checked), but it's a supply-chain point to look at. An audio job's
   retry records every part again (up to twice the TTS cost; 6.1 territory).
+- Polish for 6.4: viewers are cramped in the narrow studio column (a slide or the
+  mind map at ~300 px): an expand mode (wider column or overlay). The studio list
+  polls every ~4 s instead of 2 (SWR dedupe, suspected). The presentation's
+  outline isn't editable before rendering (spec says it can be; not built).
+  The worker runs one job at a time: a second studio output waits.
 - Bun 1.4.6: switch `bun lint` from the oxlint script to Bun's own linter.
 - The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
