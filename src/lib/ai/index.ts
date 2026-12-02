@@ -19,14 +19,15 @@ import {
 import type { z } from "zod";
 
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
-import { aiEnv, type AiEnv } from "@/lib/env";
+import { aiEnv, observabilityEnv, type AiEnv } from "@/lib/env";
 import { dbMeter, type Meter } from "@/lib/usage/meter";
-import { bindScope, captureScope } from "@/lib/usage/scope";
+import { bindScope, captureScope, currentTrace } from "@/lib/usage/scope";
 
 import { checkImage, InvalidImageError, type ImageInfo } from "./image";
 import { meterModels } from "./metered";
 import { mockModels } from "./mock";
 import { openRouterImageModel, openRouterModels } from "./openrouter";
+import { callTelemetry, speechTelemetry, type TelemetrySettings } from "./telemetry";
 import type { Models, Role } from "./types";
 
 export type { Models, Role } from "./types";
@@ -164,7 +165,15 @@ function unitVector(embedding: number[]): number[] {
 export type AiOptions = {
   // Where reservations go: the database's budget by default; tests pass their own.
   meter?: Meter;
+  // Traces of the calls (./telemetry.ts): on with a DSN, without prompts and outputs
+  // unless AI_TRACE_CONTENT; tests pass their own.
+  telemetry?: TelemetrySettings;
 };
+
+function telemetryFromEnv(): TelemetrySettings {
+  const env = observabilityEnv();
+  return { enabled: !!env.SENTRY_DSN, content: env.AI_TRACE_CONTENT };
+}
 
 // Wraps every tool's execute so it runs in the scope the answer was asked in: a stream's
 // tools are called from wherever the stream is read.
@@ -182,6 +191,10 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
   // The models for one call of a helper below, metered for the scope (user, feature) the
   // helper was called in: a stream's later steps run where it's read, outside that scope.
   const metered = (): Models => meterModels(rawModels, meter, captureScope());
+  const tracing = settings.telemetry ?? telemetryFromEnv();
+  // A call's telemetry options, named for the scope the helper was called in (as
+  // `metered`: a stream's later steps run outside it).
+  const traced = () => callTelemetry(tracing, currentTrace());
   return {
     // Chunks for the index. RETRIEVAL_DOCUMENT and RETRIEVAL_QUERY embed into one space,
     // tuned for queries finding documents.
@@ -191,6 +204,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
         model: metered().embedding,
         values: texts,
         maxParallelCalls: EMBED_PARALLEL_CALLS,
+        ...traced(),
         providerOptions: {
           google: {
             outputDimensionality: EMBEDDING_DIMENSIONS,
@@ -206,6 +220,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
       const { embedding } = await embed({
         model: metered().embedding,
         value: text,
+        ...traced(),
         providerOptions: {
           google: {
             outputDimensionality: EMBEDDING_DIMENSIONS,
@@ -219,7 +234,11 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
 
     async generateText(options: GenerateOptions): Promise<string> {
       const { model, ...rest } = options;
-      const result = await sdkGenerateText({ ...rest, model: metered().language[model] });
+      const result = await sdkGenerateText({
+        ...rest,
+        model: metered().language[model],
+        ...traced(),
+      });
       return result.text;
     },
 
@@ -232,6 +251,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
         ...rest,
         model: metered().language[model],
         output: Output.object({ schema, name }),
+        ...traced(),
       });
       // A refusal without text (Gemini's safety block: no parts): the SDK parses no output
       // and reading it would throw NoOutputGeneratedError, which doesn't carry the finish
@@ -256,6 +276,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
         // would get a WAV header from the provider. ffmpeg reads the rate from it.
         model: metered().speech,
         ...(google && { providerOptions: { google } }),
+        telemetry: speechTelemetry(tracing, currentTrace()),
       });
       return { audio: result.audio.uint8Array, mediaType: result.audio.mediaType };
     },
@@ -290,6 +311,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
         ...options,
         tools: scopedTools(options.tools),
         model: metered().language.chat,
+        ...traced(),
       });
     },
 
@@ -297,7 +319,7 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
     // caller reads the result's stream.
     streamGenerate(options: StreamGenerateOptions) {
       const { model, ...rest } = options;
-      return sdkStreamText({ ...rest, model: metered().language[model] });
+      return sdkStreamText({ ...rest, model: metered().language[model], ...traced() });
     },
   };
 }

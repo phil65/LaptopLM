@@ -8,7 +8,7 @@ import { reconcileIngestion } from "@/lib/ingest/reconcile";
 import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
 import { pruneDone } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
-import { runWorker } from "@/lib/jobs/worker";
+import { runWorker, type WorkerOptions } from "@/lib/jobs/worker";
 import { presentationJob } from "@/lib/presentation/job";
 import { mindMapJob } from "@/lib/studio/mind-map-job";
 import { dataTableJob } from "@/lib/studio-outputs/data-table";
@@ -17,7 +17,7 @@ import { infographicJob } from "@/lib/studio-outputs/infographic";
 import { placeholderStudioJobs } from "@/lib/studio-outputs/placeholder-job";
 import { quizJob } from "@/lib/studio-outputs/quiz";
 import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
-import { sentryOptions } from "@/lib/observability";
+import { aiIntegrationOptions, sentryOptions } from "@/lib/observability";
 import { videoJob } from "@/lib/video/job";
 
 // Each studio output type's job goes into this list; the types without one yet get a
@@ -54,12 +54,43 @@ const FLUSH_MS = 2000;
 // exceptions are reported, flushed, and end the process (the SDK's default). Unhandled
 // rejections too, in "strict" mode: the default "warn" would report them and keep a
 // broken worker running, where a crash lets Docker restart it.
-const reporting = sentryOptions(observabilityEnv());
+//
+// Traces too: each job is a transaction (traceJob below) with its model calls' spans
+// (Sentry's Vercel AI integration, the options per call in src/lib/ai/telemetry.ts).
+const observability = observabilityEnv();
+const reporting = sentryOptions(observability);
 const Sentry = reporting ? await import("@sentry/bun") : undefined;
 Sentry?.init({
   ...reporting,
-  integrations: [Sentry.onUnhandledRejectionIntegration({ mode: "strict" })],
+  integrations: [
+    Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
+    Sentry.vercelAIIntegration(aiIntegrationOptions(observability)),
+  ],
 });
+
+// One trace per job: a studio output, a source's ingestion, a notebook summary. Its own
+// isolation scope, so the user doesn't carry over to the next job.
+const traceJob: WorkerOptions["traceJob"] = Sentry
+  ? (job, about, run) =>
+      Sentry.withIsolationScope(() => {
+        if (about.userId) Sentry.setUser({ id: about.userId });
+        return Sentry.startSpan(
+          {
+            name: job.type,
+            op: "queue.process",
+            forceTransaction: true,
+            attributes: {
+              "messaging.system": "laptoplm",
+              "messaging.destination.name": job.type,
+              "messaging.message.id": job.id,
+              "messaging.message.retry.count": job.attempts - 1,
+              ...(about.notebookId && { "laptoplm.notebook_id": about.notebookId }),
+            },
+          },
+          run,
+        );
+      })
+  : undefined;
 // Without the SDK, the same crash. Needed: Bun (1.4.5) keeps a process alive after an
 // uncaught exception or unhandled rejection while its entry module is in a top-level
 // await, as this one always is.
@@ -134,6 +165,7 @@ try {
       console.error("worker:", error);
       Sentry?.captureException(error);
     },
+    traceJob,
     log: console.log,
   });
 } catch (error) {

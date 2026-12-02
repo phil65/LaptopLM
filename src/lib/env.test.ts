@@ -21,14 +21,33 @@ describe("an empty variable counts as unset", () => {
     ).toBe(5);
   });
 
-  test("optional ones stay unset", () => {
+  test("optional ones stay unset; tracing's defaults", () => {
     expect(
       parseEnv("observability", schemas.observability, {
         SENTRY_DSN: "",
         APP_COMMIT: "",
         NODE_ENV: "",
+        AI_TRACE_CONTENT: "",
       }),
-    ).toEqual({});
+    ).toEqual({
+      SENTRY_AI_TRACES_SAMPLE_RATE: 1,
+      SENTRY_TRACES_SAMPLE_RATE: 0.1,
+      AI_TRACE_CONTENT: false,
+    });
+  });
+
+  test("tracing: content with `on`, rates between 0 and 1", () => {
+    const env = parseEnv("observability", schemas.observability, {
+      AI_TRACE_CONTENT: "on",
+      SENTRY_TRACES_SAMPLE_RATE: "0",
+    });
+    expect(env.AI_TRACE_CONTENT).toBe(true);
+    expect(env.SENTRY_TRACES_SAMPLE_RATE).toBe(0);
+    expect(() =>
+      parseEnv("observability", schemas.observability, {
+        SENTRY_AI_TRACES_SAMPLE_RATE: "2",
+      }),
+    ).toThrow(/SENTRY_AI_TRACES_SAMPLE_RATE/);
   });
 
   test("required ones are missing", () => {

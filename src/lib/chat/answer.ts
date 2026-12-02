@@ -237,7 +237,7 @@ export async function chatResponse(
     const cancelled = new AbortController();
     const stop = AbortSignal.any([request.signal, cancelled.signal]);
     // The answer's model calls count to the user (src/lib/usage/scope.ts).
-    const scope = { feature: "chat", userId };
+    const scope = { feature: "chat", userId, trace: { notebookId: notebook.id } };
     const stream = withUsage(scope, () =>
       createUIMessageStream<ChatUIMessage>({
         execute: async ({ writer }) => {

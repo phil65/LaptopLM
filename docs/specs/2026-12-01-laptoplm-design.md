@@ -428,7 +428,11 @@ example takes the other's files.
   No backups: the deployment lives as long as the application does.
 - Errors and traces (server side) to the Rustrak instance on phil65.cloud
   (`http://rustrak:8080` over `rustrak_default`; its UI is tailnet-only),
-  project `laptoplm`.
+  project `laptoplm`. Model calls show as agent runs (OpenTelemetry GenAI spans
+  from Sentry's Vercel AI integration, named by feature: `chat`, `studio-<type>`,
+  `ingest`, ...; the user's, notebook's and job's IDs); a chat answer and each
+  job are one trace. Prompts and outputs stay out unless `AI_TRACE_CONTENT=on`
+  (`src/lib/ai/telemetry.ts`, `src/lib/observability.ts`).
 
 ## CI
 

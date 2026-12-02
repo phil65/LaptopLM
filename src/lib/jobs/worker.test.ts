@@ -6,6 +6,10 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
+import { createNotebook } from "@/lib/notebooks/queries";
+import { currentTrace } from "@/lib/usage/scope";
+
+import { createTestUser } from "../../../test/users";
 
 import { claim, enqueue, type ClaimedJob } from "./queue";
 import {
@@ -101,6 +105,52 @@ describe("runJob", () => {
     const id = await enqueue("noop", { ms: 1 });
     expect(await runJob(await claimed(), options())).toBe("done");
     expect((await row(id!)).status).toBe("done");
+  });
+
+  test("traceJob wraps the handler, told the job's notebook and owner", async () => {
+    const user = await createTestUser();
+    const notebook = await createNotebook(user.id);
+    let seen: ReturnType<typeof currentTrace> | undefined;
+    const traced = defineJob({
+      type: "studio-traced",
+      payload: z.object({ notebookId: z.string() }),
+      run: async () => {
+        seen = currentTrace();
+      },
+    });
+    const calls: unknown[] = [];
+    const id = await enqueue("studio-traced", { notebookId: notebook.id });
+    const outcome = await runJob(
+      await claimed(),
+      options({
+        registry: createRegistry([traced]),
+        traceJob: (job, about, run) => {
+          calls.push({ type: job.type, about });
+          return run();
+        },
+      }),
+    );
+    expect(outcome).toBe("done");
+    const about = { jobId: id!, notebookId: notebook.id, userId: user.id };
+    expect(calls).toEqual([{ type: "studio-traced", about }]);
+    // The model calls' telemetry (src/lib/ai/telemetry.ts) names them.
+    expect(seen).toEqual({ feature: "studio-traced", ...about });
+  });
+
+  test("traceJob without a notebook in the payload: the job alone", async () => {
+    const calls: unknown[] = [];
+    const id = await enqueue("noop", { ms: 1 });
+    const outcome = await runJob(
+      await claimed(),
+      options({
+        traceJob: (_job, about, run) => {
+          calls.push(about);
+          return run();
+        },
+      }),
+    );
+    expect(outcome).toBe("done");
+    expect(calls).toEqual([{ jobId: id }]);
   });
 
   test("fails an unknown type for good, reported and logged (M1 review)", async () => {

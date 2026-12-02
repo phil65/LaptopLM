@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { listen } from "@/lib/db";
 import { findLimitError } from "@/lib/usage/errors";
-import { jobOwner } from "@/lib/usage/owner";
+import { jobNotebook, jobOwner } from "@/lib/usage/owner";
 import { withUsage } from "@/lib/usage/scope";
 
 import {
@@ -71,8 +71,27 @@ export type WorkerOptions = {
   onTick?: () => void;
   // Errors that aren't a job's expected failure: bugs in handlers, the queue's own.
   onError?: (error: unknown) => void;
+  // Runs each job's handler inside it (src/worker/index.ts: a trace with the handler's
+  // model calls as children), told the job's notebook and its owner. Without it, no
+  // lookup is made for that.
+  traceJob?: <T>(job: ClaimedJob, about: JobTrace, run: () => Promise<T>) => Promise<T>;
   log?: (message: string) => void;
 };
+
+export type JobTrace = { jobId: string; notebookId?: string; userId?: string };
+
+// What the trace names: the notebook the payload is about and its owner, once per job. A
+// failed lookup leaves them out rather than failing the job.
+async function jobTrace(job: ClaimedJob): Promise<JobTrace> {
+  const about = await jobNotebook(job.payload).catch((error: unknown) => {
+    console.warn("Could not find a job's notebook for its trace", error);
+    return null;
+  });
+  return {
+    jobId: job.id,
+    ...(about && { notebookId: about.notebookId, userId: about.ownerId }),
+  };
+}
 
 export type JobOutcome =
   "done" | "retrying" | "failed" | "superseded" | "released" | "lost";
@@ -269,9 +288,14 @@ export async function runJob(
   // The job's model calls count to its type and to the owner of what it works on (the
   // budget, src/lib/usage).
   const usageScope = { feature: job.type, owner: () => jobOwner(job.payload) };
-  const handler = withUsage(usageScope, async () =>
-    definition.run(parsed.data, { signal, job }),
-  )
+  const run = async () => definition.run(parsed.data, { signal, job });
+  const { traceJob } = options;
+  const traced = traceJob
+    ? jobTrace(job).then((trace) =>
+        withUsage({ ...usageScope, trace }, () => traceJob(job, trace, run)),
+      )
+    : withUsage(usageScope, run);
+  const handler = traced
     .then(
       (): Result => ({ ok: true }),
       (error: unknown): Result => ({ ok: false, error }),

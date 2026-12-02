@@ -37,6 +37,14 @@ export const schemas = {
       .regex(/^[0-9a-f]{7,40}$/)
       .optional(),
     NODE_ENV: z.string().optional(),
+    // Traces (src/lib/observability.ts), with a DSN only: the share of the requests and
+    // jobs with model calls (the chat, reports, every job) whose trace is sent, and of
+    // the other requests (pages, uploads, the API). Health checks never.
+    SENTRY_AI_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
+    SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0.1),
+    // Prompts and model outputs in the traces (`on`): users' documents and chats, so off
+    // by default; a trace then says which feature, model, tokens and time, not the text.
+    AI_TRACE_CONTENT: z.stringbool().default(false),
   }),
   ai: z
     .object({

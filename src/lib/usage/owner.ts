@@ -17,6 +17,13 @@ const ids = z.object({
 
 /** The owner of the notebook the payload is about; null when it names none or it's gone. */
 export async function jobOwner(payload: unknown): Promise<string | null> {
+  return (await jobNotebook(payload))?.ownerId ?? null;
+}
+
+/** The notebook the payload is about and its owner; null when it names none or it's gone. */
+export async function jobNotebook(
+  payload: unknown,
+): Promise<{ notebookId: string; ownerId: string } | null> {
   const parsed = ids.safeParse(payload);
   if (!parsed.success) return null;
   const { notebookId, sourceId, outputId } = parsed.data;
@@ -42,5 +49,5 @@ export async function jobOwner(payload: unknown): Promise<string | null> {
     .select({ ownerId: notebook.ownerId })
     .from(notebook)
     .where(eq(notebook.id, id));
-  return row?.ownerId ?? null;
+  return row ? { notebookId: id, ownerId: row.ownerId } : null;
 }

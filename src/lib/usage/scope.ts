@@ -14,6 +14,17 @@ export type UsageScope = {
   // Looked up for each call: a job's owner, through its notebook (which changes hands
   // when a guest signs in while the job runs; review 6.1 #3).
   owner?: () => Promise<string | null>;
+  // What the calls' traces name besides the feature (src/lib/ai/telemetry.ts): IDs only.
+  // A job's user is its owner when it started; the budget looks it up for each call.
+  trace?: { userId?: string | null; notebookId?: string | null; jobId?: string };
+};
+
+// A model call's trace context, known when the call is made.
+export type TraceScope = {
+  feature: string;
+  userId?: string;
+  notebookId?: string;
+  jobId?: string;
 };
 
 export type ResolvedScope = { feature: string; userId: string | null };
@@ -37,6 +48,20 @@ export function withUsage<T>(scope: UsageScope, run: () => T): T {
 export function captureScope(): () => Promise<ResolvedScope> {
   const state = storage.getStore();
   return () => resolveState(state);
+}
+
+/** What the current scope tells a model call's trace; "unscoped" outside any. */
+export function currentTrace(): TraceScope {
+  const scope = storage.getStore()?.scope;
+  if (!scope) return { feature: UNSCOPED.feature };
+  const userId = scope.trace?.userId ?? scope.userId;
+  const { notebookId, jobId } = scope.trace ?? {};
+  return {
+    feature: scope.feature,
+    ...(userId && { userId }),
+    ...(notebookId && { notebookId }),
+    ...(jobId && { jobId }),
+  };
 }
 
 /** Runs `run` in a captured scope's state again (a tool's execute, called by a stream). */

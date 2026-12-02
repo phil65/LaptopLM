@@ -1,46 +1,119 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import type { ErrorEvent } from "@sentry/nextjs";
 
 import {
+  aiIntegrationOptions,
   scrubBreadcrumb,
   scrubEvent,
+  scrubTransaction,
   sentryOptions,
+  traceSampleRate,
   withoutQuery,
+  type TransactionEvent,
 } from "./observability";
 
 const dsn = "http://key@rustrak:8080/3";
 
-test("no DSN, no reporting", () => {
+type Env = Parameters<typeof sentryOptions>[0];
+const TRACING = {
+  SENTRY_AI_TRACES_SAMPLE_RATE: 1,
+  SENTRY_TRACES_SAMPLE_RATE: 0.1,
+  AI_TRACE_CONTENT: false,
+};
+const env = (values: Partial<Env>): Env => ({ ...TRACING, ...values });
+
+test("no DSN, no reporting and no tracing", () => {
   expect(
-    sentryOptions({ NODE_ENV: "production", APP_COMMIT: "abc1234" }),
+    sentryOptions(env({ NODE_ENV: "production", APP_COMMIT: "abc1234" })),
   ).toBeUndefined();
 });
 
-test("production with the deployed commit as release, scrubbed, no tracing", () => {
-  const options = sentryOptions({
-    SENTRY_DSN: dsn,
-    NODE_ENV: "production",
-    APP_COMMIT: "abc1234",
-  });
+test("production with the deployed commit as release, scrubbed, traces sampled", () => {
+  const options = sentryOptions(
+    env({ SENTRY_DSN: dsn, NODE_ENV: "production", APP_COMMIT: "abc1234" }),
+  );
   expect(options).toMatchObject({
     dsn,
     environment: "production",
     release: "abc1234",
     sendDefaultPii: false,
+    traceLifecycle: "static",
+    tracePropagationTargets: [],
   });
   expect(options?.beforeSend).toBe(scrubEvent);
-  expect(options?.beforeSendTransaction).toBe(scrubEvent);
   expect(options?.beforeBreadcrumb).toBe(scrubBreadcrumb);
+  // A sampler, no fixed rate: each request and job decides on its own.
   expect(options && "tracesSampleRate" in options).toBe(false);
+  expect(typeof options?.tracesSampler).toBe("function");
+});
+
+test("no prompts or outputs by default; AI_TRACE_CONTENT turns them on", () => {
+  const off = sentryOptions(env({ SENTRY_DSN: dsn }));
+  expect(off?.dataCollection).toMatchObject({
+    genAI: { inputs: false, outputs: false },
+    httpBodies: [],
+    cookies: false,
+    urlQueryParams: false,
+    databaseQueryData: false,
+  });
+  expect(aiIntegrationOptions(env({}))).toEqual({
+    recordInputs: false,
+    recordOutputs: false,
+  });
+  const on = sentryOptions(env({ SENTRY_DSN: dsn, AI_TRACE_CONTENT: true }));
+  expect(on?.dataCollection.genAI).toEqual({ inputs: true, outputs: true });
+  expect(aiIntegrationOptions(env({ AI_TRACE_CONTENT: true }))).toEqual({
+    recordInputs: true,
+    recordOutputs: true,
+  });
 });
 
 test("anything but production is development; no commit, no release", () => {
   for (const NODE_ENV of ["development", "test", undefined]) {
-    const options = sentryOptions({ SENTRY_DSN: dsn, NODE_ENV });
+    const options = sentryOptions(env({ SENTRY_DSN: dsn, NODE_ENV }));
     expect(options?.environment).toBe("development");
     expect(options && "release" in options).toBe(false);
   }
+});
+
+const request = (url: string, name = "GET /") => ({
+  name,
+  attributes: {},
+  normalizedRequest: { url },
+});
+const op = (value: string) => ({ name: "x", attributes: { "sentry.op": value } });
+
+describe("traceSampleRate", () => {
+  const rates = { ai: 1, other: 0.25 };
+
+  test("the routes with model calls at the AI rate, health checks never", () => {
+    for (const path of ["/api/notebooks/abc/chat", "/api/notebooks/abc/studio/report"]) {
+      expect(traceSampleRate(request(`http://localhost${path}`), rates)).toBe(1);
+    }
+    expect(traceSampleRate(request("http://localhost/api/health"), rates)).toBe(0);
+    expect(traceSampleRate(request("http://localhost/notebooks/abc"), rates)).toBe(0.25);
+    expect(
+      traceSampleRate(request("http://localhost/api/notebooks/abc/sources"), rates),
+    ).toBe(0.25);
+  });
+
+  test("without a URL, the span's route or name", () => {
+    expect(
+      traceSampleRate(
+        { name: "x", attributes: { "http.route": "/api/notebooks/[id]/chat" } },
+        rates,
+      ),
+    ).toBe(1);
+    expect(traceSampleRate({ name: "POST /api/health", attributes: {} }, rates)).toBe(0);
+    expect(traceSampleRate({ name: "middleware", attributes: {} }, rates)).toBe(0.25);
+  });
+
+  test("jobs and model calls outside a request at the AI rate", () => {
+    expect(traceSampleRate(op("queue.process"), rates)).toBe(1);
+    expect(traceSampleRate(op("gen_ai.invoke_agent"), rates)).toBe(1);
+    expect(traceSampleRate(op("http.server"), rates)).toBe(0.25);
+  });
 });
 
 test("withoutQuery drops the query and the fragment", () => {
@@ -128,4 +201,80 @@ test("scrubEvent keeps only allowlisted headers, no query, no cookies, no IP", (
 test("scrubEvent leaves an event without a request alone", () => {
   const event: ErrorEvent = { type: undefined, message: "worker crashed" };
   expect(scrubEvent(event)).toEqual({ type: undefined, message: "worker crashed" });
+});
+
+// Shaped like a chat request's transaction with its model call and search.
+function chatTransaction(): TransactionEvent {
+  return {
+    type: "transaction",
+    transaction: "POST /api/notebooks/[id]/chat",
+    request: { url: "https://laptoplm.phil65.cloud/api/notebooks/n1/chat?x=secret" },
+    contexts: {
+      trace: { trace_id: "t", span_id: "s", data: { "url.query": "x=secret" } },
+    },
+    spans: [
+      {
+        span_id: "a",
+        trace_id: "t",
+        start_timestamp: 0,
+        status: "ok",
+        op: "gen_ai.invoke_agent",
+        description: "invoke_agent chat",
+        data: {
+          "gen_ai.function_id": "chat",
+          "gen_ai.request.model": "gemini-3.8-flash",
+          "gen_ai.usage.input_tokens": 120,
+          "gen_ai.input.messages": '[{"role":"user","content":"my diary"}]',
+          "gen_ai.system_instructions": "You answer from the diary",
+          "gen_ai.output.messages": '[{"role":"assistant","parts":["diary says"]}]',
+          "vercel.ai.settings.context.notebookId": "n1",
+        },
+      },
+      {
+        span_id: "b",
+        trace_id: "t",
+        start_timestamp: 0,
+        status: "ok",
+        op: "gen_ai.execute_tool",
+        description: "execute_tool search",
+        data: {
+          "gen_ai.tool.name": "search",
+          "gen_ai.tool.call.arguments": '{"query":"diary"}',
+          "gen_ai.tool.call.result": "the diary's passage",
+        },
+      },
+      {
+        span_id: "c",
+        trace_id: "t",
+        start_timestamp: 0,
+        status: "ok",
+        op: "http.client",
+        description: "POST https://generativelanguage.googleapis.com/v1/m?key=secret",
+        data: { "url.full": "https://generativelanguage.googleapis.com/v1/m?key=secret" },
+      },
+    ],
+  };
+}
+
+test("scrubTransaction drops the text of model calls and tools, keeps the rest", () => {
+  const event = scrubTransaction(chatTransaction(), { content: false });
+  const text = JSON.stringify(event);
+  for (const secret of ["diary", "secret"]) expect(text).not.toContain(secret);
+  expect(event.spans?.[0]?.data).toEqual({
+    "gen_ai.function_id": "chat",
+    "gen_ai.request.model": "gemini-3.8-flash",
+    "gen_ai.usage.input_tokens": 120,
+    "vercel.ai.settings.context.notebookId": "n1",
+  });
+  expect(event.spans?.[1]?.data).toEqual({ "gen_ai.tool.name": "search" });
+  expect(event.spans?.[2]?.description).toBe(
+    "POST https://generativelanguage.googleapis.com/v1/m",
+  );
+});
+
+test("scrubTransaction keeps the text with AI_TRACE_CONTENT, never the queries", () => {
+  const event = scrubTransaction(chatTransaction(), { content: true });
+  expect(event.spans?.[0]?.data?.["gen_ai.input.messages"]).toContain("my diary");
+  expect(event.spans?.[1]?.data?.["gen_ai.tool.call.result"]).toBe("the diary's passage");
+  expect(JSON.stringify(event)).not.toContain("secret");
 });
