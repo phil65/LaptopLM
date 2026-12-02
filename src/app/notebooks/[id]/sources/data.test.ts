@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import {
   iconKind,
+  noteKindLabel,
+  noteState,
   panelInterval,
   POLL_MS,
   precheckFile,
+  selectionSummary,
   topicPrompt,
   urlLines,
+  withAllSelected,
   type NoteItem,
   type PanelData,
   type SourceItem,
@@ -118,4 +122,112 @@ test("icons: files by their sniffed type, others by kind", () => {
 
 test("a topic chip asks about its topic", () => {
   expect(topicPrompt("Plate boundaries")).toBe("Tell me about Plate boundaries");
+});
+
+function noteItem(change: Partial<NoteItem> = {}): NoteItem {
+  return {
+    id: crypto.randomUUID(),
+    kind: "manual",
+    studioType: null,
+    title: "Note",
+    status: "ready",
+    sourceId: crypto.randomUUID(),
+    indexStatus: "ready",
+    error: null,
+    selected: true,
+    ...change,
+  };
+}
+
+test("notes: a label per kind, a studio note by its type", () => {
+  expect(noteKindLabel({ kind: "manual", studioType: null })).toBe("Note");
+  expect(noteKindLabel({ kind: "saved_answer", studioType: null })).toBe("Saved answer");
+  expect(noteKindLabel({ kind: "studio", studioType: "faq" })).toBe("FAQ");
+  expect(noteKindLabel({ kind: "studio", studioType: "study_guide" })).toBe(
+    "Study guide",
+  );
+  expect(noteKindLabel({ kind: "studio", studioType: "briefing_doc" })).toBe(
+    "Briefing doc",
+  );
+  // A type this list doesn't know yet still reads as words.
+  expect(noteKindLabel({ kind: "studio", studioType: "reading_list" })).toBe(
+    "Reading list",
+  );
+  expect(noteKindLabel({ kind: "studio", studioType: null })).toBe("Report");
+});
+
+test("notes: written, indexed, failed", () => {
+  expect(noteState(noteItem())).toBe("ready");
+  expect(
+    noteState(noteItem({ status: "streaming", sourceId: null, indexStatus: null })),
+  ).toBe("writing");
+  expect(
+    noteState(noteItem({ status: "failed", sourceId: null, indexStatus: null })),
+  ).toBe("write-failed");
+  expect(noteState(noteItem({ indexStatus: "queued" }))).toBe("indexing");
+  expect(noteState(noteItem({ indexStatus: "processing" }))).toBe("indexing");
+  expect(noteState(noteItem({ indexStatus: "failed", error: "No" }))).toBe(
+    "index-failed",
+  );
+  // A ready note without a source is indexed by its next save (src/lib/notes/queries.ts).
+  expect(noteState(noteItem({ sourceId: null, indexStatus: null }))).toBe("indexing");
+});
+
+const ready = (selected: boolean) => ({ ...item("ready"), selected });
+
+describe("select all", () => {
+  test("counts ready sources and indexed notes", () => {
+    const data = {
+      ...panel([]),
+      sources: [ready(true), ready(false), item("queued")],
+      notes: [
+        noteItem({ selected: true }),
+        noteItem({ indexStatus: "processing", selected: true }),
+        noteItem({
+          status: "streaming",
+          sourceId: null,
+          indexStatus: null,
+          selected: null,
+        }),
+      ],
+    };
+    expect(selectionSummary(data)).toEqual({
+      ready: 3,
+      selected: 2,
+      checked: "indeterminate",
+    });
+  });
+
+  test("with nothing ready yet, it follows every item's checkbox", () => {
+    const data = { ...panel(["queued", "processing"]), notes: [] };
+    expect(selectionSummary(data)).toEqual({ ready: 0, selected: 2, checked: true });
+    expect(selectionSummary({ ...panel([]), notes: [] })).toEqual({
+      ready: 0,
+      selected: 0,
+      checked: false,
+    });
+  });
+
+  test("sets sources and notes with a source, as the server does", () => {
+    const data = {
+      ...panel(["ready", "queued"]),
+      notes: [
+        noteItem({ selected: true }),
+        noteItem({
+          status: "streaming",
+          sourceId: null,
+          indexStatus: null,
+          selected: null,
+        }),
+      ],
+    };
+    const none = withAllSelected(data, false);
+    expect(none.sources.map((source) => source.selected)).toEqual([false, false]);
+    expect(none.notes.map((note) => note.selected)).toEqual([false, null]);
+    expect(selectionSummary(none).checked).toBe(false);
+    expect(withAllSelected(none, true).notes.map((note) => note.selected)).toEqual([
+      true,
+      null,
+    ]);
+  });
 });

@@ -29,17 +29,32 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { callAction } from "@/lib/call-action";
+import { cn } from "@/lib/utils";
 
-import { iconKind, isPending, TYPE_LABELS, type SourceItem } from "./data";
+import {
+  iconKind,
+  isPending,
+  selectionSummary,
+  TYPE_LABELS,
+  withAllSelected,
+  type SourceItem,
+} from "./data";
+import { NotesGroup } from "./note-list";
 import { SourceDialogs, type SourceDialog } from "./source-dialogs";
 import { SourceIcon } from "./source-icon";
 import { useWorkspace } from "./workspace";
 
-export function SourceList({ onOpen }: { onOpen: (id: string) => void }) {
+export function SourceList({
+  onOpen,
+  onOpenNote,
+}: {
+  onOpen: (id: string) => void;
+  onOpenNote: (id: string) => void;
+}) {
   const { data, openAdd } = useWorkspace();
-  const { sources } = data;
+  const { sources, notes } = data;
 
-  if (sources.length === 0) {
+  if (sources.length === 0 && notes.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <FileText className="size-8 text-muted-foreground" strokeWidth={1.5} />
@@ -53,7 +68,7 @@ export function SourceList({ onOpen }: { onOpen: (id: string) => void }) {
           >
             add a source
           </button>
-          .
+          . Notes you write or save from the chat appear here too.
         </p>
       </div>
     );
@@ -61,45 +76,59 @@ export function SourceList({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <SelectAll sources={sources} />
-      <ul aria-label="Sources" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {sources.map((source) => (
-          <SourceRow key={source.id} source={source} onOpen={() => onOpen(source.id)} />
-        ))}
-      </ul>
+      <SelectAll />
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {notes.length > 0 && <NotesGroup notes={notes} onOpen={onOpenNote} />}
+        {sources.length > 0 ? (
+          // Set off from the notes above it, as one list in two groups.
+          <ul
+            aria-label="Sources"
+            className={cn(notes.length > 0 && "mt-1 border-t pt-1")}
+          >
+            {sources.map((source) => (
+              <SourceRow
+                key={source.id}
+                source={source}
+                onOpen={() => onOpen(source.id)}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="px-3 py-4 text-sm text-muted-foreground">
+            No sources yet.{" "}
+            <button
+              type="button"
+              onClick={() => openAdd()}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Add a source
+            </button>{" "}
+            to chat with it.
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
-function SelectAll({ sources }: { sources: SourceItem[] }) {
-  const { notebookId, saveSelection: select } = useWorkspace();
+function SelectAll() {
+  const { data, notebookId, saveSelection: select } = useWorkspace();
   const id = useId();
-  // Only ready sources are searched, so only they count; "select all" sets every one, so a
-  // source that becomes ready later follows the choice.
-  const ready = sources.filter((source) => source.status === "ready");
-  const counted = ready.length > 0 ? ready : sources;
-  const selected = counted.filter((source) => source.selected).length;
-  const checked =
-    selected === counted.length ? true : selected === 0 ? false : "indeterminate";
+  // Only ready sources and notes are searched, so only they count; "select all" sets every
+  // one, so one that becomes ready later follows the choice (data.ts).
+  const { ready, selected, checked } = selectionSummary(data);
 
   function toggle() {
     const next = checked !== true;
     void select(
-      (data) => ({
-        ...data,
-        sources: data.sources.map((source) => ({ ...source, selected: next })),
-      }),
+      (current) => withAllSelected(current, next),
       () => setAllSourcesSelectedAction({ notebookId, selected: next }),
     );
   }
 
   return (
     <div className="flex items-center justify-between gap-2 py-1 pr-2 pl-4 text-sm text-muted-foreground">
-      <span>
-        {ready.length === 0
-          ? "None ready yet"
-          : `${selected} of ${ready.length} selected`}
-      </span>
+      <span>{ready === 0 ? "None ready yet" : `${selected} of ${ready} selected`}</span>
       <div className="flex items-center gap-2">
         <Label htmlFor={id} className="cursor-pointer font-normal">
           Select all

@@ -1,14 +1,18 @@
 "use client";
 
-import { CircleAlert, FileUp, Plus } from "lucide-react";
+import { CircleAlert, FileUp, NotebookPen, Plus } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useRef, useState, useTransition, type DragEvent } from "react";
+import { toast } from "sonner";
 
+import { createNoteAction } from "@/app/actions/notes";
 import { Button } from "@/components/ui/button";
+import { callAction } from "@/lib/call-action";
 import { cn } from "@/lib/utils";
 
 import { FetchError } from "./data";
 import { AddSourcesDialog } from "./add-sources-dialog";
+import { NoteView } from "./note-view";
 import { useOpenSource, type PassageTarget } from "./open-source";
 import { SourceList } from "./source-list";
 import { SourceView } from "./source-view";
@@ -24,23 +28,49 @@ function filesOverPanel(event: DragEvent): boolean {
   );
 }
 
-// The left column: the list, or one source in its place; the whole panel takes dropped
-// files (NotebookLM's too), which upload as the dialog's Upload tab shows.
+type OpenNote = { id: string; created: boolean };
+
+// The left column: the list, or one source or note in its place; the whole panel takes
+// dropped files (NotebookLM's too), which upload as the dialog's Upload tab shows.
 export function SourcesPanel() {
-  const { data, loadError, mutate, openAdd, upload } = useWorkspace();
+  const { notebookId, data, loadError, mutate, openAdd, upload } = useWorkspace();
   const [openId, setOpenId] = useState<string | null>(null);
+  const [openNote, setOpenNote] = useState<OpenNote | null>(null);
   // A cited passage to show in the open source (a chip in the chat: open-source.ts).
   const [target, setTarget] = useState<PassageTarget | null>(null);
   useOpenSource(
     useCallback((next: PassageTarget) => {
+      // An open note's editor saves as it closes.
+      setOpenNote(null);
       setOpenId(next.sourceId);
       setTarget(next);
     }, []),
   );
   const openSource = (id: string | null) => {
+    setOpenNote(null);
     setOpenId(id);
     setTarget(null);
   };
+  const showNote = (note: OpenNote | null) => {
+    setOpenId(null);
+    setTarget(null);
+    setOpenNote(note);
+  };
+  const [creating, startCreate] = useTransition();
+  function newNote() {
+    startCreate(async () => {
+      const result = await callAction(
+        () => createNoteAction({ notebookId, markdown: "" }),
+        "Couldn't create the note, try again",
+      );
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      showNote({ id: result.id, created: true });
+      await mutate();
+    });
+  }
   const [dragging, setDragging] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses: counted, the zone
   // shows until the pointer has left the panel itself.
@@ -120,6 +150,13 @@ export function SourcesPanel() {
             <Link href="/">Back to notebooks</Link>
           </Button>
         </div>
+      ) : openNote !== null ? (
+        <NoteView
+          key={openNote.id}
+          id={openNote.id}
+          created={openNote.created}
+          onBack={() => showNote(null)}
+        />
       ) : openId !== null ? (
         <SourceView
           key={openId}
@@ -129,17 +166,25 @@ export function SourcesPanel() {
         />
       ) : (
         <>
-          <div className="px-4 pt-3 pb-1">
-            <Button
-              variant="outline"
-              className="w-full rounded-full"
-              onClick={() => openAdd()}
-            >
+          <div className="grid grid-cols-2 gap-2 px-4 pt-3 pb-1">
+            <Button variant="outline" className="rounded-full" onClick={() => openAdd()}>
               <Plus />
               Add sources
             </Button>
+            <Button
+              variant="outline"
+              className="rounded-full"
+              onClick={newNote}
+              disabled={creating}
+            >
+              <NotebookPen />
+              New note
+            </Button>
           </div>
-          <SourceList onOpen={openSource} />
+          <SourceList
+            onOpen={openSource}
+            onOpenNote={(id) => showNote({ id, created: false })}
+          />
         </>
       )}
       <AddSourcesDialog />

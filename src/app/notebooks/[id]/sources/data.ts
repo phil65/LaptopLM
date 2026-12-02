@@ -1,3 +1,4 @@
+import type { NoteView } from "@/lib/notes/queries";
 import type { SourcesPanel, SourceView } from "@/lib/sources/queries";
 
 // What the sources panel and the chat column share on the client: the polled data's
@@ -11,11 +12,13 @@ export type SourceStatus = SourceItem["status"];
 type JsonValue<V> = V extends Date ? string : V;
 type Jsonified<T> = { [K in keyof T]: JsonValue<T[K]> };
 export type SourceDetail = Jsonified<SourceView>;
+export type NoteDetail = Jsonified<NoteView>;
 
 export const POLL_MS = 2000;
 
 export const panelKey = (notebookId: string) => `/api/notebooks/${notebookId}/sources`;
 export const sourceKey = (sourceId: string) => `/api/sources/${sourceId}`;
+export const noteKey = (noteId: string) => `/api/notes/${noteId}`;
 
 export class FetchError extends Error {
   constructor(
@@ -27,8 +30,8 @@ export class FetchError extends Error {
   }
 }
 
-export async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { cache: "no-store" });
+export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, { cache: "no-store", signal });
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { message?: string } | null;
     throw new FetchError(response.status, body?.message ?? "Couldn't load, try again");
@@ -62,6 +65,97 @@ export function panelInterval(data: PanelData | undefined): number {
         (note.indexStatus !== null && isPending(note.indexStatus)),
     );
   return busy ? POLL_MS : 0;
+}
+
+// The studio's report types (task 3.4) as the list names them; a type added later reads
+// as its words until it's named here.
+const STUDIO_LABELS: Record<string, string> = {
+  faq: "FAQ",
+  study_guide: "Study guide",
+  briefing_doc: "Briefing doc",
+  timeline: "Timeline",
+  custom: "Report",
+};
+
+/** What a note is: written by the user, a saved chat answer, or a studio report's type. */
+export function noteKindLabel(note: Pick<NoteItem, "kind" | "studioType">): string {
+  switch (note.kind) {
+    case "manual":
+      return "Note";
+    case "saved_answer":
+      return "Saved answer";
+    case "studio": {
+      const type = note.studioType;
+      if (!type) return "Report";
+      const words = type.replaceAll("_", " ");
+      return STUDIO_LABELS[type] ?? words.charAt(0).toUpperCase() + words.slice(1);
+    }
+  }
+}
+
+export type NoteState =
+  "writing" | "write-failed" | "indexing" | "index-failed" | "ready";
+
+/**
+ * Where a note is: a studio note still being written (or failed at it), then its source's
+ * indexing. Only a ready one is searched, so only its checkbox can be used.
+ */
+export function noteState(
+  note: Pick<NoteItem, "status" | "sourceId" | "indexStatus">,
+): NoteState {
+  if (note.status === "streaming") return "writing";
+  if (note.status === "failed") return "write-failed";
+  // Ready without a source: the next save makes one (src/lib/notes/queries.ts).
+  if (note.sourceId === null || note.indexStatus === null) return "indexing";
+  if (isPending(note.indexStatus)) return "indexing";
+  return note.indexStatus === "failed" ? "index-failed" : "ready";
+}
+
+// Sources and notes as one set of checkboxes: "select all" covers both, as the server's
+// setAllSourcesSelected sets every source row, notes' included.
+function checkables(data: PanelData): { ready: boolean; selected: boolean }[] {
+  return [
+    ...data.sources.map((source) => ({
+      ready: source.status === "ready",
+      selected: source.selected,
+    })),
+    ...data.notes
+      .filter((note) => note.sourceId !== null && note.selected !== null)
+      .map((note) => ({ ready: noteState(note) === "ready", selected: note.selected! })),
+  ];
+}
+
+/**
+ * "Select all": how many items are searched (ready) and selected. Only ready ones count;
+ * with none ready yet, every item does, so the box shows what they'll be once ready.
+ */
+export function selectionSummary(data: PanelData): {
+  ready: number;
+  selected: number;
+  checked: boolean | "indeterminate";
+} {
+  const items = checkables(data);
+  const ready = items.filter((item) => item.ready);
+  const counted = ready.length > 0 ? ready : items;
+  const selected = counted.filter((item) => item.selected).length;
+  const checked =
+    counted.length > 0 && selected === counted.length
+      ? true
+      : selected === 0
+        ? false
+        : "indeterminate";
+  return { ready: ready.length, selected, checked };
+}
+
+/** The panel with every checkbox set, as "select all" saves it. */
+export function withAllSelected(data: PanelData, selected: boolean): PanelData {
+  return {
+    ...data,
+    sources: data.sources.map((source) => ({ ...source, selected })),
+    notes: data.notes.map((note) =>
+      note.sourceId === null || note.selected === null ? note : { ...note, selected },
+    ),
+  };
 }
 
 export type UrlLine = { line: number; url: string };
