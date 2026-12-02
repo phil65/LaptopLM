@@ -13,3 +13,8 @@ export const CITATION_GROUP = /\[([^\]]*)\]/g;
 export function groupNumbers(group: string): number[] {
   return group.split(",").map((value) => Number(value.trim()));
 }
+
+// For the answers' and the reports' instructions: nothing renders LaTeX, so
+// "$\\text{CO}_2$" would show as typed (exploration F10).
+export const PLAIN_MATH =
+  "Write formulas, units and symbols as plain text with Unicode characters (CO₂e, m², ≤, ×, π), never LaTeX or $…$ math.";

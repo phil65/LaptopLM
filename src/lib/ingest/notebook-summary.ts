@@ -85,7 +85,8 @@ export function instructions(
     "(**term**); no other Markdown, no links. Begin with the subject itself, as an",
     "encyclopedia article does; never open with or mention the sources, texts, collection",
     "or notebook as such (not 'This collection of sources…', 'These sources…', 'The",
-    "provided texts…', 'Diese Quellen…').",
+    "provided texts…', 'Diese Quellen…'). The first sentence names the subject itself:",
+    "never start with a pronoun ('It examines…', 'They show…').",
     "questions: exactly 3 questions the sources answer, each one short sentence.",
     "emoji: one emoji that fits the notebook's subject.",
     ...(options.title
@@ -271,8 +272,16 @@ export function withoutMetaOpening(text: string): string {
   if (!META.some((pattern) => pattern.test(plain))) return text;
   if (plain.split(/\s+/).length < MIN_META_WORDS || !endsSentence(first)) return text;
   if (rest.filter((part) => part.trim() !== "").length < 2) return text;
-  return rest.join("").trim();
+  const remaining = rest.join("").trim();
+  // "It examines…" pointed back at the sentence cut: alone it names nothing (exploration
+  // F11). The opening about the sources reads better than a dangling pronoun.
+  if (BACK_REFERENCE.test(remaining.replaceAll(/^[*_]+/g, ""))) return text;
+  return remaining;
 }
+
+// A sentence that opens with a pronoun for what the one before it named.
+const BACK_REFERENCE =
+  /^(?:it|its|they|their|them|this|these|those|such|both|each|es|sie|ihre?|diese[rsm]?|dies|beide)\b/iu;
 
 // Printable first (dropping a zero-width character between `]` and `(` would make a link
 // after the sanitizing), then sanitized and reduced to emphasis, and only then cut and

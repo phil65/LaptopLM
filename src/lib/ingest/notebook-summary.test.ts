@@ -944,6 +944,10 @@ describe("cleaning", () => {
       "These materials are widely used in aerospace engineering. They are light. They are strong.",
       "The readings are elevated across all coastal stations. Levels rose. Alarms went off.",
       "Plate tectonics explains earthquakes. These sources agree. Plates move.",
+      // What's left would start with a pronoun for the cut subject (exploration F11).
+      "This collection of sources explores the Bell Rock Lighthouse. It examines its construction. Keepers lived there.",
+      "These sources examine plate tectonics from several angles. They show how plates move. Crust sinks.",
+      "Diese Quellen behandeln die Bewegung der Kontinente. Sie zeigen, wie Platten wandern. Krusten sinken.",
     ]) {
       expect(withoutMetaOpening(text)).toBe(text);
     }

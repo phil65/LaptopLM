@@ -14,6 +14,7 @@ import { createTestUser } from "../../../test/users";
 
 import { chatResponse, MAX_STEPS, NO_SOURCES_ANSWER, type ChatDeps } from "./answer";
 import { acquireChatLock } from "./lock";
+import { PLAIN_MATH } from "./markers";
 import { clearChat } from "./queries";
 
 type LanguageModel = MockLanguageModelV4;
@@ -254,6 +255,10 @@ describe("an answer with the mock model", () => {
       instructions?.role === "system" ? instructions.content : "",
     )?.[1];
     expect(boundary).toBeDefined();
+    // Plain text math: nothing renders LaTeX (exploration F10).
+    expect(instructions?.role === "system" ? instructions.content : "").toContain(
+      PLAIN_MATH,
+    );
     const toolMessage = second.prompt.find((message) => message.role === "tool");
     const result = toolMessage?.role === "tool" ? toolMessage.content[0] : undefined;
     expect(result?.type === "tool-result" ? result.output : undefined).toEqual({

@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 
 import { streamGenerate as defaultStreamGenerate } from "@/lib/ai";
+import { PLAIN_MATH } from "@/lib/chat/markers";
 import type { ChatCitation } from "@/lib/db/schema";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
@@ -172,6 +173,7 @@ export function reportInstructions(
     "Write Markdown, starting with a level-1 heading that names the report. No links,",
     "unless a passage gives the exact URL; never write link reference definitions; no",
     "images, no HTML.",
+    PLAIN_MATH,
     "Write in the language of the sources (of most of them, if they differ), unless the",
     "user asks for another.",
   ]

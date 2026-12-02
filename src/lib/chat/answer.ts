@@ -29,6 +29,7 @@ import { resolveCitations } from "./citations";
 import { SEARCH_SOURCES_TOOL } from "./contract";
 import { finalStepMessages } from "./final-step";
 import { acquireChatLock, releaseChatLock } from "./lock";
+import { PLAIN_MATH } from "./markers";
 import {
   ChatRequestError,
   prepareTurn,
@@ -97,6 +98,7 @@ export function chatInstructions(boundary: string): string {
     "the conversation doesn't settle it, say in a few words which reading you answer.",
     "No links, unless a passage gives the exact URL; never write link reference definitions.",
     "Answer in the language of the question, concisely, in Markdown.",
+    PLAIN_MATH,
   ].join(" ");
 }
 
