@@ -13,7 +13,7 @@ import type {
   StudioOutputFileView,
   StudioOutputView,
 } from "@/lib/studio-outputs/queries";
-import { pageDisplay } from "../../sources/passage";
+import { pageDisplay } from "@/lib/citation-place";
 
 // The presentation (task 5.4): its slides as the PNGs the job rendered, one at a time
 // (a click on the slide, the arrow keys, Home and End on any of the viewer's controls;

@@ -25,10 +25,10 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
+import { pageDisplay } from "@/lib/citation-place";
 import { cn } from "@/lib/utils";
 
 import { openSourceAt } from "../sources/open-source";
-import { pageDisplay } from "../sources/passage";
 import { CHIP_ELEMENT, remarkCitationChips } from "./answer-chips";
 import type { ChipCitation } from "./messages";
 

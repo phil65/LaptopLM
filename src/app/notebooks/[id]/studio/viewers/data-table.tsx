@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Download } from "lucide-react";
 import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { pageDisplay } from "@/lib/citation-place";
 import {
   dataTableContent,
   type DataTableCell,
@@ -13,7 +14,6 @@ import type { StudyCitation } from "@/lib/studio-outputs/study-content";
 import { cn } from "@/lib/utils";
 
 import { openSourceAt } from "../../sources/open-source";
-import { pageDisplay } from "../../sources/passage";
 import { AiGenerated } from "../audio-player";
 import type { StudioOutputView } from "../data";
 import {

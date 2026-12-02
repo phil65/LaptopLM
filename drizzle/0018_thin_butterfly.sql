@@ -1,0 +1,1 @@
+ALTER TABLE "notebook" ADD COLUMN "chat_settings" jsonb DEFAULT '{}'::jsonb NOT NULL;

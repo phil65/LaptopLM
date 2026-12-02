@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
+import { pageDisplay } from "@/lib/citation-place";
 import { canRetry } from "@/lib/sources/errors";
 import { youtubeVideoId, youtubeWatchUrl } from "@/lib/youtube";
 
@@ -45,7 +46,7 @@ import {
   type SourceDetail,
 } from "./data";
 import type { PassageTarget } from "./open-source";
-import { clearPassageHighlight, highlightPassage, pageDisplay } from "./passage";
+import { clearPassageHighlight, highlightPassage } from "./passage";
 import { SourceDialogs, type SourceDialog } from "./source-dialogs";
 import { SourceIcon } from "./source-icon";
 import { useWorkspace } from "./workspace";

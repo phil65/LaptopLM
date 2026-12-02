@@ -34,6 +34,7 @@ import { setChatDraft } from "./chat-draft";
 import { MakeCopyButton, READ_ONLY_HINT } from "./make-copy-button";
 import { onAsk } from "./chat/ask";
 import { ChatInput } from "./chat/chat-input";
+import { ConfigureChat } from "./chat/configure-chat";
 import { Answer, AnswerError, Question, Waiting } from "./chat/conversation";
 import {
   beforeNewQuestion,
@@ -195,16 +196,20 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
       <PanelHeader
         title="Chat"
         actions={
-          messages.length > 0 &&
           !readOnly && (
-            <ClearChat
-              notebookId={notebookId}
-              disabled={busy}
-              onCleared={() => {
-                setMessages([]);
-                clearError();
-              }}
-            />
+            <>
+              <ConfigureChat notebookId={notebookId} />
+              {messages.length > 0 && (
+                <ClearChat
+                  notebookId={notebookId}
+                  disabled={busy}
+                  onCleared={() => {
+                    setMessages([]);
+                    clearError();
+                  }}
+                />
+              )}
+            </>
           )
         }
       />

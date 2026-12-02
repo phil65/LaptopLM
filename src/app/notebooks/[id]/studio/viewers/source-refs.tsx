@@ -2,11 +2,11 @@
 
 import { FileText } from "lucide-react";
 
+import { pageDisplay } from "@/lib/citation-place";
 import type { StudyCitation } from "@/lib/studio-outputs/study-content";
 import { cn } from "@/lib/utils";
 
 import { openSourceAt } from "../../sources/open-source";
-import { pageDisplay } from "../../sources/passage";
 
 // Where a question's answer or a card's back comes from: each cited passage's source,
 // a button that opens the source in the sources panel at the passage (as a chat

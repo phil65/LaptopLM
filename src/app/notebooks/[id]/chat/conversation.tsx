@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  Check,
   ChevronRight,
   CircleAlert,
+  Copy,
   LoaderCircle,
   Pin,
   RotateCcw,
@@ -14,10 +16,11 @@ import { toast } from "sonner";
 import { saveAnswerAsNoteAction } from "@/app/actions/notes";
 import { Button } from "@/components/ui/button";
 import { callAction } from "@/lib/call-action";
+import { pageDisplay } from "@/lib/citation-place";
 
-import { pageDisplay } from "../sources/passage";
 import { useWorkspace } from "../sources/workspace";
 import { AnswerMarkdown } from "./answer-markdown";
+import { answerCopyText } from "./copy-text";
 import {
   canSave,
   chipCitations,
@@ -74,8 +77,12 @@ export function Answer({
         </AnswerMarkdown>
       )}
       {writing && text.trim() === "" && <Waiting label="Writing the answer…" />}
-      {canSave(message, { writing }) && !readOnly && (
-        <AnswerActions messageId={message.id} />
+      {canSave(message, { writing }) && (
+        <AnswerActions
+          messageId={message.id}
+          copyText={() => answerCopyText(text, citations)}
+          canSave={!readOnly}
+        />
       )}
     </article>
   );
@@ -156,9 +163,29 @@ function SearchSteps({ steps }: { steps: SearchStep[] }) {
   );
 }
 
-function AnswerActions({ messageId }: { messageId: string }) {
+function AnswerActions({
+  messageId,
+  copyText,
+  canSave: saveable,
+}: {
+  messageId: string;
+  copyText: () => string;
+  canSave: boolean;
+}) {
   const { notebookId, mutate } = useWorkspace();
   const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(copyText());
+    } catch {
+      // Not allowed (an insecure origin, a denied permission).
+      toast.error("Couldn't copy the answer");
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
   async function save() {
     setSaving(true);
     const result = await callAction(() =>
@@ -174,17 +201,28 @@ function AnswerActions({ messageId }: { messageId: string }) {
     void mutate();
   }
   return (
-    <div className="flex">
+    <div className="-ml-2 flex">
       <Button
         variant="ghost"
         size="sm"
-        className="-ml-2 rounded-full text-muted-foreground"
-        disabled={saving}
-        onClick={save}
+        className="rounded-full text-muted-foreground"
+        onClick={() => void copy()}
       >
-        <Pin aria-hidden />
-        Save to note
+        {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+        {copied ? "Copied" : "Copy"}
       </Button>
+      {saveable && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="rounded-full text-muted-foreground"
+          disabled={saving}
+          onClick={save}
+        >
+          <Pin aria-hidden />
+          Save to note
+        </Button>
+      )}
     </div>
   );
 }

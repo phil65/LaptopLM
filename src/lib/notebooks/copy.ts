@@ -133,6 +133,8 @@ export async function copyNotebookInto(
       ownerId: userId,
       title: original.title,
       emoji: original.emoji,
+      // How its chat answers ("Configure chat") is part of the notebook.
+      chatSettings: original.chatSettings,
       // Made from the same ready sources the copy gets. Its basis names their IDs, which
       // the copy's differ from: none, so the next run (once the sources change) writes
       // the copy's own.

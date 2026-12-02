@@ -6,10 +6,12 @@ import { getDb, schema } from "@/lib/db";
 import {
   NotFoundError,
   parseNotebookId,
+  requireNotebook,
   requireReadableNotebook,
 } from "@/lib/notebooks/access";
 
 import type { ChatUIMessage } from "./answer";
+import { chatSettingsSchema, readChatSettings, type ChatSettings } from "./settings";
 
 // The notebook's conversation for the chat column, and "clear chat".
 
@@ -83,4 +85,39 @@ export async function clearChat(userId: string, notebookId: string): Promise<voi
     if (!row) throw new NotFoundError();
     await tx.delete(chatMessage).where(eq(chatMessage.notebookId, id));
   });
+}
+
+/** "Configure chat": the user's notebook's settings (NotFoundError for any other). */
+export async function getChatSettings(
+  userId: string,
+  notebookId: string,
+): Promise<ChatSettings> {
+  const owned = await requireNotebook(userId, notebookId);
+  return readChatSettings(owned.chatSettings);
+}
+
+/**
+ * Stores the settings for the user's notebook (NotFoundError for any other, ZodError for
+ * invalid ones) and returns them as stored. The next question is answered with them.
+ */
+export async function updateChatSettings(
+  userId: string,
+  notebookId: string,
+  input: unknown,
+): Promise<ChatSettings> {
+  const settings = chatSettingsSchema.parse(input);
+  const { notebook } = schema;
+  const [row] = await getDb()
+    .update(notebook)
+    .set({
+      chatSettings: settings,
+      // Not a change of what's in it: the home grid keeps its order.
+      updatedAt: sql`${notebook.updatedAt}`,
+    })
+    .where(
+      and(eq(notebook.id, parseNotebookId(notebookId)), eq(notebook.ownerId, userId)),
+    )
+    .returning({ id: notebook.id });
+  if (!row) throw new NotFoundError();
+  return settings;
 }

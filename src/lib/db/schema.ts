@@ -180,6 +180,9 @@ export const notebook = pgTable(
     // Bumped by "clear chat": an answer in flight read it at its start and stores nothing
     // when it changed, so a cleared chat stays empty.
     chatGeneration: integer("chat_generation").notNull().default(0),
+    // "Configure chat" (src/lib/chat/settings.ts): read through readChatSettings, which
+    // takes anything it can't parse for the defaults.
+    chatSettings: jsonb<Record<string, unknown>>("chat_settings").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
