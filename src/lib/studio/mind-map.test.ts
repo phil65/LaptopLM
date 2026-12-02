@@ -1,6 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
 import { APICallError, NoObjectGeneratedError } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+
+import { createAi } from "@/lib/ai";
 
 import type { ChatCitation } from "@/lib/db/schema";
 import { JobError } from "@/lib/jobs/registry";
@@ -66,6 +69,10 @@ describe("nodeLabel", () => {
     expect(nodeLabel("## Calvin cycle")).toBe("Calvin cycle");
     expect(nodeLabel("2. Carbon fixation")).toBe("Carbon fixation");
     expect(nodeLabel('"Quoted topic"')).toBe("Quoted topic");
+    // Two quoted spans aren't one quoted label (review 5.2 #3).
+    expect(nodeLabel('"System 1" vs. "System 2"')).toBe('"System 1" vs. "System 2"');
+    expect(nodeLabel("'Fast' vs. 'Slow'")).toBe("'Fast' vs. 'Slow'");
+    expect(nodeLabel("„Anführung“")).toBe("Anführung");
   });
 
   test("makes one line and caps the length", () => {
@@ -323,6 +330,36 @@ describe("generateMindMap", () => {
     expect(error.message).toBe(MESSAGES.rejected);
     expect(error.retryable).toBe(false);
     expect(count).toBe(1);
+  });
+
+  test("a safety block without text, through the AI module, isn't retried", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const model = new MockLanguageModelV4({
+      doGenerate: {
+        content: [],
+        finishReason: { unified: "content-filter", raw: "SAFETY" },
+        usage: {
+          inputTokens: {
+            total: 0,
+            noCache: 0,
+            cacheRead: undefined,
+            cacheWrite: undefined,
+          },
+          outputTokens: { total: 0, text: 0, reasoning: undefined },
+        },
+        warnings: [],
+      },
+    });
+    const ai = createAi({
+      language: { chat: model, generate: model, fast: model },
+      embedding: undefined as never,
+    });
+    const error = await generateMindMap(options(), {
+      generate: (call) => ai.generateObject(call),
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(JobError);
+    expect(error.message).toBe(MESSAGES.rejected);
+    expect(model.doGenerateCalls).toHaveLength(1);
   });
 
   test("a provider's refusal of the input fails for good", async () => {

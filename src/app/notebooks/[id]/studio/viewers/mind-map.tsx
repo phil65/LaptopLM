@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -136,6 +137,7 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
   // The map and the gestures it was made with: setOptions replaces all options, and the
   // same gestures keep their listeners.
   const [view, setView] = useState<{ map: Markmap; gestures: Gestures } | null>(null);
+  const [failed, setFailed] = useState(false);
   // Read when the map is made; later changes go through setOptions below.
   const schemeRef = useRef(colorScheme);
 
@@ -149,16 +151,24 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
       if (question) askChat(question);
     };
     // markmap needs the DOM (canvas measuring, d3-zoom): loaded in the browser only.
-    void import("@markmap/view").then(({ Markmap, combineGestures, panZoomGestures }) => {
-      if (cancelled) return;
-      const gestures = combineGestures(panZoomGestures, clickGestures(ask));
-      map = Markmap.create(
-        svg,
-        toMarkmap(content.root),
-        viewOptions(gestures, schemeRef.current),
-      );
-      setView({ map, gestures });
-    });
+    // A failure (a chunk gone after a deploy, no 2D canvas to measure with) leaves the
+    // outline, which needs neither (review 5.2 #2).
+    import("@markmap/view")
+      .then(({ Markmap, combineGestures, panZoomGestures }) => {
+        if (cancelled) return;
+        const gestures = combineGestures(panZoomGestures, clickGestures(ask));
+        map = Markmap.create(
+          svg,
+          toMarkmap(content.root),
+          viewOptions(gestures, schemeRef.current),
+        );
+        setView({ map, gestures });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.error("The mind map couldn't be drawn", error);
+        setFailed(true);
+      });
     return () => {
       cancelled = true;
       map?.destroy();
@@ -173,15 +183,23 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
   }, [view, colorScheme]);
 
   const map = view?.map;
+  const showMap = mode === "map" && !failed;
 
   async function save(format: "svg" | "png") {
     const result = map?.result;
     if (!result) return;
-    const { toSVGString } = await import("@markmap/render");
-    const svg = toSVGString(result, { background: true, colorScheme, padding: 16 });
-    const blob =
-      format === "svg" ? new Blob([svg], { type: "image/svg+xml" }) : await svgToPng(svg);
-    download(blob, fileName(title, format));
+    try {
+      const { toSVGString } = await import("@markmap/render");
+      const svg = toSVGString(result, { background: true, colorScheme, padding: 16 });
+      const blob =
+        format === "svg"
+          ? new Blob([svg], { type: "image/svg+xml" })
+          : await svgToPng(svg);
+      download(blob, fileName(title, format));
+    } catch (error) {
+      console.error("The mind map couldn't be downloaded", error);
+      toast.error(`The ${format.toUpperCase()} couldn't be made. Try again.`);
+    }
   }
 
   const controls = [
@@ -200,7 +218,7 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
         role="toolbar"
         aria-label="Mind map"
       >
-        {mode === "map" &&
+        {showMap &&
           controls.map(({ label, icon: Icon, run }) => (
             <Button
               key={label}
@@ -215,16 +233,18 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
             </Button>
           ))}
         <div className="ml-auto flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={mode === "outline"}
-            onClick={() => setMode(mode === "map" ? "outline" : "map")}
-          >
-            {mode === "map" ? <ListTree /> : <Network />}
-            {mode === "map" ? "Outline" : "Map"}
-          </Button>
-          {mode === "map" && (
+          {!failed && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={mode === "outline"}
+              onClick={() => setMode(mode === "map" ? "outline" : "map")}
+            >
+              {mode === "map" ? <ListTree /> : <Network />}
+              {mode === "map" ? "Outline" : "Map"}
+            </Button>
+          )}
+          {showMap && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -249,7 +269,7 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
           )}
         </div>
       </div>
-      {mode === "map" ? (
+      {showMap ? (
         <svg
           ref={svgRef}
           role="img"
@@ -258,7 +278,14 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
           className="h-96 min-h-0 w-full flex-1 touch-none rounded-2xl border bg-background"
         />
       ) : (
-        <MindMapOutline content={content} />
+        <>
+          {failed && (
+            <output className="text-sm text-muted-foreground">
+              The map couldn&apos;t be drawn here. Its outline:
+            </output>
+          )}
+          <MindMapOutline content={content} />
+        </>
       )}
     </div>
   );

@@ -6,6 +6,7 @@ import {
   embedMany,
   generateSpeech as sdkGenerateSpeech,
   generateText as sdkGenerateText,
+  NoObjectGeneratedError,
   Output,
   streamText as sdkStreamText,
   type ModelMessage,
@@ -191,6 +192,18 @@ export function createAi(models: Models) {
         model: models.language[model],
         output: Output.object({ schema, name }),
       });
+      // A refusal without text (Gemini's safety block: no parts): the SDK parses no output
+      // and reading it would throw NoOutputGeneratedError, which doesn't carry the finish
+      // reason. With it, callers tell a refusal of the input from a broken answer.
+      if (result.finishReason === "content-filter" && result.text === "") {
+        throw new NoObjectGeneratedError({
+          message: "The provider's content filter refused the request",
+          text: "",
+          response: result.response,
+          usage: result.usage,
+          finishReason: result.finishReason,
+        });
+      }
       return result.output;
     },
 

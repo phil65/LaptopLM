@@ -174,7 +174,8 @@ export function focusRequest(
 const CITATION = /\[\s*\d[\d\s,;–-]*\]/g;
 const EMPHASIS = /(\*\*|__|~~)(.+?)\1/g;
 const LEADING_MARKUP = /^\s*(?:#{1,6}\s+|[-*+•]\s+|\d{1,3}[.)]\s+)/;
-const QUOTED = /^(["'“„«])(.*)(["'”“»])$/u;
+// The whole label in one pair of quotes: none inside ("A" vs. "B" stays as it is).
+const QUOTED = /^(["'“„«])([^"'“”„«»]*)(["'”“»])$/u;
 
 /** A label as stored: one line of plain text, capped; null when nothing is left. */
 export function nodeLabel(text: unknown): string | null {

@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { generateText, isStepCount, streamText, tool, type ModelMessage } from "ai";
+import {
+  generateText,
+  isStepCount,
+  NoObjectGeneratedError,
+  streamText,
+  tool,
+  type ModelMessage,
+} from "ai";
 import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
 import { z } from "zod";
 
@@ -192,6 +199,25 @@ describe("generation", () => {
     await expect(
       invalid.generateObject({ model: "generate", prompt: "x", schema }),
     ).rejects.toThrow();
+  });
+
+  test("a refusal without text is a NoObjectGeneratedError with its finish reason", async () => {
+    // Gemini's safety block: no parts, finish reason SAFETY. The SDK parses no output
+    // then and would throw NoOutputGeneratedError, without the reason.
+    const generate = new MockLanguageModelV4({
+      doGenerate: {
+        content: [],
+        finishReason: { unified: "content-filter", raw: "SAFETY" },
+        usage: USAGE,
+        warnings: [],
+      },
+    });
+    const ai = createAi(models({ generate }));
+    const error = await ai
+      .generateObject({ model: "generate", prompt: "x", schema: z.object({}) })
+      .catch((caught: unknown) => caught);
+    expect(NoObjectGeneratedError.isInstance(error)).toBe(true);
+    expect((error as NoObjectGeneratedError).finishReason).toBe("content-filter");
   });
 });
 
