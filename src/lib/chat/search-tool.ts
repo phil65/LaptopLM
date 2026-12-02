@@ -26,8 +26,12 @@ export type DisplayPassage = Pick<
 
 // ok: searched (maybe without hits); failed: the search itself failed (an embedding
 // outage); limit: not searched, the answer has used its searches.
+// `count`: the passages found; a stored answer keeps only that (its passages' text is in
+// its citations), so a search step reloaded from the database is `{ status: "ok", count,
+// passages: [] }`.
 export type SearchDisplay = {
   status: "ok" | "failed" | "limit";
+  count: number;
   passages: DisplayPassage[];
 };
 
@@ -94,7 +98,7 @@ export function createSearchSession(options: SearchSessionOptions) {
     }),
     execute: async ({ query }, { abortSignal }): Promise<SearchDisplay> => {
       searches += 1;
-      if (searches > MAX_SEARCHES) return { status: "limit", passages: [] };
+      if (searches > MAX_SEARCHES) return { status: "limit", count: 0, passages: [] };
       let hits: SearchHit[];
       try {
         hits = await search({
@@ -109,7 +113,7 @@ export function createSearchSession(options: SearchSessionOptions) {
         // failed search the model can answer around, not a crashed answer.
         if (abortSignal?.aborted) throw error;
         console.warn("A chat search failed", error);
-        return { status: "failed", passages: [] };
+        return { status: "failed", count: 0, passages: [] };
       }
       const display = hits.map((hit): DisplayPassage => {
         let n = numbers.get(hit.chunkId);
@@ -134,7 +138,7 @@ export function createSearchSession(options: SearchSessionOptions) {
           pageLabel: hit.pageLabel,
         };
       });
-      return { status: "ok", passages: display };
+      return { status: "ok", count: display.length, passages: display };
     },
     toModelOutput: ({ output }) => {
       const text = formatPassagesForModel(

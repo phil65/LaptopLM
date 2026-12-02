@@ -14,6 +14,7 @@ import { createTestUser } from "../../../test/users";
 
 import { chatResponse, MAX_STEPS, NO_SOURCES_ANSWER, type ChatDeps } from "./answer";
 import { acquireChatLock } from "./lock";
+import { clearChat } from "./queries";
 
 type LanguageModel = MockLanguageModelV4;
 type CallOptions = LanguageModel["doStreamCalls"][number];
@@ -659,7 +660,7 @@ describe("failures and stops", () => {
     });
   });
 
-  test("the chat cleared while answering (generation bumped): the answer isn't stored", async () => {
+  test("the chat cleared while answering: the answer isn't stored", async () => {
     const id = await notebookWithSource();
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
@@ -674,14 +675,8 @@ describe("failures and stops", () => {
       search,
       streamChat: withChat(slow).streamChat,
     });
-    // What task 2.4's "clear chat" does.
-    await getDb().transaction(async (tx) => {
-      await tx
-        .update(schema.notebook)
-        .set({ chatGeneration: 1 })
-        .where(eq(schema.notebook.id, id));
-      await tx.delete(schema.chatMessage).where(eq(schema.chatMessage.notebookId, id));
-    });
+    // "Clear chat" while the answer is being written.
+    await clearChat(userId, id);
     open();
     expect(answerText(await events(response))).toBe("The sources answer this [1].");
     expect(await stored(id)).toEqual([]);

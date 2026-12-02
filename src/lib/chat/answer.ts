@@ -318,7 +318,7 @@ class AnswerParts {
         // A failed search, or one past the limit that never ran, found nothing: stored, it
         // would read as a search without hits (review 2.3 #5).
         if (output.status !== "ok") break;
-        this.parts.push({ type: "search", query, count: output.passages.length });
+        this.parts.push({ type: "search", query, count: output.count });
         break;
       }
       default:
@@ -326,7 +326,7 @@ class AnswerParts {
     }
   }
 
-  /** The parts with their citations resolved (task 2.4's seam), and the answer's text. */
+  /** The parts with their markers checked (./citations.ts), and the answer's text. */
   resolve(passages: ReadonlyMap<number, ChatCitation>) {
     const cited = new Map<number, ChatCitation>();
     const parts = this.parts.flatMap((part): ChatMessagePart[] => {

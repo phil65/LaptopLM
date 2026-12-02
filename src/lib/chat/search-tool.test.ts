@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test";
 import type { SearchHit } from "@/lib/search";
 
 import { parsePassageNumbers } from "./contract";
-import { resolveCitations } from "./citations";
 import {
   createSearchSession,
   MAX_SEARCHES,
@@ -93,6 +92,7 @@ describe("the search tool", () => {
     const output = await tool.run("revenue");
     expect(output).toEqual({
       status: "ok",
+      count: 2,
       passages: [
         { n: 1, sourceId: "source-a", sourceTitle: "Title a", page: 23, pageLabel: "17" },
         {
@@ -144,7 +144,7 @@ describe("the search tool", () => {
       expect((await tool.run("q")).status).toBe("ok");
     }
     const over = await tool.run("q");
-    expect(over).toEqual({ status: "limit", passages: [] });
+    expect(over).toEqual({ status: "limit", count: 0, passages: [] });
     expect(searched).toBe(MAX_SEARCHES);
     const text = await tool.modelText(over);
     expect(parsePassageNumbers(text)).toEqual([]);
@@ -156,7 +156,7 @@ describe("the search tool", () => {
       throw new Error("503 from the embedding API");
     });
     const output = await tool.run("q");
-    expect(output).toEqual({ status: "failed", passages: [] });
+    expect(output).toEqual({ status: "failed", count: 0, passages: [] });
     expect(await tool.modelText(output)).toContain("The search failed.");
   });
 
@@ -174,31 +174,5 @@ describe("the search tool", () => {
     await expect(
       tool.execute!({ query: "q" }, { ...OPTIONS, abortSignal: controller.signal }),
     ).rejects.toThrow("stopped");
-  });
-});
-
-describe("citations (placeholder until task 2.4)", () => {
-  const passages = new Map(
-    [1, 2].map((n) => [
-      n,
-      {
-        n,
-        sourceId: `s${n}`,
-        sourceTitle: `T${n}`,
-        page: null,
-        pageLabel: null,
-        passage: `P${n}`,
-      },
-    ]),
-  );
-
-  test("markers of returned passages stay, invented ones go", () => {
-    const { text, citations } = resolveCitations(
-      "Rose [2]. Fell [1, 7]. Invented [9].",
-      passages,
-    );
-    expect(text).toBe("Rose [2]. Fell [1]. Invented .");
-    expect(citations.map((citation) => citation.n)).toEqual([1, 2]);
-    expect(citations[0]).toMatchObject({ sourceId: "s1", passage: "P1" });
   });
 });
