@@ -5,6 +5,7 @@ import { observabilityEnv } from "@/lib/env";
 import { ingestJob } from "@/lib/ingest/job";
 import { reconcileIngestion } from "@/lib/ingest/reconcile";
 import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
+import { pruneDone } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
 import { sentryOptions } from "@/lib/observability";
@@ -73,12 +74,15 @@ try {
     registry: jobs,
     signal: shutdown.signal,
     // Sources and notebook summaries no job will settle any more (a crash between a job's
-    // failure and its onFailed, a job type this worker doesn't know).
+    // failure and its onFailed, a job type this worker doesn't know); then a batch of done
+    // jobs past their retention.
     async sweep() {
       const counts = await reconcileIngestion();
       if (counts.sources + counts.summaries > 0) {
         console.log(`worker: reconciled ${JSON.stringify(counts)}`);
       }
+      const pruned = await pruneDone();
+      if (pruned > 0) console.log(`worker: deleted ${pruned} done jobs`);
     },
     onTick() {
       // The first sign touches at once: healthy as soon as the loop runs.

@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { generateObject, type GenerateOptions } from "@/lib/ai";
 import { getDb, schema, type Db } from "@/lib/db";
-import type { Tx } from "@/lib/jobs/queue";
+import { payloadField, type Tx } from "@/lib/jobs/queue";
 import { defineJob, JobError } from "@/lib/jobs/registry";
 import { lockNotebook } from "@/lib/notebooks/access";
 
@@ -462,7 +462,7 @@ export function createNotebookSummaryJob(
             and(
               eq(job.type, NOTEBOOK_SUMMARY),
               inArray(job.status, ["queued", "running"]),
-              sql`${job.payload} ->> 'notebookId' = ${notebookId}`,
+              eq(payloadField("notebookId"), notebookId),
             ),
           )
           .limit(1);

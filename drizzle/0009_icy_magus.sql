@@ -1,0 +1,2 @@
+CREATE INDEX "job_payload_source_id_idx" ON "job" USING btree (("payload" ->> 'sourceId'));--> statement-breakpoint
+CREATE INDEX "job_payload_notebook_id_idx" ON "job" USING btree (("payload" ->> 'notebookId'));

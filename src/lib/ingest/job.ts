@@ -2,12 +2,12 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { embedDocuments } from "@/lib/ai";
 import { getDb, schema, type Db } from "@/lib/db";
-import type { Tx } from "@/lib/jobs/queue";
+import { payloadField, type Tx } from "@/lib/jobs/queue";
 import { defineJob, JobError, type JobFailure } from "@/lib/jobs/registry";
 import { lockNotebook } from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
@@ -228,7 +228,7 @@ export async function markFailed(sourceId: string, message: string): Promise<voi
         and(
           eq(job.type, INGEST),
           inArray(job.status, ["queued", "running"]),
-          sql`${job.payload} ->> 'sourceId' = ${sourceId}`,
+          eq(payloadField("sourceId"), sourceId),
         ),
       )
       .limit(1);

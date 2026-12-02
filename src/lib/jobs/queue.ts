@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, desc, eq, lt, lte, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import { getDb, isUniqueViolation, schema, type Db } from "@/lib/db";
@@ -23,6 +23,12 @@ const BACKOFF_MAX_MS = 10 * 60_000;
 // Stack traces and long upstream messages don't belong in the row (for the operator: the
 // user sees the source's own error, which onFailed writes).
 const MAX_ERROR_LENGTH = 2000;
+
+// Done jobs are kept this long (what ran when, for the operator), then deleted by the
+// worker's sweep, a batch per run: a backlog shrinks over a few minutes without one long
+// statement. Failed ones stay: they are the evidence of what went wrong.
+export const DONE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+export const PRUNE_BATCH = 500;
 
 export const SUPERSEDED =
   "Superseded: a newer job with the same dedupe key does this work";
@@ -332,6 +338,48 @@ async function requeue(
       .where(and(eq(job.id, other.id), eq(job.status, "queued")));
   }
   throw new Error(`Job ${id} keeps colliding with others of its dedupe key`);
+}
+
+type PayloadKey = "sourceId" | "notebookId";
+
+/**
+ * A payload field that names what a job works on, as the expression indexes on `job`
+ * have it (src/lib/db/schema.ts). Compare with this: another spelling (the key as a
+ * parameter, `payload ->> $1`) doesn't match the index, and the table is scanned.
+ */
+export function payloadField(key: PayloadKey): SQL {
+  switch (key) {
+    case "sourceId":
+      return sql`(${job.payload} ->> 'sourceId')`;
+    case "notebookId":
+      return sql`(${job.payload} ->> 'notebookId')`;
+  }
+}
+
+/** Deletes up to `limit` done jobs older than the retention, oldest first; how many. */
+export async function pruneDone(
+  options: { olderThanMs?: number; limit?: number } = {},
+): Promise<number> {
+  const olderThanMs = options.olderThanMs ?? DONE_RETENTION_MS;
+  const db = getDb();
+  // Nothing changes a done job any more, so no lock to skip: the subquery may run once or
+  // per row, it finds the same rows.
+  const old = db
+    .select({ id: job.id })
+    .from(job)
+    .where(
+      and(
+        eq(job.status, "done"),
+        lt(
+          job.updatedAt,
+          sql`now() - make_interval(secs => ${olderThanMs / 1000}::double precision)`,
+        ),
+      ),
+    )
+    .orderBy(asc(job.updatedAt))
+    .limit(options.limit ?? PRUNE_BATCH);
+  const rows = await db.delete(job).where(inArray(job.id, old)).returning({ id: job.id });
+  return rows.length;
 }
 
 // The database's clock, not this process's: every lease is compared with now() there.

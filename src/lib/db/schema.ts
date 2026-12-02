@@ -437,6 +437,11 @@ export const job = pgTable(
       .on(table.dedupeKey)
       .where(sql`${table.status} = 'queued'`),
     index("job_status_run_after_idx").on(table.status, table.runAfter),
+    // What the reconciliation (src/lib/ingest/reconcile.ts) and the jobs' own checks look
+    // up: the jobs of a source or a notebook. Queries compare exactly these expressions
+    // (payloadField in src/lib/jobs/queue.ts), or the index isn't used.
+    index("job_payload_source_id_idx").on(sql`(${table.payload} ->> 'sourceId')`),
+    index("job_payload_notebook_id_idx").on(sql`(${table.payload} ->> 'notebookId')`),
   ],
 );
 

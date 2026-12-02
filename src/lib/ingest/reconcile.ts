@@ -3,6 +3,7 @@ import "server-only";
 import { and, eq, inArray, notExists, or, sql } from "drizzle-orm";
 
 import { getDb, schema } from "@/lib/db";
+import { payloadField } from "@/lib/jobs/queue";
 import { lockNotebook } from "@/lib/notebooks/access";
 
 import { markFailed, MESSAGES } from "./job";
@@ -22,7 +23,11 @@ const { job, source, notebook } = schema;
 export const GRACE_MS = 60_000;
 
 // A queued or running job of `type` for the row, or one that ended within the grace.
-function liveJob(type: string, key: string, id: typeof source.id | typeof notebook.id) {
+function liveJob(
+  type: string,
+  key: "sourceId" | "notebookId",
+  id: typeof source.id | typeof notebook.id,
+) {
   const ago = sql`now() - make_interval(secs => ${GRACE_MS / 1000}::double precision)`;
   return getDb()
     .select({ one: sql`1` })
@@ -30,7 +35,7 @@ function liveJob(type: string, key: string, id: typeof source.id | typeof notebo
     .where(
       and(
         eq(job.type, type),
-        sql`${job.payload} ->> ${key} = ${id}::text`,
+        sql`${payloadField(key)} = ${id}::text`,
         or(inArray(job.status, ["queued", "running"]), sql`${job.updatedAt} > ${ago}`),
       ),
     );
@@ -87,7 +92,7 @@ export async function reconcileIngestion(): Promise<{
           and(
             eq(job.type, NOTEBOOK_SUMMARY),
             inArray(job.status, ["queued", "running"]),
-            sql`${job.payload} ->> 'notebookId' = ${row.id}`,
+            eq(payloadField("notebookId"), row.id),
           ),
         )
         .limit(1);

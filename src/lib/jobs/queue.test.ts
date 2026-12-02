@@ -15,6 +15,9 @@ import {
   heartbeat,
   JOBS_CHANNEL,
   LEASE_EXPIRED,
+  payloadField,
+  PRUNE_BATCH,
+  pruneDone,
   reapExpired,
   release,
   SUPERSEDED,
@@ -443,4 +446,73 @@ describe("release", () => {
 test("backoff doubles from 10 s up to 10 minutes", () => {
   expect([1, 2, 3, 4].map(backoffMs)).toEqual([10_000, 20_000, 40_000, 80_000]);
   expect(backoffMs(30)).toBe(600_000);
+});
+
+// The IDs of the jobs in the table.
+async function left(): Promise<string[]> {
+  return (await getDb().select({ id: schema.job.id }).from(schema.job)).map(
+    (job) => job.id,
+  );
+}
+
+describe("pruneDone", () => {
+  const DAY_MS = 24 * 60 * 60_000;
+
+  // A job in `status` that last changed `daysAgo` days ago.
+  async function aged(status: schema.Job["status"], daysAgo: number): Promise<string> {
+    const [created] = await getDb()
+      .insert(schema.job)
+      .values({ type: "noop", status })
+      .returning({ id: schema.job.id });
+    await getDb()
+      .update(schema.job)
+      .set({ updatedAt: new Date(Date.now() - daysAgo * DAY_MS) })
+      .where(eq(schema.job.id, created!.id));
+    return created!.id;
+  }
+
+  test("deletes done jobs past the retention; the rest stays however old", async () => {
+    const old = await aged("done", 8);
+    const recent = await aged("done", 6);
+    const failed = await aged("failed", 30);
+    const queued = await aged("queued", 30);
+    const running = await aged("running", 30);
+
+    expect(await pruneDone()).toBe(1);
+    expect(await left()).not.toContain(old);
+    expect((await left()).toSorted()).toEqual(
+      [recent, failed, queued, running].toSorted(),
+    );
+    expect(await pruneDone()).toBe(0);
+  });
+
+  test("a batch at a time, oldest first", async () => {
+    expect(PRUNE_BATCH).toBe(500);
+    await aged("done", 30);
+    await aged("done", 20);
+    const old = await aged("done", 10);
+
+    expect(await pruneDone({ limit: 2 })).toBe(2);
+    expect(await left()).toEqual([old]);
+    expect(await pruneDone({ limit: 2 })).toBe(1);
+    expect(await left()).toEqual([]);
+  });
+});
+
+describe("payload indexes", () => {
+  test("the payload fields the queries compare are the indexed expressions", async () => {
+    for (const [key, index] of [
+      ["sourceId", "job_payload_source_id_idx"],
+      ["notebookId", "job_payload_notebook_id_idx"],
+    ] as const) {
+      // With sequential scans priced out, the planner takes the index if it matches.
+      const plan = await getDb().transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+        return tx.execute(
+          sql`EXPLAIN SELECT 1 FROM ${schema.job} WHERE ${payloadField(key)} = ${crypto.randomUUID()}`,
+        );
+      });
+      expect(JSON.stringify(plan)).toContain(index);
+    }
+  });
 });
