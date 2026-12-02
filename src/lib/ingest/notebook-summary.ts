@@ -21,7 +21,8 @@ import {
 } from "./summarize";
 
 // The notebook summary (the spec's Ingestion section): an overview of the notebook from
-// its ready sources' summaries, with suggested questions and an emoji, once none of its
+// its ready sources' summaries, with suggested questions, an emoji and (while the notebook
+// has the default one) a title, once none of its
 // sources is pending any more (the trigger is summarizeWhenSettled in ./queue.ts). All
 // ready sources count, selected or not: the summary describes the notebook. The sources'
 // summaries came from untrusted documents: they go into the prompt as delimited data, and
@@ -39,6 +40,8 @@ export type NotebookSummary = {
   questions: string[];
   // Null: the model's suggestion wasn't one emoji.
   emoji: string | null;
+  // Null: none asked for, or nothing left of it after the cleaning.
+  title: string | null;
 };
 
 export type GenerateNotebookSummary = (
@@ -55,9 +58,18 @@ const outputSchema = z.object({
   emoji: z.string().describe("one emoji for the notebook's subject"),
 });
 
-type RawNotebookSummary = z.output<typeof outputSchema>;
+// Asked for only while the notebook has the default title: a title the user gave stays,
+// and the model needn't spend tokens on one.
+const withTitleSchema = outputSchema.extend({
+  title: z.string().describe("a short title for the notebook, a few words"),
+});
 
-export function instructions(boundary: string): string {
+type RawNotebookSummary = z.output<typeof outputSchema> & { title?: string };
+
+export function instructions(
+  boundary: string,
+  options: { title?: boolean } = {},
+): string {
   return [
     "You write the overview of a research notebook from its sources.",
     `Each source is between <source-${boundary}> and </source-${boundary}>: its title,`,
@@ -72,6 +84,13 @@ export function instructions(boundary: string): string {
     "sources themselves ('These sources', 'These texts', 'The notebook').",
     "questions: exactly 3 questions the sources answer, each one short sentence.",
     "emoji: one emoji that fits the notebook's subject.",
+    ...(options.title
+      ? [
+          `title: a short title for the notebook, at most ${MAX_NOTEBOOK_TITLE} characters,`,
+          "naming its subject the way a book or article title would; plain text, no",
+          "Markdown, no quotes, no emoji, no final period.",
+        ]
+      : []),
   ].join(" ");
 }
 
@@ -89,6 +108,7 @@ const MAX_SOURCE_SUMMARY = 1500;
 const MAX_SUMMARY = 2000;
 const MAX_QUESTION = 200;
 const MAX_QUESTIONS = 3;
+export const MAX_NOTEBOOK_TITLE = 60;
 
 export type SummarySource = Pick<
   schema.Source,
@@ -195,16 +215,50 @@ function cleanSummaryMarkdown(value: string): string {
   }
 }
 
+// A title wrapped in quotes as a whole ("…", “…”, «…»): the quotes go, inner ones stay.
+const WRAPPED = /^["'“”‘’«»„](.+)["'“”‘’«»]$/u;
+
+/**
+ * The model's title as plain text (it's shown as is, never as Markdown): one printable
+ * line without emphasis or code markers, a heading's `#`, a "Title:" label, wrapping
+ * quotes or a final period; at most MAX_NOTEBOOK_TITLE code points, cut at a word where
+ * one ends late enough. Null for nothing left, or the default title itself.
+ */
+export function cleanNotebookTitle(value: string | undefined): string | null {
+  // Generous before the markers go, so the parsing has a bound.
+  let text = cleanText(value, 4 * MAX_NOTEBOOK_TITLE);
+  if (text === null) return null;
+  text = text
+    .replaceAll(/[*`]|_{2,}|~{2,}/g, "")
+    .replace(/^#{1,6} +/, "")
+    .replace(/^(?:notebook )?title: */i, "")
+    .trim();
+  text = (WRAPPED.exec(text)?.[1] ?? text).replace(/\.+$/, "").trim();
+  const points = Array.from(text);
+  if (points.length > MAX_NOTEBOOK_TITLE) {
+    const cut = points.slice(0, MAX_NOTEBOOK_TITLE).join("");
+    const space = cut.lastIndexOf(" ");
+    text = (space >= MAX_NOTEBOOK_TITLE / 2 ? cut.slice(0, space) : cut)
+      .replace(/[\s,;:.\-–—]+$/u, "")
+      .trim();
+  }
+  if (text === "" || text.toLowerCase() === schema.DEFAULT_NOTEBOOK_TITLE.toLowerCase()) {
+    return null;
+  }
+  return text;
+}
+
 /**
  * The model's answer as stored: one line of Markdown with bold and italics only (no links:
  * an injected source could have the model carry what it read elsewhere), "" for nothing
- * left; capped questions.
+ * left; capped questions; a plain title, if one was asked for.
  */
 export function cleanNotebookSummary(raw: RawNotebookSummary): NotebookSummary {
   return {
     summary: cleanSummaryMarkdown(raw.summary),
     questions: cleanList(raw.questions, MAX_QUESTION, MAX_QUESTIONS),
     emoji: cleanEmoji(raw.emoji),
+    title: cleanNotebookTitle(raw.title),
   };
 }
 
@@ -225,8 +279,9 @@ async function write(
   notebookId: string,
   used: SummarySource[],
   values: Written,
-  emoji: string | null,
+  suggested: { emoji?: string | null; title?: string | null } = {},
 ): Promise<void> {
+  const { emoji = null, title = null } = suggested;
   await getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, notebookId))) return;
     const current = await readySources(tx, notebookId);
@@ -245,6 +300,10 @@ async function write(
         // Only over the default: an emoji the user picked stays.
         ...(emoji !== null && {
           emoji: sql`CASE WHEN ${notebook.emoji} = ${schema.DEFAULT_NOTEBOOK_EMOJI} THEN ${emoji} ELSE ${notebook.emoji} END`,
+        }),
+        // Likewise the title: a rename while the model wrote wins.
+        ...(title !== null && {
+          title: sql`CASE WHEN ${notebook.title} = ${schema.DEFAULT_NOTEBOOK_TITLE} THEN ${title} ELSE ${notebook.title} END`,
         }),
         updatedAt: keepUpdatedAt,
       })
@@ -266,14 +325,18 @@ export function createNotebookSummaryJob(
       // A notebook that's gone has none: write() then finds nothing to write to.
       const sources = await readySources(getDb(), notebookId);
       if (sources.length === 0) {
-        await write(
-          notebookId,
-          sources,
-          { summary: null, suggestedQuestions: [], summaryStatus: "none" },
-          null,
-        );
+        await write(notebookId, sources, {
+          summary: null,
+          suggestedQuestions: [],
+          summaryStatus: "none",
+        });
         return;
       }
+      const [current] = await getDb()
+        .select({ title: notebook.title })
+        .from(notebook)
+        .where(eq(notebook.id, notebookId));
+      const askTitle = current?.title === schema.DEFAULT_NOTEBOOK_TITLE;
 
       const boundary = newBoundary();
       const timeout = AbortSignal.timeout(SUMMARIZE_TIMEOUT_MS);
@@ -281,9 +344,9 @@ export function createNotebookSummaryJob(
       try {
         raw = await generate({
           model: "fast",
-          instructions: instructions(boundary),
+          instructions: instructions(boundary, { title: askTitle }),
           prompt: notebookPrompt(sources, boundary),
-          schema: outputSchema,
+          schema: askTitle ? withTitleSchema : outputSchema,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           abortSignal: AbortSignal.any([signal, timeout]),
         });
@@ -305,7 +368,7 @@ export function createNotebookSummaryJob(
           suggestedQuestions: result.questions,
           summaryStatus: "ready",
         },
-        result.emoji,
+        { emoji: result.emoji, title: askTitle ? result.title : null },
       );
     },
 

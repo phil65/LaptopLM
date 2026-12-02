@@ -19,6 +19,7 @@ import { UNAVAILABLE } from "./model-failure";
 import {
   cleanEmoji,
   cleanNotebookSummary,
+  cleanNotebookTitle,
   createNotebookSummaryJob,
   instructions,
   MAX_INPUT_CHARS,
@@ -36,14 +37,23 @@ const ANSWER: Raw = {
   summary: "The notebook covers **plate tectonics** and **subduction zones**.",
   questions: ["What drives plate motion?", "Where do plates sink?", "How fast?"],
   emoji: "🌋",
+  title: "Plate Tectonics",
 };
 
 const boundaryOf = (prompt: string) => /<source-([0-9a-f]{16})>/.exec(prompt)?.[1];
 
-async function setup(emoji?: string) {
+async function setup(emoji?: string, title?: string) {
   const user = await createTestUser();
-  const notebook = await createNotebook(user.id, emoji ? { emoji } : {});
+  const notebook = await createNotebook(user.id, {
+    ...(emoji && { emoji }),
+    ...(title && { title }),
+  });
   return { user, notebook };
+}
+
+// The keys of the schema a call asked the model to fill.
+function schemaKeys(call: Call): string[] {
+  return Object.keys((call.schema as unknown as { shape: object }).shape);
 }
 
 async function addSource(
@@ -164,6 +174,7 @@ describe("the ready path", () => {
       suggestedQuestions: ANSWER.questions,
       summaryStatus: "ready",
       emoji: "🌋",
+      title: "Plate Tectonics",
     });
     // Generated, not changed by the user: the home page's order stays.
     expect(after.updatedAt).toEqual(notebook.updatedAt);
@@ -177,7 +188,59 @@ describe("the ready path", () => {
     // The checkbox only limits search: the summary describes the whole notebook.
     expect(prompt).toContain("About Unselected.");
     expect(prompt).not.toContain("Broken");
-    expect(call!.instructions).toBe(instructions(boundaryOf(prompt)!));
+    expect(call!.instructions).toBe(instructions(boundaryOf(prompt)!, { title: true }));
+  });
+
+  test("a notebook the user named: no title asked for, none written", async () => {
+    const { notebook } = await setup(undefined, "My rocks");
+    await addSource(notebook.id, { title: "Plates" });
+    const { calls, generate } = model();
+    expect(await summarize(notebook.id, generate)).toBe("done");
+    expect((await notebookRow(notebook.id))!.title).toBe("My rocks");
+    expect(schemaKeys(calls[0]!)).not.toContain("title");
+    expect(calls[0]!.instructions).not.toContain("title:");
+  });
+
+  test("the default title is replaced by the cleaned suggestion", async () => {
+    const { notebook } = await setup();
+    await addSource(notebook.id, { title: "Plates" });
+    const { calls, generate } = model({
+      ...ANSWER,
+      title: '  **"Plate Tectonics and Subduction"**\n',
+    });
+    expect(await summarize(notebook.id, generate)).toBe("done");
+    expect(schemaKeys(calls[0]!)).toContain("title");
+    expect(calls[0]!.instructions).toContain("title:");
+    expect((await notebookRow(notebook.id))!.title).toBe(
+      "Plate Tectonics and Subduction",
+    );
+  });
+
+  test("a rename while the model writes wins over the suggestion", async () => {
+    const { notebook } = await setup();
+    await addSource(notebook.id, { title: "Plates" });
+    expect(
+      await summarize(notebook.id, async () => {
+        await getDb()
+          .update(schema.notebook)
+          .set({ title: "Chosen" })
+          .where(eq(schema.notebook.id, notebook.id));
+        return ANSWER;
+      }),
+    ).toBe("done");
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      title: "Chosen",
+      summaryStatus: "ready",
+    });
+  });
+
+  test("no usable suggestion leaves the default title", async () => {
+    const { notebook } = await setup();
+    await addSource(notebook.id, { title: "Plates" });
+    expect(
+      await summarize(notebook.id, model({ ...ANSWER, title: " ** " }).generate),
+    ).toBe("done");
+    expect((await notebookRow(notebook.id))!.title).toBe(schema.DEFAULT_NOTEBOOK_TITLE);
   });
 
   test("the emoji replaces only the default; no emoji, no change", async () => {
@@ -603,6 +666,24 @@ describe("delimiters", () => {
 });
 
 describe("cleaning", () => {
+  test("a title: one line, no Markdown or wrapping quotes, at most 60 at a word", () => {
+    expect(cleanNotebookTitle("Plate Tectonics")).toBe("Plate Tectonics");
+    expect(cleanNotebookTitle("# **Plate** `Tectonics`.")).toBe("Plate Tectonics");
+    expect(cleanNotebookTitle("Title: “Plate Tectonics”")).toBe("Plate Tectonics");
+    expect(cleanNotebookTitle('"Hamlet" and its critics')).toBe(
+      '"Hamlet" and its critics',
+    );
+    expect(cleanNotebookTitle("Line one\nline\u202E two")).toBe("Line one line two");
+    expect(cleanNotebookTitle("C# for beginners")).toBe("C# for beginners");
+    const long = cleanNotebookTitle(`${"Subduction ".repeat(8)}zones`)!;
+    expect(long).toBe("Subduction Subduction Subduction Subduction Subduction");
+    expect(Array.from(cleanNotebookTitle("x".repeat(100))!)).toHaveLength(60);
+    expect(cleanNotebookTitle(" ** ")).toBeNull();
+    expect(cleanNotebookTitle("")).toBeNull();
+    expect(cleanNotebookTitle(undefined)).toBeNull();
+    expect(cleanNotebookTitle("Untitled notebook")).toBeNull();
+  });
+
   test("one emoji, else null", () => {
     expect(cleanEmoji("🌋")).toBe("🌋");
     expect(cleanEmoji(" 🧑‍🔬 ")).toBe("🧑‍🔬");
@@ -629,6 +710,7 @@ describe("cleaning", () => {
       summary: "One **two**. Three.",
       questions: ["Why?", "How?", "What?"],
       emoji: null,
+      title: null,
     });
     const long = cleanNotebookSummary({ ...ANSWER, summary: "a ".repeat(5000) });
     expect(Array.from(long.summary).length).toBe(2000);

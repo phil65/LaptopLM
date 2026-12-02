@@ -5,7 +5,7 @@ import { expect, guestNotebook, test } from "./fixtures";
 // The sources panel through the real server and worker (scripts/e2e.ts runs it with mock
 // models and a docler mock): adding sources, their ingestion as the list polls it, the
 // source view, and the notebook summary in the chat column. The mock models answer
-// "Mock summary", "Mock topics 1", "Mock questions 1" (src/lib/ai/mock.ts).
+// "Mock summary", "Mock topics 1", "Mock questions 1", "Mock title" (src/lib/ai/mock.ts).
 
 // Ingestion runs in the worker: a few seconds for each, polled every 2.
 const INGESTED = { timeout: 30_000 };
@@ -74,6 +74,10 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
   await expect(summary).toContainText("Mock summary", INGESTED);
   const question = chat.getByRole("button", { name: "Mock questions 1" });
   await expect(question).toBeVisible();
+  // The summary named the untitled notebook; the header follows without a reload.
+  await expect(page.getByRole("textbox", { name: "Notebook title" })).toHaveValue(
+    "Mock title",
+  );
   await question.hover();
   await expect(page.getByRole("tooltip")).toContainText("Chat comes next");
 });

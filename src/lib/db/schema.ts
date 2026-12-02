@@ -154,8 +154,10 @@ export const summaryStatus = pgEnum("summary_status", [
   "failed",
 ]);
 
-// A new notebook's emoji; the notebook summary suggests another while it's still this one.
+// A new notebook's emoji and title; the notebook summary suggests others while they're
+// still these.
 export const DEFAULT_NOTEBOOK_EMOJI = "📓";
+export const DEFAULT_NOTEBOOK_TITLE = "Untitled notebook";
 
 export const notebook = pgTable(
   "notebook",
@@ -164,7 +166,7 @@ export const notebook = pgTable(
     ownerId: text("owner_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    title: text("title").notNull().default("Untitled notebook"),
+    title: text("title").notNull().default(DEFAULT_NOTEBOOK_TITLE),
     emoji: text("emoji").notNull().default(DEFAULT_NOTEBOOK_EMOJI),
     // Generated from the ready sources' summaries (the notebook-summary job).
     summary: text("summary"),
