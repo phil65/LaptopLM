@@ -12,9 +12,17 @@ export type ChunkOptions = { targetTokens?: number; overlapTokens?: number };
 
 /**
  * `text` is `cleaned.slice(start, end)`; `page` is the page where the chunk's own text
- * starts (after the overlap it repeats from the chunk before), null without pages.
+ * starts (after the overlap it repeats from the chunk before), `endPage` the one where it
+ * ends (its last character's), both null without pages. A chunk across a page break is
+ * cited as "pp. 21–22" (exploration F5).
  */
-export type Chunk = { text: string; start: number; end: number; page: number | null };
+export type Chunk = {
+  text: string;
+  start: number;
+  end: number;
+  page: number | null;
+  endPage: number | null;
+};
 
 // A span of the text the packer places whole. A heading starts a new chunk; code and tables
 // are never the start of an overlap (half a fence or table would be broken Markdown).
@@ -235,6 +243,8 @@ export function chunk(
       start,
       end,
       page: pageAt(pages, own),
+      // The text is trimmed: its last character is text, not the break after it.
+      endPage: pageAt(pages, end - 1),
     });
   };
 

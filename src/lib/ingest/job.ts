@@ -427,6 +427,8 @@ export function createIngestJob(deps: IngestDeps = {}) {
           endOffset: piece.end,
           page: piece.page,
           pageLabel: labelFor(extraction.pageLabels ?? null, piece.page),
+          endPage: piece.endPage,
+          endPageLabel: labelFor(extraction.pageLabels ?? null, piece.endPage),
         }));
         for (let start = 0; start < rows.length; start += INSERT_BATCH) {
           // oxlint-disable-next-line no-await-in-loop -- one statement after another in the transaction

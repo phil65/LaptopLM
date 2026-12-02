@@ -22,8 +22,21 @@ export const PASSAGES_PER_SEARCH = 8;
 
 export type DisplayPassage = Pick<
   ChatCitation,
-  "n" | "sourceId" | "sourceTitle" | "page" | "pageLabel"
+  "n" | "sourceId" | "sourceTitle" | "page" | "pageLabel" | "endPage" | "endPageLabel"
 >;
+
+// A passage across a page break names its last page too; one of one page stays as it was
+// (no keys: stored citations of one page don't change).
+function withPageEnd<T extends Pick<ChatCitation, "endPage" | "endPageLabel">>(
+  passage: T,
+  hit: Pick<SearchHit, "endPage" | "endPageLabel">,
+): T {
+  if (hit.endPage !== null) {
+    passage.endPage = hit.endPage;
+    passage.endPageLabel = hit.endPageLabel;
+  }
+  return passage;
+}
 
 // ok: searched (maybe without hits); failed: the search itself failed (an embedding
 // outage); limit: not searched, the answer has used its searches.
@@ -129,23 +142,32 @@ export function createSearchSession(options: SearchSessionOptions) {
         if (n === undefined) {
           n = numbers.size + 1;
           numbers.set(hit.chunkId, n);
-          passages.set(n, {
+          passages.set(
+            n,
+            withPageEnd<ChatCitation>(
+              {
+                n,
+                sourceId: hit.sourceId,
+                sourceTitle: hit.title || UNTITLED,
+                page: hit.page,
+                pageLabel: hit.pageLabel,
+                passage: hit.text,
+              },
+              hit,
+            ),
+          );
+          blocks.set(n, passageBlock(n, hit, boundary));
+        }
+        return withPageEnd<DisplayPassage>(
+          {
             n,
             sourceId: hit.sourceId,
             sourceTitle: hit.title || UNTITLED,
             page: hit.page,
             pageLabel: hit.pageLabel,
-            passage: hit.text,
-          });
-          blocks.set(n, passageBlock(n, hit, boundary));
-        }
-        return {
-          n,
-          sourceId: hit.sourceId,
-          sourceTitle: hit.title || UNTITLED,
-          page: hit.page,
-          pageLabel: hit.pageLabel,
-        };
+          },
+          hit,
+        );
       });
       return { status: "ok", count: display.length, passages: display };
     },

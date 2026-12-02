@@ -74,7 +74,13 @@ describe("chunk", () => {
   test("a short text is one chunk without pages", () => {
     const text = "# Title\n\nA short paragraph.\n";
     expect(chunk(text, [])).toEqual([
-      { text: "# Title\n\nA short paragraph.", start: 0, end: 27, page: null },
+      {
+        text: "# Title\n\nA short paragraph.",
+        start: 0,
+        end: 27,
+        page: null,
+        endPage: null,
+      },
     ]);
   });
 
@@ -290,6 +296,12 @@ describe("chunk with pages", () => {
       const first = /^Sentence number (\d+)/.exec(own)?.[1];
       if (first !== undefined)
         expect(Math.floor(Number(first) / 10)).toBe(part.page as number);
+      // And the page its last sentence is on (exploration F5).
+      const last = /Sentence number (\d+)\D*$/.exec(part.text)?.[1];
+      if (last !== undefined) {
+        expect(Math.floor(Number(last) / 10)).toBe(part.endPage as number);
+      }
+      expect(part.endPage!).toBeGreaterThanOrEqual(part.page!);
     }
     expect(new Set(chunks.map((part) => part.page))).toEqual(new Set([1, 2, 3, 4]));
     expectExactOffsets(text, chunks);

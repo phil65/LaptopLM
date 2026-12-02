@@ -133,7 +133,7 @@ function SearchSteps({ steps }: { steps: SearchStep[] }) {
             {step.passages.length > 0 && (
               <ul className="grid grid-cols-1 gap-0.5 text-xs text-muted-foreground">
                 {step.passages.map((passage) => {
-                  const where = pageDisplay(passage.page, passage.pageLabel);
+                  const where = pageDisplay(passage.page, passage.pageLabel, passage);
                   return (
                     <li key={passage.n} className="flex gap-2">
                       <span className="w-5 shrink-0 text-right tabular-nums">

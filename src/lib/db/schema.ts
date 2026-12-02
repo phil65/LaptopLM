@@ -288,6 +288,11 @@ export const chunk = pgTable(
     // the label is the number printed on that page, where the PDF has one.
     page: integer("page"),
     pageLabel: text("page_label"),
+    // The page where the chunk's text ends, and its label: past `page` when the chunk runs
+    // across a page break, cited as "pp. 21–22" (exploration F5). Null without pages, and
+    // for chunks from before it was stored (read as ending on `page`).
+    endPage: integer("end_page"),
+    endPageLabel: text("end_page_label"),
   },
   (table) => [
     // A retry replaces a source's chunks; the constraint makes a duplicate impossible.
@@ -318,6 +323,10 @@ export type ChatCitation = {
   sourceTitle: string;
   page: number | null;
   pageLabel: string | null;
+  // Only when the passage runs onto a later page (exploration F5): older citations, and
+  // those of one page, have none.
+  endPage?: number;
+  endPageLabel?: string | null;
   passage: string;
 };
 

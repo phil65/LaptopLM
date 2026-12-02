@@ -249,16 +249,29 @@ function extend(
   return reached;
 }
 
-/** How a citation names its page: "p. 17 (PDF p. 23)" with a printed label, else "PDF p. 23". */
+/**
+ * How a citation names its page: "p. 17 (PDF p. 23)" with a printed label, else
+ * "PDF p. 23". A passage that runs onto a later page (`end`) names both: "pp. 17–18 (PDF
+ * pp. 23–24)", "PDF pp. 23–24" (exploration F5).
+ */
 export function pageDisplay(
   page: number | null | undefined,
   pageLabel: string | null | undefined,
+  end?: { endPage?: number | null; endPageLabel?: string | null },
 ): string | null {
   const label = pageLabel?.trim() || null;
   if (page == null) return label ? `p. ${label}` : null;
-  return label && label !== String(page)
-    ? `p. ${label} (PDF p. ${page})`
-    : `PDF p. ${page}`;
+  const endPage = end?.endPage;
+  if (endPage == null || endPage <= page) {
+    return label && label !== String(page)
+      ? `p. ${label} (PDF p. ${page})`
+      : `PDF p. ${page}`;
+  }
+  const endLabel = end?.endPageLabel?.trim() || null;
+  const printed = label !== null && endLabel !== null;
+  return printed && (label !== String(page) || endLabel !== String(endPage))
+    ? `pp. ${label}–${endLabel} (PDF pp. ${page}–${endPage})`
+    : `PDF pp. ${page}–${endPage}`;
 }
 
 // The view's text where a passage can be: not the footnote calls (their numbers count in

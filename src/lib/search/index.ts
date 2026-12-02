@@ -27,6 +27,9 @@ export type SearchHit = {
   text: string;
   page: number | null;
   pageLabel: string | null;
+  // Where the chunk ends, when that's a later page than `page` (else null).
+  endPage: number | null;
+  endPageLabel: string | null;
   // The RRF score: higher is better, comparable only within one search.
   score: number;
 };
@@ -206,6 +209,8 @@ export async function searchChunks(
       text: chunk.text,
       page: chunk.page,
       pageLabel: chunk.pageLabel,
+      endPage: chunk.endPage,
+      endPageLabel: chunk.endPageLabel,
     })
     .from(chunk)
     .innerJoin(source, eq(source.id, chunk.sourceId))
@@ -223,7 +228,16 @@ export async function searchChunks(
   return fused
     .flatMap(({ id, score }) => {
       const row = byId.get(id);
-      return row ? [{ ...row, score }] : [];
+      if (!row) return [];
+      const spans = row.page !== null && row.endPage !== null && row.endPage > row.page;
+      return [
+        {
+          ...row,
+          endPage: spans ? row.endPage : null,
+          endPageLabel: spans ? row.endPageLabel : null,
+          score,
+        },
+      ];
     })
     .slice(0, limit);
 }

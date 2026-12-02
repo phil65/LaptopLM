@@ -162,6 +162,8 @@ describe("searchChunks", () => {
       text: TEXTS.cfo,
       page: null,
       pageLabel: null,
+      endPage: null,
+      endPageLabel: null,
       // Last of the 7 searched chunks by vector, first (and only) by full text.
       score: rrf(7, 1),
     });

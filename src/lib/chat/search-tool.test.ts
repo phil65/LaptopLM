@@ -24,6 +24,8 @@ function hit(id: string, overrides: Partial<SearchHit> = {}): SearchHit {
     text: `Text of ${id}.`,
     page: null,
     pageLabel: null,
+    endPage: null,
+    endPageLabel: null,
     score: 1,
     ...overrides,
   };
@@ -105,6 +107,27 @@ describe("the search tool", () => {
       ],
     });
     expect(JSON.stringify(output)).not.toContain("Text of");
+  });
+
+  test("a passage across a page break names its last page too (exploration F5)", async () => {
+    const tool = session(async () => [
+      hit("a", { page: 29, pageLabel: "21", endPage: 30, endPageLabel: "22" }),
+    ]);
+    const output = await tool.run("revenue");
+    expect(output.passages).toEqual([
+      {
+        n: 1,
+        sourceId: "source-a",
+        sourceTitle: "Title a",
+        page: 29,
+        pageLabel: "21",
+        endPage: 30,
+        endPageLabel: "22",
+      },
+    ]);
+    expect([...tool.passages.values()]).toEqual([
+      expect.objectContaining({ n: 1, page: 29, endPage: 30, endPageLabel: "22" }),
+    ]);
   });
 
   test("the model gets the contract's text: the numbers, then the delimited passages", async () => {

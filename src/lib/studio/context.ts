@@ -70,7 +70,11 @@ type BlockFields = {
 // passageBlock takes a search hit but reads only the header fields and the text.
 // TODO: once the chat's code settles, narrow passageBlock's parameter to those fields.
 function block(n: number, fields: BlockFields, boundary: string): string {
-  return passageBlock(n, { ...fields, chunkId: "", score: 0 }, boundary);
+  return passageBlock(
+    n,
+    { ...fields, chunkId: "", score: 0, endPage: null, endPageLabel: null },
+    boundary,
+  );
 }
 
 const BLOCK_SEPARATOR = "\n\n";

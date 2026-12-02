@@ -61,7 +61,7 @@ const answerComponents: Components = {
 
 export function CitationChip({ citation }: { citation: ChipCitation }) {
   const { n, sourceId, sourceTitle, page, pageLabel, passage } = citation;
-  const where = pageDisplay(page, pageLabel);
+  const where = pageDisplay(page, pageLabel, citation);
   const [open, setOpen] = useState(false);
   // Clicked, the card stays closed until the pointer leaves: the card's open delay may
   // still be running from the pointer's arrival (review 2.5 #5).
