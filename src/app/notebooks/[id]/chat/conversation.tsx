@@ -19,8 +19,8 @@ import { pageDisplay } from "../sources/passage";
 import { useWorkspace } from "../sources/workspace";
 import { AnswerMarkdown } from "./answer-markdown";
 import {
+  canSave,
   chipCitations,
-  isFinished,
   messageText,
   searchSteps,
   type ChatUIMessage,
@@ -50,9 +50,8 @@ export function Answer({
   writing: boolean;
 }) {
   const citations = useMemo(() => chipCitations(message), [message]);
-  const steps = useMemo(() => searchSteps(message), [message]);
+  const steps = useMemo(() => searchSteps(message, { writing }), [message, writing]);
   const text = messageText(message);
-  const finished = isFinished(message);
   return (
     <article
       aria-label="Answer"
@@ -66,7 +65,7 @@ export function Answer({
         </AnswerMarkdown>
       )}
       {writing && text.trim() === "" && <Waiting label="Writing the answer…" />}
-      {finished && text.trim() !== "" && <AnswerActions messageId={message.id} />}
+      {canSave(message, { writing }) && <AnswerActions messageId={message.id} />}
     </article>
   );
 }
@@ -83,6 +82,7 @@ export function Waiting({ label }: { label: string }) {
 function stepLabel(step: SearchStep): string {
   if (step.state === "running") return "searching…";
   if (step.state === "failed") return "not searched";
+  if (step.state === "stopped") return "stopped";
   return step.count === 1 ? "1 passage" : `${step.count} passages`;
 }
 

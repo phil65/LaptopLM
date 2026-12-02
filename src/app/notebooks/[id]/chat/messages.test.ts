@@ -3,7 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { APICallError } from "ai";
 
 import {
+  beforeNewQuestion,
   BUSY_TEXT,
+  canSave,
   chatErrorText,
   chatRequestBody,
   chipCitations,
@@ -104,8 +106,18 @@ describe("chips", () => {
 });
 
 describe("search steps", () => {
+  test("a search the answer stopped or failed in isn't running any more (review 2.5 #4)", () => {
+    expect(searchSteps(streaming(), { writing: false }).at(-1)).toEqual({
+      id: "t3",
+      query: "mantle",
+      state: "stopped",
+      count: null,
+      passages: [],
+    });
+  });
+
   test("running, done with its count, and not searched", () => {
-    expect(searchSteps(streaming())).toEqual([
+    expect(searchSteps(streaming(), { writing: true })).toEqual([
       {
         id: "t1",
         query: "plates",
@@ -161,5 +173,45 @@ describe("error text", () => {
       "Something went wrong. Try again.",
     );
     expect(chatErrorText(undefined)).toBe("Something went wrong. Try again.");
+  });
+});
+
+function finished(): ChatUIMessage {
+  const message = streaming();
+  message.parts.push({ type: "data-citations", data: [] });
+  return message;
+}
+
+describe("save to note", () => {
+  test("only once the answer is stored: finished and no longer streaming (review 2.5 #8)", () => {
+    // The citations arrive before the answer is stored; the stream ends after.
+    expect(canSave(finished(), { writing: true })).toBe(false);
+    expect(canSave(finished(), { writing: false })).toBe(true);
+    expect(canSave(streaming(), { writing: false })).toBe(false);
+    const empty = finished();
+    empty.parts = empty.parts.filter((part) => part.type !== "text");
+    expect(canSave(empty, { writing: false })).toBe(false);
+  });
+});
+
+describe("a new question after a failed one (review 2.5 #7)", () => {
+  const q1 = question("q1", "First?");
+
+  test("a half-written answer goes (it wasn't stored)", () => {
+    expect(
+      beforeNewQuestion([q1, streaming()], new Error("The answer took too long.")),
+    ).toEqual([q1]);
+  });
+
+  test("a question the route refused goes too (it wasn't stored)", () => {
+    const body = JSON.stringify({ error: "busy", message: "x" });
+    expect(beforeNewQuestion([q1], apiError(409, body))).toEqual([]);
+    expect(beforeNewQuestion([q1], apiError(400, body))).toEqual([]);
+  });
+
+  test("a question that may have been stored stays", () => {
+    expect(beforeNewQuestion([q1], apiError(500, ""))).toEqual([q1]);
+    expect(beforeNewQuestion([q1], new TypeError("Failed to fetch"))).toEqual([q1]);
+    expect(beforeNewQuestion([q1], undefined)).toEqual([q1]);
   });
 });

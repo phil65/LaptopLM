@@ -1,12 +1,16 @@
 "use client";
 
-// First: before the AI SDK creates its schemas (src/lib/zod-jitless.ts says why).
-import "@/lib/zod-jitless";
-
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { CornerDownRight, LoaderCircle, MessageSquare, Trash2 } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import { clearChatAction } from "@/app/actions/chat";
@@ -24,12 +28,14 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { callAction } from "@/lib/call-action";
 
+import { setChatDraft } from "./chat-draft";
+import { onAsk } from "./chat/ask";
 import { ChatInput } from "./chat/chat-input";
 import { Answer, AnswerError, Question, Waiting } from "./chat/conversation";
 import {
+  beforeNewQuestion,
   chatErrorText,
   chatRequestBody,
-  isFinished,
   type ChatUIMessage,
 } from "./chat/messages";
 import { isPending, type PanelData } from "./sources/data";
@@ -79,13 +85,21 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
       }),
     [notebookId],
   );
-  const { messages, status, error, sendMessage, regenerate, stop, setMessages } =
-    useChat<ChatUIMessage>({
-      id: notebookId,
-      messages: initialMessages,
-      transport,
-      throttle: 50,
-    });
+  const {
+    messages,
+    status,
+    error,
+    sendMessage,
+    regenerate,
+    stop,
+    setMessages,
+    clearError,
+  } = useChat<ChatUIMessage>({
+    id: notebookId,
+    messages: initialMessages,
+    transport,
+    throttle: 50,
+  });
   const busy = status === "submitted" || status === "streaming";
   const count = readyCount(data);
   const hint = blockedHint(data, count);
@@ -98,20 +112,35 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- not read: after each change of the conversation, it scrolls to the end
   }, [messages, status]);
 
+  // A question on its way before useChat's status says so: a second click in the same
+  // moment (a double click on a suggestion) would send it twice (review 2.5 #7).
+  const sending = useRef(false);
+  useEffect(() => {
+    if (!busy) sending.current = false;
+  }, [busy]);
+
   function send(text: string): boolean {
     const question = text.trim();
-    if (question === "" || busy || hint !== null) return false;
-    // An answer that failed half-way wasn't stored: a new question replaces it here too.
-    if (status === "error") {
-      setMessages((list) => {
-        const last = list.at(-1);
-        return last?.role === "assistant" && !isFinished(last) ? list.slice(0, -1) : list;
-      });
-    }
+    if (question === "" || busy || sending.current || hint !== null) return false;
+    // After a failed answer: what wasn't stored goes, as a reload would show it.
+    if (status === "error") setMessages((list) => beforeNewQuestion(list, error));
+    sending.current = true;
     pinned.current = true;
     void sendMessage({ text: question });
     return true;
   }
+
+  // Asked from elsewhere on the page (./chat/ask.ts): sent, or when it can't be yet (an
+  // answer is being written, nothing is ticked) left in the input.
+  const asked = useEffectEvent((question: string) => {
+    if (send(question)) return;
+    try {
+      setChatDraft(notebookId, question);
+    } catch {
+      // Storage refused it: the question is lost, as a failed paste would be.
+    }
+  });
+  useEffect(() => onAsk(asked), []);
 
   const last = messages.at(-1);
   const thinking = status === "submitted" && last?.role !== "assistant";
@@ -127,7 +156,10 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
           <ClearChat
             notebookId={notebookId}
             disabled={busy}
-            onCleared={() => setMessages([])}
+            onCleared={() => {
+              setMessages([]);
+              clearError();
+            }}
           />
         )}
       </div>
@@ -145,6 +177,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
             status={notebook.summaryStatus}
             summary={notebook.summary}
             hasSources={data.sources.length > 0}
+            hasNotes={data.notes.length > 0}
             reading={data.sources.some((source) => isPending(source.status))}
           />
           {messages.length === 0 &&
@@ -153,7 +186,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
               <SuggestedQuestions
                 questions={notebook.suggestedQuestions}
                 disabled={busy || hint !== null}
-                onAsk={send}
+                onPick={send}
               />
             )}
           {messages.length > 0 && (
@@ -229,7 +262,9 @@ function ClearChat({
         <Trash2 aria-hidden />
         Clear chat
       </Button>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      {/* Open until the clear is done: closed early, a question sent meanwhile would be
+          wiped when it ends (review 2.5 #9). */}
+      <AlertDialog open={open} onOpenChange={(next) => setOpen(next || clearing)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Clear the chat?</AlertDialogTitle>
@@ -239,7 +274,7 @@ function ClearChat({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={clearing}>Cancel</AlertDialogCancel>
             <Button variant="destructive" disabled={clearing} onClick={confirm}>
               {clearing ? "Clearing…" : "Clear chat"}
             </Button>
@@ -254,11 +289,13 @@ function Summary({
   status,
   summary,
   hasSources,
+  hasNotes,
   reading,
 }: {
   status: "none" | "pending" | "ready" | "failed";
   summary: string | null;
   hasSources: boolean;
+  hasNotes: boolean;
   reading: boolean;
 }) {
   const { openAdd } = useWorkspace();
@@ -311,6 +348,15 @@ function Summary({
       </p>
     );
   }
+  // Notes count as sources once they're indexed; the summary is of the sources.
+  if (hasNotes) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Ask about your notes below. Add sources for a summary of the notebook and
+        questions to ask.
+      </p>
+    );
+  }
   return (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
       <MessageSquare className="size-8 text-muted-foreground" strokeWidth={1.5} />
@@ -329,11 +375,11 @@ function Summary({
 function SuggestedQuestions({
   questions,
   disabled,
-  onAsk,
+  onPick,
 }: {
   questions: string[];
   disabled: boolean;
-  onAsk: (question: string) => boolean;
+  onPick: (question: string) => boolean;
 }) {
   return (
     <section aria-label="Suggested questions" className="grid gap-2">
@@ -346,7 +392,7 @@ function SuggestedQuestions({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => onAsk(question)}
+              onClick={() => onPick(question)}
               className="flex w-full items-start gap-2 rounded-2xl border bg-background p-3 text-left text-sm transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             >
               <CornerDownRight

@@ -75,17 +75,19 @@ export function chipCitations(message: ChatUIMessage): Map<number, ChipCitation>
 export type SearchStep = {
   id: string;
   query: string;
-  state: "running" | "done" | "failed";
+  // stopped: the answer ended (Stop, an error) while it was searching.
+  state: "running" | "done" | "failed" | "stopped";
   // Passages found; null while running or when it didn't search.
   count: number | null;
   passages: Omit<ChipCitation, "passage">[];
 };
 
-function searchStep(part: SearchPart): SearchStep {
+function searchStep(part: SearchPart, writing: boolean): SearchStep {
   const query = typeof part.input?.query === "string" ? part.input.query : "";
   const base = { id: part.toolCallId, query, count: null, passages: [] };
   if (part.state === "input-streaming" || part.state === "input-available") {
-    return { ...base, state: "running" };
+    // Its result can't come any more once the answer isn't being written.
+    return { ...base, state: writing ? "running" : "stopped" };
   }
   if (part.state === "output-available" && part.output.status === "ok") {
     return {
@@ -98,11 +100,51 @@ function searchStep(part: SearchPart): SearchStep {
   return { ...base, state: "failed" };
 }
 
-/** The answer's searches, in order. */
-export function searchSteps(message: ChatUIMessage): SearchStep[] {
+/** The answer's searches, in order. `writing`: the answer is still streaming. */
+export function searchSteps(
+  message: ChatUIMessage,
+  { writing }: { writing: boolean },
+): SearchStep[] {
   return message.parts.flatMap((part) =>
-    part.type === "tool-search_sources" ? [searchStep(part)] : [],
+    part.type === "tool-search_sources" ? [searchStep(part, writing)] : [],
   );
+}
+
+/**
+ * Whether "Save to note" can be offered: the answer is finished and its stream has ended.
+ * Its citations arrive before the server stores it (src/lib/chat/answer.ts), the end of
+ * the stream after: saved in between, it wouldn't be found yet.
+ */
+export function canSave(
+  message: ChatUIMessage,
+  { writing }: { writing: boolean },
+): boolean {
+  return !writing && isFinished(message) && messageText(message).trim() !== "";
+}
+
+// HTTP refusals the route gives before it stores the question (src/lib/chat/answer.ts:
+// the notebook, the body, the lock are checked first; a question it can't store rolls
+// back). A 5xx or a lost connection may come after it was stored.
+const REFUSED = new Set([400, 404, 409, 413]);
+
+/**
+ * The conversation as a new question finds it after a failed one: an answer that failed
+ * half-way wasn't stored, nor was a question the route refused; both go, so the chat
+ * shows what a reload would. A question that may have been stored stays.
+ */
+export function beforeNewQuestion(
+  messages: readonly ChatUIMessage[],
+  error: Error | undefined,
+): ChatUIMessage[] {
+  const list = [...messages];
+  const last = list.at(-1);
+  if (last?.role === "assistant" && !isFinished(last)) {
+    list.pop();
+    return list;
+  }
+  const refused = APICallError.isInstance(error) && REFUSED.has(error.statusCode ?? 0);
+  if (last?.role === "user" && refused) list.pop();
+  return list;
 }
 
 export const BUSY_TEXT = "An answer is already being written.";

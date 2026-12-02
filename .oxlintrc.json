@@ -85,12 +85,8 @@
 
     // The JSX transform is "react-jsx" (tsconfig.json): no React import needed.
     "react/react-in-jsx-scope": "off",
-    // Imports for their side effects only: stylesheets, the server-only marker, and Zod's
-    // jitless switch (src/lib/zod-jitless.ts: it must run before other modules load).
-    "import/no-unassigned-import": [
-      "error",
-      { "allow": ["**/*.css", "server-only", "@/lib/zod-jitless"] }
-    ],
+    // Imports for their side effects only: stylesheets and the server-only marker.
+    "import/no-unassigned-import": ["error", { "allow": ["**/*.css", "server-only"] }],
     // With verbatimModuleSyntax, `import { type A }` keeps a runtime import of the module;
     // `import type { A }` doesn't (matters for server-only modules in client components).
     "typescript/no-import-type-side-effects": "error",

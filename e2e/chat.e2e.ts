@@ -91,6 +91,12 @@ test("a question is answered with a cited passage that opens its source; saved, 
   await expect(card).toContainText(TEXT);
   await chip.click();
   await expect(card).toBeHidden();
+  // A click right after the pointer arrives, before the card's delay: it stays closed
+  // (review 2.5 #5).
+  await page.mouse.move(0, 0);
+  await chip.click();
+  await page.waitForTimeout(500);
+  await expect(card).toBeHidden();
   const view = sources.getByRole("article", { name: "Plate tectonics" });
   await expect(view.getByRole("heading", { name: "Plate tectonics" })).toBeVisible();
   await expect.poll(() => highlighted(page)).toBe(TEXT);
@@ -125,7 +131,9 @@ test("a question is answered with a cited passage that opens its source; saved, 
   await expect(questions).toHaveCount(0);
 });
 
-test("a suggested question is sent as it is", async ({ page }) => {
+test("a suggested question, or one asked from elsewhere on the page, is sent", async ({
+  page,
+}) => {
   await guestNotebook(page);
   const { chat, questions, answers } = panels(page);
   await addTextSource(page, "Plate tectonics", TEXT);
@@ -138,6 +146,15 @@ test("a suggested question is sent as it is", async ({ page }) => {
   await expect(answers.first()).toContainText("The sources answer this", ANSWERED);
   // The suggestions are for an empty chat.
   await expect(suggested).toBeHidden();
+
+  // Asked from elsewhere on the page (a studio viewer): sent as if typed.
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("laptoplm:ask", { detail: { question: "What do ridges do?" } }),
+    ),
+  );
+  await expect(questions).toHaveText(["Mock questions 1", "What do ridges do?"]);
+  await expect(answers.nth(1)).toContainText("The sources answer this", ANSWERED);
 });
 
 test("after a refused or failed request, Try again answers the question once", async ({
@@ -184,4 +201,27 @@ test("after a refused or failed request, Try again answers the question once", a
   await page.reload();
   await expect(questions).toHaveText(["How fast do plates move?"]);
   await expect(answers).toHaveCount(1);
+});
+
+test.describe("on a touch screen", () => {
+  // A phone: on a desktop with touch, Chromium still clicks after a cancelled touchstart.
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 915 } });
+
+  test("a tap on a chip opens the source at the passage (review 2.5 #2)", async ({
+    page,
+  }) => {
+    await guestNotebook(page);
+    const { sources, input, answers } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    await input.fill("How fast do plates move?");
+    await input.press("Enter");
+    const answer = answers.first();
+    await expect(answer.getByRole("button", { name: "Save to note" })).toBeVisible(
+      ANSWERED,
+    );
+    await answer.getByRole("button", { name: "Citation 1: Plate tectonics" }).tap();
+    const view = sources.getByRole("article", { name: "Plate tectonics" });
+    await expect(view.getByRole("heading", { name: "Plate tectonics" })).toBeVisible();
+    await expect.poll(() => highlighted(page)).toBe(TEXT);
+  });
 });

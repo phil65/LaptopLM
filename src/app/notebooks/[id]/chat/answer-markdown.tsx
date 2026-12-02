@@ -1,6 +1,14 @@
 "use client";
 
-import { createContext, use, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -54,8 +62,16 @@ export function CitationChip({ citation }: { citation: ChipCitation }) {
   const { n, sourceId, sourceTitle, page, pageLabel, passage } = citation;
   const where = pageDisplay(page, pageLabel);
   const [open, setOpen] = useState(false);
+  // Clicked, the card stays closed until the pointer leaves: the card's open delay may
+  // still be running from the pointer's arrival (review 2.5 #5).
+  const clicked = useRef(false);
   return (
-    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={100}>
+    <HoverCard
+      open={open}
+      onOpenChange={(next) => setOpen(next && !clicked.current)}
+      openDelay={150}
+      closeDelay={100}
+    >
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -69,11 +85,15 @@ export function CitationChip({ citation }: { citation: ChipCitation }) {
           // A click doesn't focus the chip: a focus opens the card after its delay,
           // which would bring it back right after the click closed it.
           onMouseDown={(event) => event.preventDefault()}
+          onPointerLeave={() => {
+            clicked.current = false;
+          }}
           onClick={() => {
             // While the answer streams the passage isn't known yet; it comes with the
             // answer's citations.
             if (passage === null) return;
             // The source shows the passage now; the card would cover the answer.
+            clicked.current = true;
             setOpen(false);
             openSourceAt({ sourceId, passage, page, pageLabel });
           }}
