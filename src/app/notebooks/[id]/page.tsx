@@ -1,4 +1,4 @@
-import { ArrowLeft, Sparkles } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -12,11 +12,13 @@ import { loadChat } from "@/lib/chat/queries";
 import { limitsEnv } from "@/lib/env";
 import { NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import { sourcesPanel } from "@/lib/sources/queries";
+import { listStudioOutputs } from "@/lib/studio-outputs/queries";
 
 import { ChatPanel } from "./chat-panel";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
 import { SourcesPanel } from "./sources/sources-panel";
 import { NotebookWorkspace } from "./sources/workspace";
+import { StudioPanel } from "./studio/studio-panel";
 
 export const metadata: Metadata = { title: "Notebook · LaptopLM" };
 
@@ -33,6 +35,7 @@ export default function NotebookPage({ params }: Props) {
           header={<HeaderSkeleton />}
           sources={<PanelSkeleton title="Sources" />}
           chat={<PanelSkeleton title="Chat" />}
+          studio={<PanelSkeleton title="Studio" />}
         />
       }
     >
@@ -46,9 +49,13 @@ async function LoadedWorkspace({ params }: Props) {
   const user = await requireUser();
   let notebook;
   let panel;
+  let outputs;
   try {
     notebook = await requireNotebook(user.id, id);
-    panel = await sourcesPanel(user.id, notebook.id);
+    [panel, outputs] = await Promise.all([
+      sourcesPanel(user.id, notebook.id),
+      listStudioOutputs(user.id, notebook.id),
+    ]);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
@@ -77,6 +84,7 @@ async function LoadedWorkspace({ params }: Props) {
             <LoadedChat userId={user.id} notebookId={notebook.id} />
           </Suspense>
         }
+        studio={<StudioPanel initial={outputs} />}
       />
     </NotebookWorkspace>
   );
@@ -103,10 +111,12 @@ function Workspace({
   header,
   sources,
   chat,
+  studio,
 }: {
   header: ReactNode;
   sources: ReactNode;
   chat: ReactNode;
+  studio: ReactNode;
 }) {
   return (
     <div className="flex flex-1 flex-col lg:h-dvh lg:min-h-0 lg:flex-none">
@@ -121,16 +131,7 @@ function Workspace({
       <main className="grid flex-1 gap-3 px-3 pb-3 sm:px-4 sm:pb-4 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         {sources}
         {chat}
-        <section
-          aria-label="Studio"
-          className="flex min-h-64 min-w-0 flex-col rounded-3xl border bg-card"
-        >
-          <h2 className="border-b px-5 py-3 text-sm font-medium">Studio</h2>
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-            <Sparkles className="size-8 text-muted-foreground" strokeWidth={1.5} />
-            <p className="text-sm text-muted-foreground">Studio outputs appear here</p>
-          </div>
-        </section>
+        {studio}
       </main>
     </div>
   );

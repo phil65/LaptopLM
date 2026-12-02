@@ -102,6 +102,8 @@ export const schemas = {
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(20),
     MAX_URLS_PER_ADD: z.coerce.number().int().positive().default(10),
     MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(50),
+    // Studio outputs queued or running at once, per user (src/lib/studio-outputs).
+    MAX_ACTIVE_STUDIO_OUTPUTS: z.coerce.number().int().positive().default(20),
   }),
 };
 

@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
 import { cleanText } from "@/lib/ingest/extract/meta";
-import { enqueue } from "@/lib/jobs/queue";
+import { enqueue, type Tx } from "@/lib/jobs/queue";
 import { lockNotebook, NotFoundError, requireNotebook } from "@/lib/notebooks/access";
 import * as defaultStorage from "@/lib/storage";
 import type { Storage } from "@/lib/storage";
@@ -32,6 +32,7 @@ export const MAX_ACTIVE_OUTPUTS_PER_USER = 20;
 // One retry for a transient failure: an attempt starts over, and each costs model calls.
 export const STUDIO_MAX_ATTEMPTS = 2;
 const ACTIVE: schema.StudioOutput["status"][] = ["queued", "running"];
+const SETTLED: schema.StudioOutput["status"][] = ["ready", "failed"];
 const MAX_TITLE = 200;
 const MAX_STEP = 100;
 
@@ -114,6 +115,20 @@ async function requireOutput(userId: string, id: string): Promise<schema.StudioO
 
 export type StudioOutputLimits = { maxActive?: number };
 
+// The cap is per user, over all their notebooks: creates (and retries) in two notebooks
+// at once take turns here (after the notebook's lock, which nothing takes after this one).
+async function checkCap(tx: Tx, userId: string, maxActive: number): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`studio-output-cap:${userId}`}, 0))`,
+  );
+  const [active] = await tx
+    .select({ count: count() })
+    .from(studioOutput)
+    .innerJoin(notebook, eq(notebook.id, studioOutput.notebookId))
+    .where(and(eq(notebook.ownerId, userId), inArray(studioOutput.status, ACTIVE)));
+  if ((active?.count ?? 0) >= maxActive) throw new StudioOutputLimitError(maxActive);
+}
+
 /**
  * A new output of the notebook, queued with its job (`studio-<type>`, payload
  * `{ outputId }`). Throws ZodError for invalid options, NotFoundError for a notebook that
@@ -130,17 +145,7 @@ export async function createStudioOutput(
   const owned = await requireNotebook(userId, notebookId);
   return getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, owned.id, userId))) throw new NotFoundError();
-    // The cap is per user, over all their notebooks: creates in two notebooks at once
-    // take turns here (after the notebook's lock, which nothing takes after this one).
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`studio-output-cap:${userId}`}, 0))`,
-    );
-    const [active] = await tx
-      .select({ count: count() })
-      .from(studioOutput)
-      .innerJoin(notebook, eq(notebook.id, studioOutput.notebookId))
-      .where(and(eq(notebook.ownerId, userId), inArray(studioOutput.status, ACTIVE)));
-    if ((active?.count ?? 0) >= maxActive) throw new StudioOutputLimitError(maxActive);
+    await checkCap(tx, userId, maxActive);
     // What the studio context (src/lib/studio/context.ts) reads: the ticked ready sources.
     const sources = await tx
       .select({ id: source.id })
@@ -193,11 +198,82 @@ export async function listStudioOutputs(
   });
 }
 
+function listEntry(row: schema.StudioOutput): StudioOutputListEntry {
+  const { content: _, files, ...rest } = row;
+  return Object.assign(rest, { files: filesView(row.id, files) });
+}
+
 export async function getStudioOutput(
   userId: string,
   id: string,
 ): Promise<StudioOutputView> {
   return toView(await requireOutput(userId, id));
+}
+
+/**
+ * A new title, from the user (made one line and cut). Only a settled output: a running
+ * job writes the model's title when it finishes, which would undo the user's.
+ */
+export async function renameStudioOutput(
+  userId: string,
+  id: string,
+  title: string,
+): Promise<StudioOutputListEntry> {
+  const existing = await requireOutput(userId, id);
+  const clean = cleanText(title, MAX_TITLE);
+  if (!clean) throw new StudioOutputError("Give it a title.");
+  const [row] = await getDb()
+    .update(studioOutput)
+    .set({ title: clean })
+    .where(and(eq(studioOutput.id, existing.id), inArray(studioOutput.status, SETTLED)))
+    .returning();
+  if (row) return listEntry(row);
+  // Gone meanwhile, or (still) queued or running.
+  const [current] = await getDb()
+    .select({ id: studioOutput.id })
+    .from(studioOutput)
+    .where(eq(studioOutput.id, existing.id));
+  if (!current) throw new StudioOutputNotFoundError();
+  throw new StudioOutputError("It can be renamed once it's done.");
+}
+
+/**
+ * A failed output, queued again with a new job (its options and sources as before),
+ * within the same cap as new ones. Throws StudioOutputError for one that isn't failed.
+ */
+export async function retryStudioOutput(
+  userId: string,
+  id: string,
+  limits: StudioOutputLimits = {},
+): Promise<StudioOutputListEntry> {
+  const maxActive = limits.maxActive ?? MAX_ACTIVE_OUTPUTS_PER_USER;
+  const existing = await requireOutput(userId, id);
+  return getDb().transaction(async (tx) => {
+    if (!(await lockNotebook(tx, existing.notebookId, userId))) {
+      throw new StudioOutputNotFoundError();
+    }
+    await checkCap(tx, userId, maxActive);
+    const [row] = await tx
+      .update(studioOutput)
+      .set({ status: "queued", progress: null, error: null })
+      .where(and(eq(studioOutput.id, existing.id), eq(studioOutput.status, "failed")))
+      .returning();
+    if (!row) {
+      const [current] = await tx
+        .select({ id: studioOutput.id })
+        .from(studioOutput)
+        .where(eq(studioOutput.id, existing.id));
+      if (!current) throw new StudioOutputNotFoundError();
+      throw new StudioOutputError("Only a failed output can be tried again.");
+    }
+    // The dedupe key only covers queued jobs: the failed one doesn't take this request.
+    await enqueue(
+      studioJobType(row.type),
+      { outputId: row.id },
+      { tx, dedupeKey: `studio-output:${row.id}`, maxAttempts: STUDIO_MAX_ATTEMPTS },
+    );
+    return listEntry(row);
+  });
 }
 
 /**

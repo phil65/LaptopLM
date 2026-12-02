@@ -25,6 +25,8 @@ import {
   finishOutput,
   getStudioOutput,
   listStudioOutputs,
+  renameStudioOutput,
+  retryStudioOutput,
   setProgress,
   startOutput,
   STUDIO_MAX_ATTEMPTS,
@@ -410,5 +412,109 @@ describe("transitions", () => {
     const output = await created();
     await finishOutput(output.id, { content: {}, title: " \n " });
     expect((await outputRow(output.id))!.title).toBe(output.title);
+  });
+});
+
+describe("renaming", () => {
+  test("a settled output gets the user's title, on one line", async () => {
+    const { user, notebook } = await setup();
+    const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await finishOutput(output.id, { content: {} });
+    const renamed = await renameStudioOutput(user.id, output.id, "  Plate\nquiz  ");
+    expect(renamed).toMatchObject({ id: output.id, title: "Plate quiz" });
+    expect("content" in renamed).toBe(false);
+    expect((await outputRow(output.id))?.title).toBe("Plate quiz");
+    // Failed ones too.
+    const failed = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await failOutput(failed.id, "No");
+    expect((await renameStudioOutput(user.id, failed.id, "Second")).title).toBe("Second");
+  });
+
+  test("not while queued or running (its job names it), nor blank", async () => {
+    const { user, notebook } = await setup();
+    const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await expect(renameStudioOutput(user.id, output.id, "Mine")).rejects.toBeInstanceOf(
+      StudioOutputError,
+    );
+    await startOutput(output.id);
+    await expect(renameStudioOutput(user.id, output.id, "Mine")).rejects.toBeInstanceOf(
+      StudioOutputError,
+    );
+    await finishOutput(output.id, { content: {} });
+    await expect(renameStudioOutput(user.id, output.id, " \t ")).rejects.toBeInstanceOf(
+      StudioOutputError,
+    );
+    expect((await outputRow(output.id))?.title).toBe("Quiz");
+  });
+
+  test("another user's output: not found, and it keeps its title", async () => {
+    const { user, notebook } = await setup();
+    const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await finishOutput(output.id, { content: {} });
+    const other = await createTestUser();
+    await expect(
+      renameStudioOutput(other.id, output.id, "Theirs"),
+    ).rejects.toBeInstanceOf(StudioOutputNotFoundError);
+    expect((await outputRow(output.id))?.title).toBe("Quiz");
+  });
+});
+
+// As the worker leaves it: the job failed for good, then its onFailed failed the output.
+async function failedOutput() {
+  const { user, notebook } = await setup();
+  const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+  await getDb()
+    .update(schema.job)
+    .set({ status: "failed" })
+    .where(eq(schema.job.dedupeKey, `studio-output:${output.id}`));
+  await failOutput(output.id, "The model was busy");
+  return { user, notebook, output };
+}
+
+describe("retrying", () => {
+  test("a failed output is queued again with a new job", async () => {
+    const { user, output } = await failedOutput();
+    const retried = await retryStudioOutput(user.id, output.id);
+    expect(retried).toMatchObject({ status: "queued", error: null, progress: null });
+    const jobs = await jobsOf(output.id);
+    expect(jobs.map((row) => row.status).toSorted()).toEqual(["failed", "queued"]);
+    expect(jobs.find((row) => row.status === "queued")).toMatchObject({
+      type: "studio-quiz",
+      dedupeKey: `studio-output:${output.id}`,
+      maxAttempts: STUDIO_MAX_ATTEMPTS,
+    });
+  });
+
+  test("only a failed one: queued, running and ready ones stay", async () => {
+    const { user, notebook } = await setup();
+    const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await expect(retryStudioOutput(user.id, output.id)).rejects.toBeInstanceOf(
+      StudioOutputError,
+    );
+    await finishOutput(output.id, { content: { ok: true } });
+    await expect(retryStudioOutput(user.id, output.id)).rejects.toBeInstanceOf(
+      StudioOutputError,
+    );
+    expect(await outputRow(output.id)).toMatchObject({ status: "ready" });
+    expect(await jobsOf(output.id)).toHaveLength(1);
+  });
+
+  test("within the cap on outputs in progress", async () => {
+    const { user, notebook, output } = await failedOutput();
+    await createStudioOutput(user.id, notebook.id, QUIZ);
+    await expect(
+      retryStudioOutput(user.id, output.id, { maxActive: 1 }),
+    ).rejects.toBeInstanceOf(StudioOutputLimitError);
+    expect(await outputRow(output.id)).toMatchObject({ status: "failed" });
+  });
+
+  test("another user's output: not found, and it stays failed", async () => {
+    const { output } = await failedOutput();
+    const other = await createTestUser();
+    await expect(retryStudioOutput(other.id, output.id)).rejects.toBeInstanceOf(
+      StudioOutputNotFoundError,
+    );
+    expect(await outputRow(output.id)).toMatchObject({ status: "failed" });
+    expect(await jobsOf(output.id)).toHaveLength(1);
   });
 });

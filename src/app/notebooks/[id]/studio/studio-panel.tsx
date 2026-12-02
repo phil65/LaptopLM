@@ -1,0 +1,372 @@
+"use client";
+
+import { CircleAlert, LoaderCircle, WandSparkles, X } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import useSWR from "swr";
+
+import type {
+  CreateStudioOutputInput,
+  StudioOutputOptions,
+  StudioOutputType,
+} from "@/lib/studio-outputs/options";
+
+import { retryLoad, selectionSummary } from "../sources/data";
+import { useWorkspace } from "../sources/workspace";
+import { CustomizeDialog, type SubmitResult } from "./customize-dialog";
+import {
+  createOutput,
+  deleteOutput,
+  fetchOutputs,
+  isActive,
+  outputsInterval,
+  outputsKey,
+  renameOutput,
+  retryOutput,
+  StudioRequestError,
+  withEntry,
+  type StudioOutputListEntry,
+} from "./data";
+import { startsWithDefaults } from "./option-fields";
+import { OutputList } from "./output-list";
+import type { TileKind } from "./output-types";
+import { OutputView } from "./output-view";
+import { ReportDialog } from "./report-dialog";
+import {
+  REPORT_LABELS,
+  runReport,
+  type ReportInput,
+  type ReportType,
+} from "./report-stream";
+import { ReportView, type ReportState } from "./report-view";
+import { StudioTiles } from "./tiles";
+
+// The right column (task 3.5): the tiles that make outputs from the ticked sources, the
+// outputs below them (polled while one is being made), and in place of both an opened
+// output's viewer or a report being written. Reports stream into a note (the sources
+// panel's list shows it); every other output is a job (src/lib/studio-outputs).
+
+type View = { kind: "grid" } | { kind: "output"; id: string } | { kind: "report" };
+
+// The time for the rows' ages, a minute at a time; none while server rendering (the
+// server's clock would make the hydrated text differ).
+const MINUTE = 60_000;
+function subscribeMinutes(onChange: () => void): () => void {
+  const timer = setInterval(onChange, MINUTE);
+  return () => clearInterval(timer);
+}
+function useMinute(): Date | null {
+  const minute = useSyncExternalStore(
+    subscribeMinutes,
+    () => Math.floor(Date.now() / MINUTE),
+    () => null,
+  );
+  return minute === null ? null : new Date(minute * MINUTE);
+}
+
+function entryOf(output: StudioOutputListEntry & { content?: unknown }) {
+  const { content: _, ...entry } = output;
+  return entry as StudioOutputListEntry;
+}
+
+function without<T>(set: ReadonlySet<T>, item: T): Set<T> {
+  const next = new Set(set);
+  next.delete(item);
+  return next;
+}
+
+export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
+  const { notebookId, data: panel, mutate: reloadPanel } = useWorkspace();
+  const { ready, selected } = selectionSummary(panel);
+  const enabled = ready > 0 && selected > 0;
+
+  // A number, not SWR's function form (as the sources panel's, ../sources/workspace.tsx):
+  // a changed number restarts SWR's timer after polling had stopped.
+  const [interval, setPollInterval] = useState(() => outputsInterval(initial));
+  const {
+    data: outputs = initial,
+    error: loadError,
+    mutate,
+  } = useSWR(outputsKey(notebookId), fetchOutputs, {
+    fallbackData: initial,
+    refreshInterval: interval,
+    shouldRetryOnError: retryLoad,
+  });
+  const nextInterval = outputsInterval(outputs);
+  if (nextInterval !== interval) setPollInterval(nextInterval);
+
+  const [view, setView] = useState<View>({ kind: "grid" });
+  const [customizing, setCustomizing] = useState<StudioOutputType | null>(null);
+  const [reportDialog, setReportDialog] = useState<ReportType | null>(null);
+  // The cap on outputs in progress: said in the panel until the next start or dismissed.
+  const [notice, setNotice] = useState<string | null>(null);
+  const [starting, setStarting] = useState<ReadonlySet<TileKind>>(new Set());
+  const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
+  const [report, setReport] = useState<ReportState | null>(null);
+  // The report being written; aborted by Stop, and when the notebook is left (the route
+  // then fails its note: a half report isn't kept).
+  const reportRun = useRef<AbortController | null>(null);
+  useEffect(() => () => reportRun.current?.abort(), []);
+  const now = useMinute();
+
+  // An opened output that's gone (deleted here or elsewhere): back to the grid.
+  const opened = view.kind === "output" ? outputs.find((o) => o.id === view.id) : null;
+  if (view.kind === "output" && !opened) setView({ kind: "grid" });
+
+  const busy = new Set<TileKind>(
+    outputs.filter((entry) => isActive(entry.status)).map((entry) => entry.type),
+  );
+  if (report?.status === "writing") busy.add("reports");
+
+  // A refusal without a field to show it at: the cap in the panel, the rest as a toast.
+  function refused(error: unknown, fallback: string) {
+    if (error instanceof StudioRequestError) {
+      if (error.code === "limit") setNotice(error.message);
+      else toast.error(error.message);
+      if (error.status === 404) void mutate();
+      return;
+    }
+    toast.error(fallback);
+  }
+
+  async function create(
+    type: StudioOutputType,
+    options: Partial<StudioOutputOptions> = {},
+  ): Promise<SubmitResult> {
+    setNotice(null);
+    setStarting((set) => new Set(set).add(type));
+    try {
+      const input = { type, options } as CreateStudioOutputInput;
+      const created = await createOutput(notebookId, input);
+      await mutate((list) => withEntry(list ?? [], entryOf(created)));
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof StudioRequestError && Object.keys(error.fields).length > 0) {
+        return { ok: false, fields: error.fields };
+      }
+      refused(error, "Couldn't start it, try again");
+      return { ok: true };
+    } finally {
+      setStarting((set) => without(set, type));
+    }
+  }
+
+  function startTile(type: StudioOutputType) {
+    // A data table needs its columns described first.
+    if (!startsWithDefaults(type)) setCustomizing(type);
+    else void create(type);
+  }
+
+  async function retry(entry: StudioOutputListEntry) {
+    setNotice(null);
+    setRetrying((set) => new Set(set).add(entry.id));
+    try {
+      const retried = await retryOutput(entry.id);
+      await mutate((list) => withEntry(list ?? [], retried));
+    } catch (error) {
+      refused(error, "Couldn't retry, try again");
+    } finally {
+      setRetrying((set) => without(set, entry.id));
+    }
+  }
+
+  async function rename(entry: StudioOutputListEntry, title: string): Promise<boolean> {
+    try {
+      const renamed = await renameOutput(entry.id, title);
+      await mutate((list) => withEntry(list ?? [], renamed));
+      return true;
+    } catch (error) {
+      refused(error, "Couldn't rename, try again");
+      return error instanceof StudioRequestError && error.status === 404;
+    }
+  }
+
+  async function remove(entry: StudioOutputListEntry): Promise<boolean> {
+    try {
+      await deleteOutput(entry.id);
+    } catch (error) {
+      // Gone already: what the user wanted.
+      if (!(error instanceof StudioRequestError && error.status === 404)) {
+        refused(error, "Couldn't delete, try again");
+        return false;
+      }
+    }
+    await mutate((list) => (list ?? []).filter((item) => item.id !== entry.id));
+    toast.success(`Deleted “${entry.title}”`);
+    return true;
+  }
+
+  function startReport(input: ReportInput) {
+    if (reportRun.current) return;
+    setReportDialog(null);
+    const controller = new AbortController();
+    reportRun.current = controller;
+    setReport({ input, text: "", status: "writing", message: null });
+    setView({ kind: "report" });
+    void runReport(notebookId, input, {
+      signal: controller.signal,
+      // The note exists, being written: the sources panel lists it (and polls it).
+      onNote: () => void reloadPanel(),
+      onText: (text) => setReport((current) => current && { ...current, text }),
+    }).then((result) => {
+      if (reportRun.current === controller) reportRun.current = null;
+      void reloadPanel();
+      const label = REPORT_LABELS[input.type];
+      if (result.ok) {
+        setReport(
+          (current) => current && { ...current, text: result.text, status: "done" },
+        );
+        toast.success(`${label} saved to your notes`);
+        return;
+      }
+      const message = result.aborted
+        ? "Stopped. The report wasn't kept."
+        : result.message;
+      setReport((current) => current && { ...current, status: "failed", message });
+      if (!result.aborted) toast.error(message);
+    });
+  }
+
+  const content =
+    view.kind === "output" && opened ? (
+      <OutputView
+        entry={opened}
+        onBack={() => setView({ kind: "grid" })}
+        onRetry={(entry) => void retry(entry)}
+        retrying={retrying.has(opened.id)}
+      />
+    ) : view.kind === "report" && report ? (
+      <ReportView
+        report={report}
+        onBack={() => setView({ kind: "grid" })}
+        onStop={() => reportRun.current?.abort()}
+        onAgain={() => startReport(report.input)}
+      />
+    ) : (
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+        <StudioTiles
+          enabled={enabled}
+          busy={busy}
+          starting={starting}
+          onStart={startTile}
+          onCustomize={setCustomizing}
+          onReport={(type) => startReport({ type })}
+          onCustomizeReport={setReportDialog}
+        />
+        {!enabled && (
+          <p className="text-xs text-muted-foreground">
+            Tick at least one ready source to create studio outputs.
+          </p>
+        )}
+        {notice && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+          >
+            <CircleAlert
+              className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300"
+              aria-hidden
+            />
+            <span className="flex-1">{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss"
+              className="rounded-full p-0.5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          </div>
+        )}
+        {loadError instanceof StudioRequestError &&
+          loadError.status !== 401 &&
+          loadError.status !== 404 && (
+            <p role="alert" className="flex items-center gap-2 text-xs">
+              <CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
+              <span className="flex-1">Couldn't load the studio's outputs.</span>
+              <button
+                type="button"
+                onClick={() => void mutate()}
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Try again
+              </button>
+            </p>
+          )}
+        <div className="grid gap-1 border-t pt-3">
+          {report?.status === "writing" && (
+            <button
+              type="button"
+              onClick={() => setView({ kind: "report" })}
+              className="flex min-h-12 items-center gap-3 rounded-xl px-2 text-left text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <LoaderCircle
+                className="size-4 shrink-0 animate-spin text-muted-foreground"
+                aria-hidden
+              />
+              <span className="grid min-w-0">
+                <span className="truncate">{REPORT_LABELS[report.input.type]}</span>
+                <span className="text-xs text-muted-foreground">
+                  Writing into a note…
+                </span>
+              </span>
+            </button>
+          )}
+          {outputs.length > 0 ? (
+            <OutputList
+              entries={outputs}
+              now={now}
+              onOpen={(id) => setView({ kind: "output", id })}
+              onRetry={(entry) => void retry(entry)}
+              onRename={rename}
+              onDelete={remove}
+              retrying={retrying}
+            />
+          ) : (
+            report?.status !== "writing" && (
+              <div className="flex flex-col items-center gap-2 px-4 py-6 text-center">
+                <WandSparkles
+                  className="size-6 text-muted-foreground"
+                  strokeWidth={1.5}
+                  aria-hidden
+                />
+                <p className="text-sm text-muted-foreground">
+                  Studio outputs are saved here. Pick one above to make it from your
+                  ticked sources.
+                </p>
+              </div>
+            )
+          )}
+        </div>
+      </div>
+    );
+
+  return (
+    <section
+      aria-label="Studio"
+      className="flex max-h-[85dvh] min-h-64 min-w-0 flex-col rounded-3xl border bg-card lg:max-h-none lg:min-h-0"
+    >
+      <h2 className="border-b px-5 py-3 text-sm font-medium">Studio</h2>
+      {content}
+      <CustomizeDialog
+        type={customizing}
+        onOpenChange={(open) => {
+          if (!open) setCustomizing(null);
+        }}
+        onSubmit={async (type, options) => {
+          const result = await create(type, options);
+          if (result.ok) setCustomizing(null);
+          return result;
+        }}
+      />
+      <ReportDialog
+        open={reportDialog !== null}
+        initialType={reportDialog ?? "briefing"}
+        onOpenChange={(open) => {
+          if (!open) setReportDialog(null);
+        }}
+        onStart={startReport}
+      />
+    </section>
+  );
+}
