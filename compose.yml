@@ -163,7 +163,7 @@ services:
       - docler_default
       - rustrak_default
     # Room for Chromium (marp-cli, one browser at a time) and ffmpeg.
-    mem_limit: 2g
+    mem_limit: 3g
 
 volumes:
   postgres:
