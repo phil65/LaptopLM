@@ -1,6 +1,7 @@
 "use client";
 
-import { LogOut, UserRound } from "lucide-react";
+import { LogOut, Monitor, Moon, Sun, UserRound, type LucideIcon } from "lucide-react";
+import { useTheme } from "next-themes";
 import { useTransition } from "react";
 import { toast } from "sonner";
 
@@ -10,13 +11,24 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth/client";
 import { useLeavePage } from "@/lib/use-leave-page";
 
+// The theme (next-themes, kept in localStorage): following the system is the default;
+// the menu lets it be set apart from it (exploration F13).
+const THEMES: { value: string; label: string; icon: LucideIcon }[] = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "System", icon: Monitor },
+];
+
 export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) {
+  const { theme, setTheme } = useTheme();
   const [isPending, startTransition] = useTransition();
   const { leaving, markLeaving, leaveTo } = useLeavePage();
 
@@ -78,6 +90,18 @@ export function UserMenu({ name, isGuest }: { name: string; isGuest: boolean }) 
             </p>
           </>
         )}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+          Theme
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={setTheme}>
+          {THEMES.map(({ value, label: themeLabel, icon: Icon }) => (
+            <DropdownMenuRadioItem key={value} value={value}>
+              <Icon aria-hidden />
+              {themeLabel}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={signOut}>
           <LogOut />

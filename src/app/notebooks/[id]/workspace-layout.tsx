@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type FocusEvent,
   type ReactNode,
 } from "react";
 
@@ -334,6 +335,14 @@ export function focusToggle(panel: SidePanel): void {
   });
 }
 
+// focusToggle moves the focus to the button that undoes a collapse: after a click, a
+// tooltip opened by that focus stayed until the next click ("Expand studio" over the
+// chat: exploration F13). Only a keyboard's focus (focus-visible) opens one; hovering
+// still does. Radix's trigger skips its handler for a prevented event.
+function pointerFocusOpensNoTooltip(event: FocusEvent<HTMLElement>): void {
+  if (!event.currentTarget.matches(":focus-visible")) event.preventDefault();
+}
+
 /** A side column's collapse button, in its header (from lg). */
 export function CollapseButton({ panel }: { panel: SidePanel }) {
   const { collapse } = useWorkspaceLayout();
@@ -349,6 +358,7 @@ export function CollapseButton({ panel }: { panel: SidePanel }) {
           aria-label={label}
           aria-expanded
           data-panel-toggle={panel}
+          onFocus={pointerFocusOpensNoTooltip}
           onClick={() => {
             collapse(panel, true);
             focusToggle(panel);
@@ -431,6 +441,7 @@ export function RailButton({
           aria-expanded={expanded}
           data-panel-toggle={toggle}
           disabled={disabled}
+          onFocus={pointerFocusOpensNoTooltip}
           onClick={onClick}
         >
           {children}

@@ -49,6 +49,10 @@ test("the side columns collapse to rails, are remembered, and open again", async
   await sources.getByRole("button", { name: "Collapse sources" }).click();
   // The focus goes to the button that undoes it.
   await expect(sources.getByRole("button", { name: "Expand sources" })).toBeFocused();
+  // That focus, after a click, opens no tooltip: once the pointer has gone, none stays
+  // (exploration F13).
+  await page.mouse.move(700, 450);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await expect(sources.getByRole("listitem")).toHaveCount(0);
   await expect(sources.getByRole("heading", { name: "Sources" })).toBeHidden();
   // The chat takes the room (after the columns' transition).

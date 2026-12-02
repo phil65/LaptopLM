@@ -108,6 +108,8 @@ test("a quiz: a hint, a wrong and a right answer with their explanations, the sc
   await expect(page.locator(":focus")).toContainText("Mock question 2");
   await quiz.getByRole("button", { name: /Mock text 2$/ }).click();
   await expect(feedback).toContainText("Right!");
+  // Scrolled to as it comes (exploration F13).
+  await expect(feedback).toBeInViewport();
   await quiz.getByRole("button", { name: "Next question" }).click();
 
   // Question 3 with the keyboard: Tab to an option, Enter.

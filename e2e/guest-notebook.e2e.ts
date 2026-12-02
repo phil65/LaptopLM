@@ -71,6 +71,19 @@ test("a guest creates, renames and deletes a notebook", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "No notebooks yet" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Volcanoes/ })).toBeHidden();
 
+  // The theme from the user menu: dark, kept over a reload, then the system's again
+  // (exploration F13). The test's browser asks for light.
+  const html = page.locator("html");
+  await page.getByRole("button", { name: "Guest" }).click();
+  await expect(page.getByRole("menuitemradio", { name: "System" })).toBeChecked();
+  await page.getByRole("menuitemradio", { name: "Dark" }).click();
+  await expect(html).toHaveClass(/\bdark\b/);
+  await page.reload();
+  await expect(html).toHaveClass(/\bdark\b/);
+  await page.getByRole("button", { name: "Guest" }).click();
+  await page.getByRole("menuitemradio", { name: "System" }).click();
+  await expect(html).not.toHaveClass(/\bdark\b/);
+
   // Signing out is a full page load: Back can't bring the guest's home page back from
   // the client router's cache, it asks the server, which sends it to /sign-in.
   await page.getByRole("button", { name: "Guest" }).click();

@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Lightbulb, RotateCcw, X } from "lucide-react";
-import { useId, useReducer, useRef } from "react";
+import { useEffect, useId, useReducer, useRef } from "react";
 
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
@@ -133,6 +133,17 @@ function QuestionView({
   const last = state.index + 1 === state.count;
   const answer = question.options[correct]!;
   const picked = chosen === null ? null : question.options[chosen]!;
+  // The feedback comes in below the options: in the narrow column it was below the fold
+  // (exploration F13), so it's scrolled to as it comes.
+  const feedback = useRef<HTMLOutputElement>(null);
+  useEffect(() => {
+    if (chosen === null) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    feedback.current?.scrollIntoView({
+      block: "nearest",
+      behavior: reduced ? "auto" : "smooth",
+    });
+  }, [chosen]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -246,7 +257,11 @@ function QuestionView({
       )}
 
       {/* Present from the start, filled when the answer is in: screen readers announce it. */}
-      <output aria-live="polite" className="flex flex-col gap-2">
+      <output
+        ref={feedback}
+        aria-live="polite"
+        className="flex flex-col gap-2 scroll-mb-4"
+      >
         {picked && (
           <>
             <p
