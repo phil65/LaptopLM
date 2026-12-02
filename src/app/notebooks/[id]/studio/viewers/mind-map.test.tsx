@@ -7,7 +7,14 @@ import type { MindMapContent } from "@/lib/studio/mind-map-tree";
 import type { StudioOutputView } from "@/lib/studio-outputs/queries";
 
 import MindMapViewer, { MindMapOutline } from "./mind-map";
-import { fileName, nodeSources, pathTo, questionFor, toMarkmap } from "./mind-map-view";
+import {
+  fileName,
+  MAP_OPTIONS,
+  nodeSources,
+  pathTo,
+  questionFor,
+  toMarkmap,
+} from "./mind-map-view";
 
 const HOSTILE = '<img src=x onerror="alert(1)">';
 
@@ -64,6 +71,11 @@ function output(values: Partial<StudioOutputView> = {}): StudioOutputView {
 }
 
 describe("toMarkmap", () => {
+  test("it opens down to the main branches' children, not the whole tree", () => {
+    // Depth 0 is the root: nodes at depth 2 show, folded, with their children hidden.
+    expect(MAP_OPTIONS.foldLevel).toBe(2);
+  });
+
   test("labels as text nodes, IDs as index paths", () => {
     const tree = toMarkmap(content.root);
     expect(tree.id).toBe("0");

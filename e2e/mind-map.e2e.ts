@@ -73,6 +73,31 @@ test("a mind map is made, drawn, folds, keeps a hostile label as text and asks t
   await branch.locator("rect[rx]").click();
   await expect(node("0.0.0")).toContainText("Mock detail 1");
 
+  // Collapse all and expand all refit the map: every node stays inside the view
+  // (exploration F3).
+  const toolbar = studio.getByRole("toolbar", { name: "Mind map" });
+  const inside = async () => {
+    const frame = (await map.boundingBox())!;
+    const boxes = await map
+      .locator('[data-key^="node:"]')
+      .evaluateAll((nodes) =>
+        nodes.map((item) => item.getBoundingClientRect().toJSON() as DOMRect),
+      );
+    return boxes.every(
+      (box) =>
+        box.left >= frame.x - 1 &&
+        box.right <= frame.x + frame.width + 1 &&
+        box.top >= frame.y - 1 &&
+        box.bottom <= frame.y + frame.height + 1,
+    );
+  };
+  await toolbar.getByRole("button", { name: "Collapse all" }).click();
+  await expect(node("0.0.0")).toHaveCount(0);
+  await expect.poll(inside).toBe(true);
+  await toolbar.getByRole("button", { name: "Expand all" }).click();
+  await expect(node("0.0.0")).toContainText("Mock detail 1");
+  await expect.poll(inside).toBe(true);
+
   // A click on a label asks the chat about it, in its branch's context.
   await node("0.0.0").locator("text").click();
   await expect(questions).toHaveText([

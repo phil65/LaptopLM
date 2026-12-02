@@ -33,7 +33,14 @@ import {
 import type { StudioOutputView } from "@/lib/studio-outputs/queries";
 
 import { askChat } from "../../chat/ask";
-import { fileName, nodeSources, pathTo, questionFor, toMarkmap } from "./mind-map-view";
+import {
+  fileName,
+  MAP_OPTIONS,
+  nodeSources,
+  pathTo,
+  questionFor,
+  toMarkmap,
+} from "./mind-map-view";
 
 // The mind map (task 5.2): markmap draws the stored tree as SVG (pan and zoom, a node's
 // circle folds it), a click on a label asks the chat about it (../../chat/ask.ts). The
@@ -70,7 +77,7 @@ function clickGestures(onAsk: (id: string) => void): Gestures {
 }
 
 function viewOptions(gestures: Gestures, colorScheme: ColorScheme): ViewOptions {
-  return { gestures, colorScheme, fitMaxScale: 1.2, wrapWidth: 220, duration: 300 };
+  return { ...MAP_OPTIONS, gestures, colorScheme };
 }
 
 function download(blob: Blob, name: string): void {
@@ -228,9 +235,25 @@ function MindMap({ content, title }: { content: MindMapContent; title: string })
     { label: "Zoom in", icon: ZoomIn, run: () => map?.zoomIn() },
     { label: "Zoom out", icon: ZoomOut, run: () => map?.zoomOut() },
     { label: "Fit to view", icon: Maximize, run: () => map?.fit() },
-    { label: "Expand all", icon: ChevronsUpDown, run: () => map?.expandAll() },
+    // Each refits: the tree's size changed, and in a narrow column the new one would
+    // otherwise run off the view (exploration F3).
+    {
+      label: "Expand all",
+      icon: ChevronsUpDown,
+      run: () => {
+        map?.expandAll();
+        map?.fit();
+      },
+    },
     // Down to the main branches: the root alone says little.
-    { label: "Collapse all", icon: ChevronsDownUp, run: () => map?.foldToLevel(1) },
+    {
+      label: "Collapse all",
+      icon: ChevronsDownUp,
+      run: () => {
+        map?.foldToLevel(1);
+        map?.fit();
+      },
+    },
   ];
 
   return (

@@ -1,9 +1,22 @@
 import type { MarkmapNode } from "@markmap/core";
+import type { ViewOptions } from "@markmap/view";
 
 import type { MindMapCitation, MindMapNode } from "@/lib/studio/mind-map-tree";
 
 // What the mind map viewer (./mind-map.tsx) needs besides React: the stored tree as
 // markmap's and the question a click asks the chat (../../chat/ask.ts sends it).
+
+/**
+ * How the map is drawn, besides its gestures and colors. It opens down to the main
+ * branches' children (depth 2 and deeper folded): a full tree of ~120 nodes fitted into a
+ * 290 px column is too small to read (exploration F3); "Expand all" shows the rest.
+ */
+export const MAP_OPTIONS = {
+  fitMaxScale: 1.2,
+  wrapWidth: 220,
+  duration: 300,
+  foldLevel: 2,
+} as const satisfies ViewOptions;
 
 /**
  * The tree as markmap draws it. Labels go in as mdast text nodes, which markmap measures
