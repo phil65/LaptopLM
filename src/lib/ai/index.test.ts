@@ -1526,6 +1526,38 @@ describe("a YouTube video, read by Gemini", () => {
     expect(settled[0]).toMatchObject({ inputTokens: 28145 });
   });
 
+  test("a filter's stop after part of an answer is a VideoRefusedError too (review)", async () => {
+    const env = parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "gemini-key" });
+    const partial = (async () =>
+      Response.json({
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [{ text: '{"segments":[{"start":"00:00","te' }],
+            },
+            finishReason: "RECITATION",
+          },
+        ],
+        usageMetadata: { promptTokenCount: 15000, candidatesTokenCount: 12 },
+      })) as unknown as typeof fetch;
+    const ai = createAi(createModels(env, { fetch: partial }), { meter: freeMeter });
+    const error = await ai
+      .readVideo({
+        videoId: "aircAruvnKk",
+        endSeconds: 600,
+        instructions: "x",
+        prompt: "x",
+        schema: z.object({
+          segments: z.array(z.object({ start: z.string(), text: z.string() })),
+        }),
+        maxOutputTokens: 1024,
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(VideoRefusedError);
+    expect((error as VideoRefusedError).reason).toBe("RECITATION");
+  });
+
   test("anything but a video ID is refused before a request", async () => {
     const requests: { url: string; body: Record<string, unknown> }[] = [];
     const env = parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "gemini-key" });

@@ -214,12 +214,12 @@ function failure(error: unknown, signal: AbortSignal, timedOut: boolean): unknow
   // another attempt; the others refuse the same video again.
   if (error instanceof VideoRefusedError) {
     console.warn(`Gemini stopped reading the video: ${error.reason ?? "content filter"}`);
-    return error.recitation
-      ? new ExtractionError(GEMINI_VIDEO_MESSAGES.recitation, {
-          retryable: true,
-          cause: error,
-        })
-      : new ExtractionError(GEMINI_VIDEO_MESSAGES.refused, { cause: error });
+    // Not retried by the job either way: a recitation was already asked three times, and
+    // each attempt reads (and counts) the whole video again (review). The user can retry.
+    return new ExtractionError(
+      error.recitation ? GEMINI_VIDEO_MESSAGES.recitation : GEMINI_VIDEO_MESSAGES.refused,
+      { cause: error },
+    );
   }
   if (timedOut && !signal.aborted) {
     return new ExtractionError(GEMINI_VIDEO_MESSAGES.timeout, {
@@ -289,22 +289,34 @@ export function videoPieces(end: number): VideoPiece[] {
   return pieces;
 }
 
+// A clip's times a little before its start are still the video's clock (a sentence
+// across the cut, drift): only an answer whose first time is earlier than this counted
+// from the clip's start.
+const CLOCK_SLACK_SECONDS = 60;
+
 /**
  * A piece's answer as cues on the video's clock: Gemini writes a clip's times from the
- * video's start (measured); a time before the piece is taken as from the piece's start.
- * Each kept within the piece and never before the one before; a segment without a
- * readable time takes the one before. Notes open with a line that says what they are.
+ * video's start (measured); an answer that starts well before the piece counts from the
+ * piece's start (decided once for the answer, review). Each kept within the piece and
+ * never before the one before; a segment without a readable time takes the one before.
+ * Notes open with a line that says what they are.
  */
 export function pieceCues(
   piece: VideoPiece,
   answer: AudioTranscript,
   notes = false,
 ): Cue[] {
+  const segments = answer.segments.slice(0, MAX_PIECE_SEGMENTS);
+  const times = segments.map((segment) => parseTimestamp(segment.start.slice(0, 16)));
+  const first = times.find((time) => time !== null);
+  const shift =
+    piece.start > 0 && first != null && first < piece.start - CLOCK_SLACK_SECONDS
+      ? piece.start
+      : 0;
   let last = piece.start;
-  const cues = answer.segments.slice(0, MAX_PIECE_SEGMENTS).flatMap((segment) => {
-    const parsed = parseTimestamp(segment.start.slice(0, 16));
-    const absolute =
-      parsed === null ? last : parsed < piece.start ? parsed + piece.start : parsed;
+  const cues = segments.flatMap((segment, index) => {
+    const parsed = times[index];
+    const absolute = parsed == null ? last : parsed + shift;
     const at = Math.min(Math.max(absolute, last), piece.end);
     last = at;
     const text = segment.text.slice(0, 4000);
@@ -370,7 +382,7 @@ export async function readPiece(
         // It read the video: billed.
         billed = true;
         refusal = error;
-        if (error.recitation) {
+        if (error.recitation && !signal.aborted) {
           console.warn(
             `Gemini refused video ${videoId} at ${piece.start} s as recitation${attempt.notes ? " (notes)" : ""}`,
           );

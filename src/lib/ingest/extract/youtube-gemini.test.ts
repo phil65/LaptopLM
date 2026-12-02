@@ -28,6 +28,7 @@ import {
   longerThan,
   oembedMeta,
   pieceCues,
+  readPiece,
   videoLength,
   videoPieces,
   type GeminiVideoOptions,
@@ -301,17 +302,37 @@ describe("geminiTranscript", () => {
     );
   });
 
-  test("recitation every time: a retryable message that says why; its minutes stay", async () => {
+  test("recitation every time: a message that says why, not retried by the job (review); its minutes stay", async () => {
     const seam = seams(60, { readError: new VideoRefusedError("RECITATION") });
     const error = await failure(asUser(() => geminiTranscript(ID, seam.options)));
     expect(error.message).toBe(GEMINI_VIDEO_MESSAGES.recitation);
-    expect(error.retryable).toBe(true);
+    expect(error.retryable).toBe(false);
     expect(seam.reads.map((call) => call.name)).toEqual([
       "audio_transcript",
       "video_notes",
       "video_notes",
     ]);
     expect(seam.released).toEqual([[]]);
+  });
+
+  test("no notes attempt once the job is cancelled (review)", async () => {
+    const cancel = new AbortController();
+    const calls: string[] = [];
+    const error = await readPiece(
+      ID,
+      { start: 0, end: 600 },
+      {
+        signal: cancel.signal,
+        unsent: () => {},
+        read: async (call) => {
+          calls.push(call.name ?? "");
+          cancel.abort(new Error("cancelled"));
+          throw new VideoRefusedError("RECITATION");
+        },
+      },
+    ).catch((caught: unknown) => caught);
+    expect((error as Error).message).toBe("cancelled");
+    expect(calls).toEqual(["audio_transcript"]);
   });
 
   test("ten-minute pieces, three at a time, each on the video's clock", async () => {
@@ -459,18 +480,19 @@ describe("pieces", () => {
     ]);
   });
 
-  test("times on the video's clock, a time before the piece from its start, within it", () => {
+  test("times on the video's clock, within the piece, never backwards", () => {
     const piece = { start: 600, end: 1200 };
-    const cues = pieceCues(piece, {
-      segments: [
-        { start: "10:05", text: "Absolute." },
-        { start: "00:20", text: "From the piece's start." },
-        { start: "59:00", text: "Past the piece." },
-        { start: "nonsense", text: "No time." },
-        { start: "10:30", text: "Back in time." },
-      ],
-    });
-    expect(cues.map((cue) => cue.start)).toEqual([605, 620, 1200, 1200, 1200]);
+    const at = (...starts: string[]) =>
+      pieceCues(piece, {
+        segments: starts.map((start) => ({ start, text: "Said." })),
+      }).map((cue) => cue.start);
+    expect(at("10:05", "00:20", "59:00", "nonsense", "10:30")).toEqual([
+      605, 605, 1200, 1200, 1200,
+    ]);
+    // A first time a second before the cut is still the video's clock (review).
+    expect(at("09:59", "10:05", "10:30")).toEqual([600, 605, 630]);
+    // An answer that starts well before the piece counts from the piece's start.
+    expect(at("00:05", "00:30")).toEqual([605, 630]);
   });
 });
 

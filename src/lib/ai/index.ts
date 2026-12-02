@@ -185,8 +185,11 @@ export type VideoObjectOptions<T> = VideoOptions & {
  * can pass in other words; SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII don't.
  */
 export class VideoRefusedError extends Error {
-  constructor(readonly reason: string | undefined) {
-    super(`Gemini stopped reading the video (${reason ?? "content filter"})`);
+  constructor(
+    readonly reason: string | undefined,
+    options?: ErrorOptions,
+  ) {
+    super(`Gemini stopped reading the video (${reason ?? "content filter"})`, options);
     this.name = "VideoRefusedError";
   }
 
@@ -441,18 +444,37 @@ export function createAi(rawModels: Models, settings: AiOptions = {}) {
 
     // A YouTube video's content as JSON for the schema (its transcript).
     async readVideo<T>(options: VideoObjectOptions<T>): Promise<VideoAnswer<T>> {
-      const result = await sdkGenerateText({
-        model: metered().video,
-        instructions: options.instructions,
-        prompt: videoPrompt(options),
-        maxOutputTokens: options.maxOutputTokens,
-        temperature: options.temperature,
-        abortSignal: options.abortSignal,
-        output: Output.object({ schema: options.schema, name: options.name }),
-        providerOptions: VIDEO_CALL,
-        ...traced(),
-      });
-      // Stopped by Gemini's filter, with or without part of an answer: which filter.
+      // The step's own finish reason: a filter's stop after part of an answer fails the
+      // SDK's parse of it (NoObjectGeneratedError), which carries only the unified one
+      // (review).
+      let stop: { finishReason?: string; raw?: string } = {};
+      let result;
+      try {
+        result = await sdkGenerateText({
+          model: metered().video,
+          instructions: options.instructions,
+          prompt: videoPrompt(options),
+          maxOutputTokens: options.maxOutputTokens,
+          temperature: options.temperature,
+          abortSignal: options.abortSignal,
+          output: Output.object({ schema: options.schema, name: options.name }),
+          providerOptions: VIDEO_CALL,
+          onStepEnd: (step) => {
+            stop = { finishReason: step.finishReason, raw: step.rawFinishReason };
+          },
+          ...traced(),
+        });
+      } catch (error) {
+        if (
+          stop.finishReason === "content-filter" ||
+          (NoObjectGeneratedError.isInstance(error) &&
+            error.finishReason === "content-filter")
+        ) {
+          throw new VideoRefusedError(stop.raw, { cause: error });
+        }
+        throw error;
+      }
+      // Stopped by Gemini's filter without an answer to parse: which filter.
       if (result.finishReason === "content-filter") {
         throw new VideoRefusedError(result.rawFinishReason);
       }
