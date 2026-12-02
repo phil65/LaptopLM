@@ -81,6 +81,13 @@ newest (`0007` is notes).
   ready set didn't change; arXiv pages keep a few leftover links; job
   housekeeping (task 6.5).
 - Bun 1.4.6: switch `bun lint` from the oxlint script to Bun's own linter.
+- The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
+  installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
+  ever set up again.
+- Gemini key is free tier (gemini-3.8-flash: 20 requests/day). Language models
+  move to OpenRouter (`LANGUAGE_PROVIDER=openrouter`, owner's choice);
+  embeddings and TTS stay on Gemini directly. Worktree `openrouter` builds it;
+  then set `LANGUAGE_PROVIDER` and `OPENROUTER_API_KEY` in the server's `.env`.
 
 ## Notable catches and mistakes (for the README and the video)
 
