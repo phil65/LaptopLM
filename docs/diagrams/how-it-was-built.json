@@ -1,0 +1,395 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How LaptopLM was built: one coordinator, parallel implementers, a reviewer from another model family",
+    "output": "docs/diagrams/how-it-was-built.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/phil65/LaptopLM.git",
+      "provider": "github",
+      "revision": "431131fac39d6c1e5cdc39f0915c3521fad861b1"
+    },
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "Owner"
+        },
+        "backend": {
+          "label": "Claude Opus 5.5"
+        },
+        "security": {
+          "label": "Gemini 4 Neon review"
+        },
+        "messagebus": {
+          "label": "Checks by exit code"
+        },
+        "cloud": {
+          "label": "Production"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "owner",
+      "label": "Owner"
+    },
+    {
+      "id": "coord",
+      "label": "Coordinator (Opus, high)"
+    },
+    {
+      "id": "impl",
+      "label": "Implementers (Opus, high)"
+    },
+    {
+      "id": "review",
+      "label": "Reviewer (Gemini Neon)"
+    },
+    {
+      "id": "checks",
+      "label": "Hook, tests, CI"
+    },
+    {
+      "id": "prod",
+      "label": "phil65.cloud"
+    }
+  ],
+  "phases": [
+    {
+      "id": "plan",
+      "label": "Plan",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "build",
+      "label": "Build and review each task",
+      "fromCol": 2,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "ship",
+      "label": "Merge, ship",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "owner",
+    "spec",
+    "implement",
+    "taskrev",
+    "triage",
+    "fix",
+    "checks",
+    "merge",
+    "ci",
+    "deploy"
+  ],
+  "nodes": [
+    {
+      "id": "owner",
+      "lane": "owner",
+      "col": 0,
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "talks only to the coordinator",
+      "sources": [
+        {
+          "path": "AGENTS.md",
+          "line": 133,
+          "end_line": 137
+        }
+      ]
+    },
+    {
+      "id": "spec",
+      "lane": "coord",
+      "col": 1,
+      "type": "backend",
+      "label": "Spec, plans, briefs",
+      "sublabel": "decisions with reasons",
+      "sources": [
+        {
+          "path": "docs/specs/2026-12-01-laptoplm-design.md",
+          "line": 497,
+          "end_line": 530
+        }
+      ]
+    },
+    {
+      "id": "planrev",
+      "lane": "review",
+      "col": 1,
+      "type": "security",
+      "label": "Spec and plan review",
+      "sublabel": "before any code",
+      "tag": "about 10 gaps each",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-01-plans.md",
+          "line": 1,
+          "end_line": 30
+        },
+        {
+          "path": "docs/reviews/2026-12-01-spec.md",
+          "line": 1,
+          "end_line": 30
+        }
+      ]
+    },
+    {
+      "id": "implement",
+      "lane": "impl",
+      "col": 2,
+      "type": "backend",
+      "label": "Implement, test first",
+      "sublabel": "in parallel worktrees",
+      "tag": "found docler's page bug",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 132,
+          "end_line": 137
+        }
+      ]
+    },
+    {
+      "id": "taskrev",
+      "lane": "review",
+      "col": 3,
+      "type": "security",
+      "label": "Task and milestone review",
+      "sublabel": "every diff with logic",
+      "tag": "sanitizer bypasses",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 147,
+          "end_line": 155
+        }
+      ]
+    },
+    {
+      "id": "triage",
+      "lane": "coord",
+      "col": 3,
+      "type": "backend",
+      "label": "Triage findings",
+      "sublabel": "each claim checked",
+      "tag": "Gemini wrong, proven",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 178,
+          "end_line": 180
+        }
+      ]
+    },
+    {
+      "id": "fix",
+      "lane": "impl",
+      "col": 4,
+      "type": "backend",
+      "label": "Fix, second commit",
+      "sublabel": "a test that failed before",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 78,
+          "end_line": 80
+        }
+      ]
+    },
+    {
+      "id": "checks",
+      "lane": "checks",
+      "col": 4,
+      "type": "messagebus",
+      "label": "Hook and checks",
+      "sublabel": "lint, types, tests, E2E",
+      "tag": "'| tail -1' hid an error",
+      "sources": [
+        {
+          "path": ".githooks/pre-commit",
+          "line": 1,
+          "end_line": 4
+        },
+        {
+          "path": "docs/STATUS.md",
+          "line": 186,
+          "end_line": 188
+        }
+      ]
+    },
+    {
+      "id": "merge",
+      "lane": "coord",
+      "col": 5,
+      "type": "backend",
+      "label": "Rebase, merge, push",
+      "sublabel": "trunk: straight to main",
+      "sources": [
+        {
+          "path": "AGENTS.md",
+          "line": 147,
+          "end_line": 155
+        }
+      ]
+    },
+    {
+      "id": "ci",
+      "lane": "checks",
+      "col": 5,
+      "type": "messagebus",
+      "label": "CI",
+      "sublabel": "self-hosted runner",
+      "tag": "ffprobe 7.1 vs 8.0",
+      "sources": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "line": 26,
+          "end_line": 34
+        },
+        {
+          "path": "docs/STATUS.md",
+          "line": 175,
+          "end_line": 177
+        }
+      ]
+    },
+    {
+      "id": "deploy",
+      "lane": "prod",
+      "col": 5,
+      "type": "cloud",
+      "label": "Deploy, live check",
+      "sublabel": "real models",
+      "tag": "OpenRouter dropped passages",
+      "sources": [
+        {
+          "path": "scripts/deploy.sh",
+          "line": 1,
+          "end_line": 9
+        },
+        {
+          "path": "docs/STATUS.md",
+          "line": 165,
+          "end_line": 168
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "goal",
+      "from": "owner",
+      "to": "spec",
+      "label": "goal, decisions",
+      "variant": "emphasis"
+    },
+    {
+      "id": "plan-review",
+      "from": "spec",
+      "to": "planrev",
+      "label": "spec, plans",
+      "role": "branch",
+      "variant": "dashed"
+    },
+    {
+      "id": "gaps",
+      "from": "planrev",
+      "to": "spec",
+      "label": "gaps",
+      "role": "return",
+      "variant": "security"
+    },
+    {
+      "id": "brief",
+      "from": "spec",
+      "to": "implement",
+      "label": "task brief",
+      "variant": "emphasis"
+    },
+    {
+      "id": "diff",
+      "from": "implement",
+      "to": "taskrev",
+      "label": "diff"
+    },
+    {
+      "id": "findings",
+      "from": "taskrev",
+      "to": "triage",
+      "label": "findings",
+      "variant": "security"
+    },
+    {
+      "id": "real",
+      "from": "triage",
+      "to": "fix",
+      "label": "real ones"
+    },
+    {
+      "id": "commit",
+      "from": "fix",
+      "to": "checks",
+      "label": "commit"
+    },
+    {
+      "id": "green",
+      "from": "checks",
+      "to": "merge",
+      "label": "exit 0",
+      "variant": "emphasis"
+    },
+    {
+      "id": "push",
+      "from": "merge",
+      "to": "ci",
+      "label": "push"
+    },
+    {
+      "id": "ship",
+      "from": "ci",
+      "to": "deploy",
+      "label": "deploy.sh",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Who does what",
+      "items": [
+        "The coordinator plans, briefs, reruns every check, triages, commits, pushes, deploys",
+        "Implementers take one task each, test first, in their own worktree",
+        "Gemini reviews the spec, every plan, every task with logic and every milestone"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "What each step caught",
+      "items": [
+        "Plan reviews: wrong assumptions about AI SDK 7 before any code",
+        "An implementer: docler counted page breaks wrong (fixed upstream, docler 2.5.3)",
+        "Reviews: three Markdown sanitizer bypasses, a chunk's page off by one",
+        "Live check: OpenRouter passed only a JSON object from a tool result, the model invented the answer"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Before going live (M7)",
+      "items": [
+        "Four Opus reviewers by area, Gemini audits of the same areas",
+        "No cross-user access, no XSS found",
+        "Availability and cost findings fixed, each with a failing test first"
+      ]
+    }
+  ]
+}

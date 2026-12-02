@@ -1,0 +1,369 @@
+{
+  "schema_version": 1,
+  "diagram_type": "timeline",
+  "meta": {
+    "title": "LaptopLM, M0 to M7 in 19 hours",
+    "subtitle": "Commit times from git (CET); one catch per milestone.",
+    "output": "docs/diagrams/milestones.html",
+    "evidence": "observed",
+    "timezone": "Europe/Berlin",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/phil65/LaptopLM.git",
+      "provider": "github",
+      "revision": "431131fac39d6c1e5cdc39f0915c3521fad861b1"
+    }
+  },
+  "layout": {
+    "width": 1400
+  },
+  "lanes": [
+    {
+      "id": "milestone",
+      "label": "Milestones done"
+    },
+    {
+      "id": "catch",
+      "label": "A catch per milestone"
+    },
+    {
+      "id": "process",
+      "label": "Process"
+    }
+  ],
+  "events": [
+    {
+      "id": "start",
+      "at": "2026-12-01T15:38:39+01:00",
+      "title": "First commit",
+      "lane": "process",
+      "kind": "action",
+      "detail": "410c58a; the brief: a NotebookLM clone, repo, live app, video"
+    },
+    {
+      "id": "spec",
+      "at": "2026-12-01T16:27:00+01:00",
+      "title": "Spec reviewed",
+      "lane": "process",
+      "kind": "action",
+      "detail": "Gemini's spec review: ten real gaps, applied before any code (00c0c3d)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-01-spec.md",
+          "line": 1,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "plans",
+      "at": "2026-12-01T16:45:00+01:00",
+      "title": "Plan reviewed",
+      "lane": "process",
+      "kind": "action",
+      "detail": "overview and M0 plan, review applied (b6f9ea3)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-01-plans.md",
+          "line": 1,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "c0",
+      "at": "2026-12-01T19:44:00+01:00",
+      "title": "Stale sign-in tab",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "M0 review: a stale /sign-in tab could swap a real session for a guest (2b434e8)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-01-m0-milestone.md",
+          "line": 24,
+          "end_line": 24
+        }
+      ]
+    },
+    {
+      "id": "m0",
+      "at": "2026-12-01T19:48:00+01:00",
+      "title": "M0 walking skeleton",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "guest sign-in, notebooks, compose, CI, deploy: live (86c8ed8)",
+      "sources": [
+        {
+          "path": "docs/plans/2026-12-01-overview.md",
+          "line": 39,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "id": "c1",
+      "at": "2026-12-01T21:04:00+01:00",
+      "title": "docler page numbers",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "the chunker's agent found docler counting page breaks: pages after a blank one one too low; fixed upstream as docler 2.5.3 (e9db235)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 132,
+          "end_line": 137
+        }
+      ]
+    },
+    {
+      "id": "tail",
+      "at": "2026-12-01T22:38:35+01:00",
+      "title": "CI red, unnoticed",
+      "lane": "process",
+      "kind": "default",
+      "detail": "the coordinator read bun test through | tail -1, which hid an error between tests; CI stayed red for two pushes until an implementer noticed (fixed in 067bf13)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 186,
+          "end_line": 188
+        }
+      ]
+    },
+    {
+      "id": "m1",
+      "at": "2026-12-01T23:54:00+01:00",
+      "title": "M1 sources and ingestion",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "files, URLs, text; summaries; milestone review with 39 findings (ad4fcc2)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 16,
+          "end_line": 16
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "at": "2026-12-02T01:32:00+01:00",
+      "title": "OpenRouter tool results",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "OpenRouter forwarded only a JSON object from a tool result; the model invented an answer. Caught by reading real answers (b9e42c7)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-02-openrouter.md",
+          "line": 18,
+          "end_line": 18
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "at": "2026-12-02T01:35:00+01:00",
+      "title": "Filtered reports kept",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "review 3.4: a report the content filter cut off was kept as ready and indexed (983501c)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-02-m3-task-3.4.md",
+          "line": 18,
+          "end_line": 18
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "at": "2026-12-02T01:48:00+01:00",
+      "title": "ffprobe 7.1 vs 8.0",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "CI's ffprobe counts the MP3 encoder padding (+56 ms); tests allow 0.1 s (fca36ca)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 175,
+          "end_line": 177
+        }
+      ]
+    },
+    {
+      "id": "c5",
+      "at": "2026-12-02T02:26:00+01:00",
+      "title": "Refusals retried",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "review 5.2: a safety block without text came back without a finish reason and was retried (26ddfe2)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-02-m5-task-5.2.md",
+          "line": 16,
+          "end_line": 16
+        }
+      ]
+    },
+    {
+      "id": "m2",
+      "at": "2026-12-02T02:36:00+01:00",
+      "title": "M2 chat with citations",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "hybrid search, search tool, citation check, chips; milestone review 11 findings (b1aa354)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 17,
+          "end_line": 17
+        }
+      ]
+    },
+    {
+      "id": "m3",
+      "at": "2026-12-02T02:40:00+01:00",
+      "title": "M3 notes and reports",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "notes as sources, reports streamed into notes, the studio panel (27c4891)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 18,
+          "end_line": 18
+        }
+      ]
+    },
+    {
+      "id": "m4",
+      "at": "2026-12-02T04:56:00+01:00",
+      "title": "M4 audio overview",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "script, TTS per part, ffmpeg join, player; E2E through the panel (e1f6dcb)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 19,
+          "end_line": 19
+        }
+      ]
+    },
+    {
+      "id": "c6",
+      "at": "2026-12-02T05:20:00+01:00",
+      "title": "Budget race on sign-in",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "review 6.1: a guest signing in mid-call made later calls nobody's, past the user's share (60663b6)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-02-m6-tasks-6.1-6.2.md",
+          "line": 26,
+          "end_line": 26
+        }
+      ]
+    },
+    {
+      "id": "m5",
+      "at": "2026-12-02T06:01:00+01:00",
+      "title": "M5 studio outputs",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "mind map, quiz, flashcards, slides, video, infographic, data table (35fafea)",
+      "sources": [
+        {
+          "path": "docs/STATUS.md",
+          "line": 20,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "m6",
+      "at": "2026-12-02T07:16:00+01:00",
+      "title": "M6 limits, examples, polish",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "budget and quotas, example notebooks, columns and phone tabs (7383c38)",
+      "sources": [
+        {
+          "path": "docs/plans/2026-12-01-overview.md",
+          "line": 117,
+          "end_line": 117
+        }
+      ]
+    },
+    {
+      "id": "sec",
+      "at": "2026-12-02T08:16:00+01:00",
+      "title": "Security review",
+      "lane": "process",
+      "kind": "action",
+      "detail": "four Opus reviewers and Gemini on 01b986b: no cross-user access, no XSS; availability and cost findings",
+      "sources": [
+        {
+          "path": "docs/reviews/security/auth.md",
+          "line": 13,
+          "end_line": 20
+        },
+        {
+          "path": "docs/reviews/security/output.md",
+          "line": 6,
+          "end_line": 12
+        }
+      ]
+    },
+    {
+      "id": "c7",
+      "at": "2026-12-02T09:56:00+01:00",
+      "title": "Budget drained by a delete",
+      "lane": "catch",
+      "kind": "alert",
+      "detail": "LIMITS-1: removing a source mid-ingest made its job's calls nobody's; ten rounds would use up the day's budget for everyone (7a3da9a)",
+      "sources": [
+        {
+          "path": "docs/reviews/2026-12-02-m7-security-limits.md",
+          "line": 23,
+          "end_line": 23
+        }
+      ]
+    },
+    {
+      "id": "m7",
+      "at": "2026-12-02T10:23:00+01:00",
+      "title": "M7 security fixes merged",
+      "lane": "milestone",
+      "kind": "change",
+      "detail": "auth, input, output and limits groups, each fix reviewed again (431131f)",
+      "sources": [
+        {
+          "path": "docs/plans/2026-12-01-overview.md",
+          "line": 127,
+          "end_line": 127
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Reading it",
+      "items": [
+        "Each time is the commit that finished the milestone or fixed the catch",
+        "M2 to M5 ran in parallel worktrees, so their milestones finish close together",
+        "Times are CET, 2026-12-01 15:38 to 2026-12-02 10:23"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "The catches",
+      "items": [
+        "Found by reviews, by implementers checking their own work, and by live checks with real models",
+        "Each fix has a test that failed before it"
+      ]
+    }
+  ]
+}

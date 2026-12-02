@@ -1,0 +1,453 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "LaptopLM infrastructure: one server, three model APIs",
+    "output": "docs/diagrams/infrastructure.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/phil65/LaptopLM.git",
+      "provider": "github",
+      "revision": "431131fac39d6c1e5cdc39f0915c3521fad861b1"
+    }
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "guests, GitHub users",
+      "pos": [
+        280,
+        40
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "caddy",
+      "type": "security",
+      "label": "Caddy",
+      "sublabel": "TLS, HSTS, body caps",
+      "sources": [
+        {
+          "path": "Caddyfile.laptoplm",
+          "line": 4,
+          "end_line": 21
+        }
+      ],
+      "pos": [
+        280,
+        180
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "app",
+      "type": "frontend",
+      "label": "laptoplm-app",
+      "sublabel": "Next.js 16 on Bun, :3100",
+      "sources": [
+        {
+          "path": "compose.yml",
+          "line": 91,
+          "end_line": 116
+        }
+      ],
+      "pos": [
+        280,
+        320
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "laptoplm-worker",
+      "sublabel": "Bun jobs, ffmpeg, Chromium",
+      "sources": [
+        {
+          "path": "compose.yml",
+          "line": 118,
+          "end_line": 166
+        },
+        {
+          "path": "src/worker/index.ts",
+          "line": 30,
+          "end_line": 45
+        }
+      ],
+      "pos": [
+        280,
+        620
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "migrate",
+      "type": "backend",
+      "label": "laptoplm-migrate",
+      "sublabel": "one-shot migrations",
+      "sources": [
+        {
+          "path": "compose.yml",
+          "line": 75,
+          "end_line": 89
+        }
+      ],
+      "pos": [
+        760,
+        470
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "laptoplm-postgres",
+      "sublabel": "Postgres 18 + pgvector",
+      "sources": [
+        {
+          "path": "compose.yml",
+          "line": 54,
+          "end_line": 73
+        }
+      ],
+      "pos": [
+        520,
+        470
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "files",
+      "type": "database",
+      "label": "files volume",
+      "sublabel": "/data/files",
+      "sources": [
+        {
+          "path": "compose.yml",
+          "line": 34,
+          "end_line": 39
+        }
+      ],
+      "pos": [
+        280,
+        470
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "docler",
+      "type": "backend",
+      "label": "docler-api",
+      "sublabel": "docling, own compose",
+      "sources": [
+        {
+          "path": "src/lib/ingest/extract/docler.ts",
+          "line": 190,
+          "end_line": 240
+        }
+      ],
+      "pos": [
+        280,
+        770
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "rustrak",
+      "type": "backend",
+      "label": "Rustrak",
+      "sublabel": "errors and traces",
+      "sources": [
+        {
+          "path": "src/lib/observability.ts",
+          "line": 41,
+          "end_line": 55
+        }
+      ],
+      "pos": [
+        40,
+        470
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "CI runner",
+      "sublabel": "self-hosted Actions",
+      "sources": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "line": 26,
+          "end_line": 34
+        }
+      ],
+      "pos": [
+        40,
+        180
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "openrouter",
+      "type": "cloud",
+      "label": "OpenRouter",
+      "sublabel": "language, embeddings, images",
+      "sources": [
+        {
+          "path": "src/lib/ai/index.ts",
+          "line": 48,
+          "end_line": 79
+        }
+      ],
+      "pos": [
+        1000,
+        320
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "gemini",
+      "type": "cloud",
+      "label": "Gemini API",
+      "sublabel": "speech (TTS)",
+      "sources": [
+        {
+          "path": "src/lib/ai/index.ts",
+          "line": 59,
+          "end_line": 60
+        }
+      ],
+      "pos": [
+        1000,
+        770
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "github",
+      "type": "cloud",
+      "label": "GitHub",
+      "sublabel": "OAuth, repo, Actions",
+      "sources": [
+        {
+          "path": "src/lib/auth/server.ts",
+          "line": 45,
+          "end_line": 50
+        }
+      ],
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "phil65.cloud (one host)",
+      "wraps": [
+        "caddy",
+        "app",
+        "worker",
+        "migrate",
+        "postgres",
+        "files",
+        "docler",
+        "rustrak",
+        "runner"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "compose project laptoplm",
+      "wraps": [
+        "app",
+        "worker",
+        "migrate",
+        "postgres",
+        "files"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "browser",
+      "to": "caddy",
+      "label": "HTTPS",
+      "variant": "emphasis"
+    },
+    {
+      "from": "caddy",
+      "to": "app",
+      "label": "proxy :3100",
+      "variant": "emphasis"
+    },
+    {
+      "from": "app",
+      "to": "postgres",
+      "label": "SQL, enqueue",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "from": "worker",
+      "to": "postgres",
+      "label": "claim jobs",
+      "fromSide": "right",
+      "toSide": "bottom"
+    },
+    {
+      "from": "migrate",
+      "to": "postgres",
+      "label": "migrate first"
+    },
+    {
+      "from": "app",
+      "to": "files",
+      "label": "uploads"
+    },
+    {
+      "from": "worker",
+      "to": "files",
+      "label": "outputs"
+    },
+    {
+      "from": "worker",
+      "to": "docler",
+      "label": "convert files"
+    },
+    {
+      "from": "app",
+      "to": "openrouter",
+      "label": "chat, reports",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "straight"
+    },
+    {
+      "from": "worker",
+      "to": "openrouter",
+      "label": "ingest, studio",
+      "fromSide": "right",
+      "toSide": "bottom",
+      "via": [
+        [
+          1085,
+          652
+        ]
+      ]
+    },
+    {
+      "from": "worker",
+      "to": "gemini",
+      "label": "speech",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "app",
+      "to": "github",
+      "label": "OAuth",
+      "variant": "security",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "from": "app",
+      "to": "rustrak",
+      "label": "events",
+      "variant": "dashed",
+      "fromSide": "left",
+      "toSide": "top"
+    },
+    {
+      "from": "worker",
+      "to": "rustrak",
+      "label": "events",
+      "variant": "dashed",
+      "fromSide": "left",
+      "toSide": "bottom"
+    },
+    {
+      "from": "github",
+      "to": "runner",
+      "label": "CI jobs",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "On the server",
+      "items": [
+        "Caddy is the only public entry; the app listens on 127.0.0.1:3100",
+        "app and worker run one image; migrate runs first, they start after it",
+        "docler and Rustrak are the owner's existing services, reached over their Docker networks",
+        "scripts/deploy.sh: origin/main only, ssh, compose build and up --wait, then /api/health must report the new commit"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Model providers",
+      "items": [
+        "Production: LANGUAGE_PROVIDER=openrouter; embeddings and images follow it",
+        "Speech stays on Gemini directly (google.speech)",
+        "Every call passes the metered wrapper and the daily budget first"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Hardening (M7)",
+      "items": [
+        "app and worker: cap_drop ALL, no-new-privileges, pids and memory limits",
+        "the worker gets no auth secrets; the app gets no docler token",
+        "the self-hosted runner is why the repository stays private"
+      ]
+    }
+  ]
+}

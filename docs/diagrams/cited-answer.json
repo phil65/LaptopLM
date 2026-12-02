@@ -1,0 +1,366 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "A cited answer: from question to highlighted passage",
+    "output": "docs/diagrams/cited-answer.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/phil65/LaptopLM.git",
+      "provider": "github",
+      "revision": "431131fac39d6c1e5cdc39f0915c3521fad861b1"
+    }
+  },
+  "participants": [
+    {
+      "id": "view",
+      "type": "frontend",
+      "label": "Source view",
+      "sublabel": "sources panel",
+      "sources": [
+        {
+          "path": "src/app/notebooks/[id]/sources/source-view.tsx",
+          "line": 116,
+          "end_line": 130
+        },
+        {
+          "path": "src/app/notebooks/[id]/sources/open-source.ts",
+          "line": 37,
+          "end_line": 42
+        }
+      ]
+    },
+    {
+      "id": "panel",
+      "type": "frontend",
+      "label": "Chat panel",
+      "sublabel": "browser",
+      "sources": [
+        {
+          "path": "src/app/notebooks/[id]/chat/answer-markdown.tsx",
+          "line": 96,
+          "end_line": 104
+        }
+      ]
+    },
+    {
+      "id": "route",
+      "type": "backend",
+      "label": "Chat route",
+      "sublabel": "lib/chat/answer",
+      "sources": [
+        {
+          "path": "src/lib/chat/answer.ts",
+          "line": 185,
+          "end_line": 287
+        },
+        {
+          "path": "src/lib/chat/answer.ts",
+          "line": 397,
+          "end_line": 516
+        }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "cloud",
+      "label": "Model API",
+      "sublabel": "via lib/ai, metered",
+      "sources": [
+        {
+          "path": "src/lib/ai/index.ts",
+          "line": 319,
+          "end_line": 329
+        }
+      ]
+    },
+    {
+      "id": "tool",
+      "type": "backend",
+      "label": "search_sources",
+      "sublabel": "tool, one per answer",
+      "sources": [
+        {
+          "path": "src/lib/chat/search-tool.ts",
+          "line": 86,
+          "end_line": 150
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "type": "backend",
+      "label": "Hybrid search",
+      "sublabel": "lib/search",
+      "sources": [
+        {
+          "path": "src/lib/search/index.ts",
+          "line": 127,
+          "end_line": 192
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "pgvector, tsvector",
+      "sources": [
+        {
+          "path": "src/lib/chat/messages.ts",
+          "line": 161,
+          "end_line": 188
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 160,
+      "to": 290,
+      "label": "Request"
+    },
+    {
+      "from": 296,
+      "to": 640,
+      "label": "Agentic search"
+    },
+    {
+      "from": 646,
+      "to": 846,
+      "label": "Answer, checked and stored"
+    },
+    {
+      "from": 852,
+      "to": 950,
+      "label": "Open the passage"
+    }
+  ],
+  "messages": [
+    {
+      "id": "ask",
+      "from": "panel",
+      "to": "route",
+      "y": 172,
+      "label": "POST question",
+      "variant": "emphasis",
+      "note": "same origin, session, owner check, rate and budget, one answer at a time"
+    },
+    {
+      "id": "turn",
+      "from": "route",
+      "to": "db",
+      "y": 236,
+      "label": "history, ticked ready sources"
+    },
+    {
+      "id": "turn-rows",
+      "from": "db",
+      "to": "route",
+      "y": 264,
+      "label": "rows",
+      "variant": "return"
+    },
+    {
+      "id": "stream",
+      "from": "route",
+      "to": "model",
+      "y": 310,
+      "label": "streamChat, 4 steps max",
+      "variant": "emphasis",
+      "note": "sources fenced in a random boundary; reserved against the budget first"
+    },
+    {
+      "id": "call",
+      "from": "model",
+      "to": "tool",
+      "y": 374,
+      "label": "search_sources(query)"
+    },
+    {
+      "id": "find",
+      "from": "tool",
+      "to": "search",
+      "y": 402,
+      "label": "searchChunks"
+    },
+    {
+      "id": "embed",
+      "from": "search",
+      "to": "model",
+      "y": 430,
+      "label": "embedQuery (metered)",
+      "variant": "default"
+    },
+    {
+      "id": "vector",
+      "from": "model",
+      "to": "search",
+      "y": 458,
+      "label": "768-d vector",
+      "variant": "return"
+    },
+    {
+      "id": "rank",
+      "from": "search",
+      "to": "db",
+      "y": 486,
+      "label": "vector top 20, full text top 20"
+    },
+    {
+      "id": "ranked",
+      "from": "db",
+      "to": "search",
+      "y": 514,
+      "label": "chunk IDs",
+      "variant": "return",
+      "note": "Reciprocal Rank Fusion (k = 60), top 8"
+    },
+    {
+      "id": "hits",
+      "from": "search",
+      "to": "tool",
+      "y": 570,
+      "label": "hits with page, label",
+      "variant": "return"
+    },
+    {
+      "id": "passages",
+      "from": "tool",
+      "to": "model",
+      "y": 598,
+      "label": "passages [1] .. [n]",
+      "variant": "return",
+      "note": "numbered across the answer; may search again"
+    },
+    {
+      "id": "text",
+      "from": "model",
+      "to": "route",
+      "y": 660,
+      "label": "text with [n] markers",
+      "variant": "return"
+    },
+    {
+      "id": "deltas",
+      "from": "route",
+      "to": "panel",
+      "y": 688,
+      "label": "streamed text",
+      "variant": "return",
+      "note": "a chip only for a passage that has arrived"
+    },
+    {
+      "id": "store",
+      "from": "route",
+      "to": "db",
+      "y": 744,
+      "label": "store chat_message",
+      "variant": "emphasis",
+      "note": "citation check first: invented markers dropped, links only to given addresses"
+    },
+    {
+      "id": "stored",
+      "from": "route",
+      "to": "panel",
+      "y": 830,
+      "label": "stored text, citations",
+      "variant": "return"
+    },
+    {
+      "id": "open",
+      "from": "panel",
+      "to": "view",
+      "y": 870,
+      "label": "chip click",
+      "variant": "emphasis",
+      "note": "laptoplm:open-source; the passage text is found, scrolled to, highlighted"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "panel",
+      "from": 168,
+      "to": 876,
+      "type": "frontend"
+    },
+    {
+      "participant": "route",
+      "from": 172,
+      "to": 836,
+      "type": "backend"
+    },
+    {
+      "participant": "db",
+      "from": 232,
+      "to": 270,
+      "type": "database"
+    },
+    {
+      "participant": "model",
+      "from": 310,
+      "to": 666,
+      "type": "cloud"
+    },
+    {
+      "participant": "tool",
+      "from": 374,
+      "to": 604,
+      "type": "backend"
+    },
+    {
+      "participant": "search",
+      "from": 402,
+      "to": 576,
+      "type": "backend"
+    },
+    {
+      "participant": "db",
+      "from": 482,
+      "to": 520,
+      "type": "database"
+    },
+    {
+      "participant": "db",
+      "from": 740,
+      "to": 760,
+      "type": "database"
+    },
+    {
+      "participant": "view",
+      "from": 870,
+      "to": 930,
+      "type": "frontend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Agentic retrieval",
+      "items": [
+        "The model decides when and how often to search: at most 6 searches, 4 steps",
+        "The last step gets no tools and the results as text (OpenRouter called the tool anyway)",
+        "Searches cover only the notebook's ticked, ready sources, read on the server"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Citations",
+      "items": [
+        "Each marker names one passage; a chunk found twice keeps its first number",
+        "The stored citation keeps the passage text, page and printed page label",
+        "So a chip still shows its passage after the source was re-indexed or deleted"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Untrusted output",
+      "items": [
+        "Model text renders through one Markdown renderer without raw HTML",
+        "Links survive only to addresses a passage gave (M7 OUTPUT-1)",
+        "While streaming, links and images show as text"
+      ]
+    }
+  ]
+}
