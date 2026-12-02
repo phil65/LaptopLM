@@ -340,7 +340,7 @@ async function requeue(
   throw new Error(`Job ${id} keeps colliding with others of its dedupe key`);
 }
 
-type PayloadKey = "sourceId" | "notebookId";
+type PayloadKey = "sourceId" | "notebookId" | "outputId";
 
 /**
  * A payload field that names what a job works on, as the expression indexes on `job`
@@ -353,6 +353,8 @@ export function payloadField(key: PayloadKey): SQL {
       return sql`(${job.payload} ->> 'sourceId')`;
     case "notebookId":
       return sql`(${job.payload} ->> 'notebookId')`;
+    case "outputId":
+      return sql`(${job.payload} ->> 'outputId')`;
   }
 }
 

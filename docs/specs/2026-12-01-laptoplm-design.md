@@ -162,12 +162,13 @@ Better Auth brings `user`, `session`, `account`, `verification`. Ours:
   notebook summary is made from the other sources.
 - `chat_message`: notebook, role, AI SDK `UIMessage` parts (JSONB), citation
   map.
-- `audio_overview`: notebook, status, progress, language, length, script
-  (JSONB), audio path, duration.
-- `studio_output`: notebook, type (mind map, quiz, flashcards,
-  presentation, video, infographic), status, progress, options, content
-  (JSONB: the tree, the questions, the cards, the slide Markdown, the
-  narration), file keys (PDF, PNGs, MP4, image), source IDs.
+- `studio_output`: every studio output but reports, the audio overview too
+  (one table, so the studio's list is one query): notebook, type (audio,
+  mind map, quiz, flashcards, presentation, video, infographic, data table),
+  status, progress, options, title, content (JSONB: the script, the tree,
+  the questions, the cards, the slide Markdown, the narration, the table),
+  files (storage keys with role, type, size: MP3, PDF, PPTX, PNGs, MP4,
+  image), source IDs, error.
 - `job`: type, payload, status, attempts, max attempts, run-after,
   `locked_until`, `dedupe_key`, error.
 - `usage`: user, model, operation, status (reserved, settled), input and

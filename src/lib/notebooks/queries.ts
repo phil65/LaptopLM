@@ -137,8 +137,17 @@ export async function deleteNotebook(
       .where(
         and(eq(schema.source.notebookId, notebookId), isNotNull(schema.source.fileKey)),
       );
+    // Under the notebook's lock, which a studio job finishing takes too: its files are
+    // either here or never written (src/lib/studio-outputs/queries.ts, finishOutput).
+    const outputs = await tx
+      .select({ files: schema.studioOutput.files })
+      .from(schema.studioOutput)
+      .where(eq(schema.studioOutput.notebookId, notebookId));
     await tx.delete(schema.notebook).where(eq(schema.notebook.id, notebookId));
-    return files.map((file) => file.fileKey!);
+    return [
+      ...files.map((file) => file.fileKey!),
+      ...outputs.flatMap((output) => output.files.map((file) => file.key)),
+    ];
   });
   // After the commit, so a rollback never loses a file its row still names; a file that
   // can't be removed is only logged (the notebook is gone either way).

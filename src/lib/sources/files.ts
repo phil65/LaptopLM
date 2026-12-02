@@ -121,6 +121,8 @@ const EXTENSIONS: Partial<Record<string, string>> = {
   "image/jpeg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
+  "audio/mpeg": "mp3",
+  "video/mp4": "mp4",
 };
 
 // The name a download is saved under: the title, with the extension of what the file
@@ -136,8 +138,12 @@ export function downloadName(title: string, contentType: string): string {
 }
 
 // RFC 6266 with RFC 8187's UTF-8 name, and a plain ASCII one for clients without it.
-// encodeURIComponent leaves `'()*` alone, which the extended value must encode.
-export function contentDisposition(name: string): string {
+// encodeURIComponent leaves `'()*` alone, which the extended value must encode. `inline`
+// only for types a browser plays or shows without running anything (generated media).
+export function contentDisposition(
+  name: string,
+  disposition: "attachment" | "inline" = "attachment",
+): string {
   // Whatever title the name came from: no bidi controls or invisible characters in the
   // name the browser saves under (the UTF-8 one).
   const filename = name.replaceAll(INVISIBLE, " ").replaceAll(/\s+/gu, " ").trim();
@@ -147,7 +153,7 @@ export function contentDisposition(name: string): string {
     /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 type Received = { path: string; filename: string; size: number };

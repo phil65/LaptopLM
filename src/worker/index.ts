@@ -8,6 +8,7 @@ import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
 import { pruneDone } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
+import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
 import { sentryOptions } from "@/lib/observability";
 
 const jobs = createRegistry([noopJob, ingestJob, notebookSummaryJob]);
@@ -73,16 +74,31 @@ try {
   await runWorker({
     registry: jobs,
     signal: shutdown.signal,
-    // Sources and notebook summaries no job will settle any more (a crash between a job's
-    // failure and its onFailed, a job type this worker doesn't know); then a batch of done
-    // jobs past their retention.
+    // Sources, notebook summaries and studio outputs no job will settle any more (a crash
+    // between a job's failure and its onFailed, a job type this worker doesn't know), each
+    // on its own (one that fails doesn't keep the other from running); then a batch of
+    // done jobs past their retention.
     async sweep() {
-      const counts = await reconcileIngestion();
-      if (counts.sources + counts.summaries > 0) {
+      const [ingestion, studio] = await Promise.allSettled([
+        reconcileIngestion(),
+        reconcileStudioOutputs(),
+      ]);
+      const counts = {
+        ...(ingestion.status === "fulfilled" && ingestion.value),
+        outputs: studio.status === "fulfilled" ? studio.value : 0,
+      };
+      if ((counts.sources ?? 0) + (counts.summaries ?? 0) + counts.outputs > 0) {
         console.log(`worker: reconciled ${JSON.stringify(counts)}`);
       }
       const pruned = await pruneDone();
       if (pruned > 0) console.log(`worker: deleted ${pruned} done jobs`);
+      const errors = [ingestion, studio].flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length > 0)
+        throw errors.length === 1
+          ? errors[0]
+          : new AggregateError(errors, "Sweeps failed");
     },
     onTick() {
       // The first sign touches at once: healthy as soon as the loop runs.

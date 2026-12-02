@@ -251,6 +251,7 @@
         "src/lib/fetch/**",
         "src/lib/audio/**",
         "src/lib/studio/**",
+        "src/lib/studio-outputs/**",
         "src/lib/notebooks/access.ts",
         "src/lib/env.ts",
         "src/lib/observability.ts",

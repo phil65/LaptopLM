@@ -19,6 +19,7 @@ const TYPES = new Map([
   ["gif", "image/gif"],
   ["mp3", "audio/mpeg"],
   ["wav", "audio/wav"],
+  ["mp4", "video/mp4"],
   ["txt", "text/plain"],
   ["md", "text/markdown"],
   ["bin", "application/octet-stream"],
@@ -42,9 +43,12 @@ type StoredFile = {
   contentType: string;
 };
 
+// Bytes [start, end) of a file, as Blob.slice counts them; `size` stays the whole file's.
+export type ByteRange = { start: number; end: number };
+
 export type Storage = {
   put(data: Data, opts: { contentType: string }): Promise<{ key: string; size: number }>;
-  get(key: string): Promise<StoredFile | null>;
+  get(key: string, opts?: { range?: ByteRange }): Promise<StoredFile | null>;
   remove(key: string): Promise<void>;
 };
 
@@ -99,7 +103,7 @@ export function createStorage(rootDir: string): Storage {
       }
     },
 
-    async get(key) {
+    async get(key, opts) {
       const path = pathFor(key);
       // One stat for existence, kind and size (exists() and size were two looks that a
       // concurrent remove could fall between). lstat: a symlink placed in the root is
@@ -113,8 +117,10 @@ export function createStorage(rootDir: string): Storage {
       }
       if (!stats.isFile()) return null;
       const extension = key.slice(key.lastIndexOf(".") + 1);
+      const file = Bun.file(path);
+      const range = opts?.range;
       return {
-        stream: Bun.file(path).stream(),
+        stream: range ? file.slice(range.start, range.end).stream() : file.stream(),
         size: stats.size,
         contentType: TYPES.get(extension) ?? "application/octet-stream",
       };
@@ -137,5 +143,5 @@ function storage(): Storage {
 }
 
 export const put: Storage["put"] = (data, opts) => storage().put(data, opts);
-export const get: Storage["get"] = (key) => storage().get(key);
+export const get: Storage["get"] = (key, opts) => storage().get(key, opts);
 export const remove: Storage["remove"] = (key) => storage().remove(key);

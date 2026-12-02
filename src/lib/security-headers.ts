@@ -69,17 +69,22 @@ export function securityHeaders({ dev }: { dev: boolean }): HeaderEntry[] {
 // restrict further, but Next sends one value per key.
 export const FILE_POLICY = "default-src 'none'; frame-ancestors 'none'; sandbox";
 
+// The routes that serve stored files: uploads, and what studio outputs made (audio, video,
+// slides, images; src/lib/studio-outputs/files.ts). All of /api/studio-outputs: the policy
+// is harmless on its JSON, and a narrower pattern could miss a file route added later.
+export const FILE_ROUTES = ["/api/files/:path*", "/api/studio-outputs/:path*"];
+
 // For next.config.ts `headers()`. Next applies every rule whose source matches, and for
-// the same key the last one wins: the files rule comes last.
+// the same key the last one wins: the file rules come last.
 export function headerRules({ dev }: { dev: boolean }): HeaderRule[] {
   return [
     { source: "/:path*", headers: securityHeaders({ dev }) },
-    {
-      source: "/api/files/:path*",
+    ...FILE_ROUTES.map((source) => ({
+      source,
       headers: [
         { key: "Content-Security-Policy", value: FILE_POLICY },
         { key: "X-Content-Type-Options", value: "nosniff" },
       ],
-    },
+    })),
   ];
 }

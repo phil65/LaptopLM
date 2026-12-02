@@ -79,6 +79,7 @@ test("the extension comes from the content type", async () => {
     ["image/webp", "webp", "image/webp"],
     ["image/gif", "gif", "image/gif"],
     ["audio/mpeg", "mp3", "audio/mpeg"],
+    ["video/mp4", "mp4", "video/mp4"],
     ["text/plain; charset=utf-8", "txt", "text/plain"],
     ["text/markdown", "md", "text/markdown"],
     // Never stored or served as HTML: the content may come from anywhere.
@@ -112,6 +113,16 @@ test("a key with an unknown extension is served as octet-stream", async () => {
     await Bun.write(join(root, key), bytes);
     expect((await storage.get(key))!.contentType).toBe("application/octet-stream");
   }
+});
+
+test("a range reads only its bytes, and the size stays the file's", async () => {
+  const { storage } = fresh();
+  const { key } = await storage.put(bytes, { contentType: "application/pdf" });
+  const part = await storage.get(key, { range: { start: 2, end: 7 } });
+  expect(part!.size).toBe(bytes.length);
+  expect(await readAll(part!.stream)).toEqual(bytes.slice(2, 7));
+  const tail = await storage.get(key, { range: { start: 9, end: bytes.length } });
+  expect(new TextDecoder().decode(await readAll(tail!.stream))).toBe("hello");
 });
 
 test("two puts give different keys", async () => {

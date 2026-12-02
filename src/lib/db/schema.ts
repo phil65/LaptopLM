@@ -437,12 +437,89 @@ export const job = pgTable(
       .on(table.dedupeKey)
       .where(sql`${table.status} = 'queued'`),
     index("job_status_run_after_idx").on(table.status, table.runAfter),
-    // What the reconciliation (src/lib/ingest/reconcile.ts) and the jobs' own checks look
-    // up: the jobs of a source or a notebook. Queries compare exactly these expressions
+    // What the reconciliations (src/lib/ingest/reconcile.ts,
+    // src/lib/studio-outputs/reconcile.ts) and the jobs' own checks look up: the jobs of a
+    // source, a notebook or a studio output. Queries compare exactly these expressions
     // (payloadField in src/lib/jobs/queue.ts), or the index isn't used.
     index("job_payload_source_id_idx").on(sql`(${table.payload} ->> 'sourceId')`),
     index("job_payload_notebook_id_idx").on(sql`(${table.payload} ->> 'notebookId')`),
+    index("job_payload_output_id_idx").on(sql`(${table.payload} ->> 'outputId')`),
   ],
 );
 
 export type Job = typeof job.$inferSelect;
+
+// Every studio output that isn't a note (src/lib/studio-outputs): the audio overview too,
+// so the studio's list is one query. Each type's job fills `content` and `files`.
+export const studioOutputType = pgEnum("studio_output_type", [
+  "audio",
+  "mind_map",
+  "quiz",
+  "flashcards",
+  "presentation",
+  "video",
+  "infographic",
+  "data_table",
+]);
+export const studioOutputStatus = pgEnum("studio_output_status", [
+  "queued",
+  "running",
+  "ready",
+  "failed",
+]);
+
+// Where a running output's job is, for the UI ("Recording", 2 of 4).
+export type StudioOutputProgress = { step: string; done?: number; total?: number };
+
+// A file an output's job stored: `key` is the storage's (it stays on the server); `index`
+// orders files of one role (slide n's PNG). Served by position in the list
+// (/api/studio-outputs/[id]/files/[n]).
+export type StudioOutputFile = {
+  role: "mp3" | "pdf" | "pptx" | "png" | "mp4" | "image";
+  key: string;
+  contentType: string;
+  size: number;
+  index?: number;
+};
+
+export const studioOutput = pgTable(
+  "studio_output",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    notebookId: uuid("notebook_id")
+      .notNull()
+      .references(() => notebook.id, { onDelete: "cascade" }),
+    type: studioOutputType("type").notNull(),
+    status: studioOutputStatus("status").notNull().default("queued"),
+    progress: jsonb<StudioOutputProgress>("progress"),
+    // What the user chose (format, length, language, customize, …), validated per type
+    // (src/lib/studio-outputs/options.ts).
+    options: jsonb<Record<string, unknown>>("options").notNull().default({}),
+    title: text("title").notNull(),
+    // The type's data once ready: the tree, the questions, the cards, the slides'
+    // Markdown, the narration, the script, the table.
+    content: jsonb<Record<string, unknown>>("content"),
+    files: jsonb<StudioOutputFile[]>("files").notNull().default([]),
+    // The ticked ready sources it was made from.
+    sourceIds: jsonb<string[]>("source_ids").notNull().default([]),
+    // User-facing, set when it failed.
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("studio_output_notebook_id_created_at_idx").on(
+      table.notebookId,
+      table.createdAt,
+    ),
+    // The per-user cap and the reconciliation sweep look only at these.
+    index("studio_output_active_idx")
+      .on(table.status)
+      .where(sql`${table.status} in ('queued', 'running')`),
+  ],
+);
+
+export type StudioOutput = typeof studioOutput.$inferSelect;

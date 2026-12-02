@@ -73,13 +73,23 @@ describe("headerRules", () => {
 
   // A stored file opened as a document (an SVG or HTML someone uploaded, a link to it in
   // a source) runs nothing and loads nothing, on top of the route's attachment header.
-  test("stored files get a sandbox that allows nothing", () => {
-    const headers = headersFor("/api/files/abc");
-    expect(headers["Content-Security-Policy"]).toBe(
-      "default-src 'none'; frame-ancestors 'none'; sandbox",
-    );
-    expect(headers["X-Content-Type-Options"]).toBe("nosniff");
-    expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
-    expect(rules.at(-1)?.source).toBe("/api/files/:path*");
+  // Studio outputs' files likewise (audio, video, slides, images made from sources).
+  test.each(["/api/files/abc", "/api/studio-outputs/abc/files/0"])(
+    "stored files get a sandbox that allows nothing: %s",
+    (path) => {
+      const headers = headersFor(path);
+      expect(headers["Content-Security-Policy"]).toBe(
+        "default-src 'none'; frame-ancestors 'none'; sandbox",
+      );
+      expect(headers["X-Content-Type-Options"]).toBe("nosniff");
+      expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
+    },
+  );
+
+  test("the file rules come after the app's", () => {
+    expect(rules.slice(-2).map((rule) => rule.source)).toEqual([
+      "/api/files/:path*",
+      "/api/studio-outputs/:path*",
+    ]);
   });
 });
