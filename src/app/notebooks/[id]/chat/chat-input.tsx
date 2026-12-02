@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { useChatDraft } from "../chat-draft";
+import { countLabel } from "../sources/data";
 
 // The prompt box at the bottom of the chat: Enter sends, Shift+Enter is a new line; the
 // count of sources the answer will search; Stop while an answer is on its way. A topic
@@ -17,7 +18,7 @@ const MAX_LENGTH = 4_000;
 
 export function ChatInput({
   notebookId,
-  sourceCount,
+  counts,
   hint,
   empty = false,
   busy,
@@ -26,7 +27,7 @@ export function ChatInput({
 }: {
   notebookId: string;
   // Ticked and ready: what the answer searches.
-  sourceCount: number;
+  counts: { sources: number; notes: number };
   // Why nothing can be asked yet; null when it can.
   hint: string | null;
   // Nothing in the notebook yet: a count of 0 is no warning then.
@@ -91,10 +92,10 @@ export function ChatInput({
         <span
           className={cn(
             "shrink-0 self-center text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-            sourceCount === 0 && !empty && "text-destructive",
+            counts.sources + counts.notes === 0 && !empty && "text-destructive",
           )}
         >
-          {sourceCount === 1 ? "1 source" : `${sourceCount} sources`}
+          {countLabel(counts)}
         </span>
         {busy ? (
           <Button

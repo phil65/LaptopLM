@@ -159,6 +159,14 @@ async function storedAnswer(
   return row!;
 }
 
+// Notes start unticked (exploration F2): ticked here where a test searches one.
+async function tick(sourceId: string) {
+  await getDb()
+    .update(schema.source)
+    .set({ selected: true })
+    .where(eq(schema.source.id, sourceId));
+}
+
 function search(notebookId: string, sourceIds: string[], query: string) {
   return searchChunks(
     { notebookId, sourceIds, query },
@@ -167,7 +175,7 @@ function search(notebookId: string, sourceIds: string[], query: string) {
 }
 
 describe("creating notes", () => {
-  test("a manual note gets a selected source of kind note, queued for indexing after a short delay", async () => {
+  test("a manual note gets an unselected source of kind note, queued for indexing after a short delay", async () => {
     const { user, notebook } = await setup();
     const before = Date.now();
     const note = await createNote(user.id, notebook.id, {
@@ -188,7 +196,8 @@ describe("creating notes", () => {
       notebookId: notebook.id,
       kind: "note",
       status: "queued",
-      selected: true,
+      // Kept apart from the sources until ticked (exploration F2).
+      selected: false,
       title: "My idea",
       markdown: note.markdown,
     });
@@ -392,6 +401,14 @@ describe("indexing", () => {
       extractionPath: "note",
     });
     expect(await chunksOf(note.sourceId!)).toHaveLength(1);
+    // Unticked by default: not searched until the user ticks it.
+    const before = await search(
+      notebook.id,
+      [text.id, note.sourceId!],
+      "subduction crust",
+    );
+    expect(before.every((hit) => hit.sourceId !== note.sourceId)).toBe(true);
+    await tick(note.sourceId!);
     const hits = await search(notebook.id, [text.id, note.sourceId!], "subduction crust");
     expect(hits[0]).toMatchObject({ sourceId: note.sourceId, title: "Subduction" });
     // Unticked, it isn't searched.
@@ -480,6 +497,7 @@ describe("indexing", () => {
   test("quick successive saves queue one re-index, which indexes the last text", async () => {
     const { user, notebook } = await setup();
     const note = await createNote(user.id, notebook.id, { markdown: "First draft." });
+    await tick(note.sourceId!);
     await ingest(note.sourceId!);
     for (const markdown of ["Second draft.", "Third draft.", "Final granite draft."]) {
       // oxlint-disable-next-line no-await-in-loop -- saves one after another
@@ -585,13 +603,14 @@ describe("studio notes", () => {
       status: "ready",
       markdown: "Magma [1] rises. x y",
       indexStatus: "queued",
-      selected: true,
+      selected: false,
     });
     expect(finished.citations).toHaveLength(1);
     // Finishing twice does nothing.
     expect(await finishStudioNote(note.id, "Again")).toBe(false);
 
     await ingest(finished.sourceId!);
+    await tick(finished.sourceId!);
     const hits = await search(notebook.id, [finished.sourceId!], "magma");
     expect(hits.map((hit) => hit.text)).toEqual(["Magma rises. x y"]);
   });
@@ -660,7 +679,7 @@ describe("deleting and listing", () => {
         sourceId: first.sourceId,
         indexStatus: "ready",
         error: null,
-        selected: true,
+        selected: false,
       },
       expect.objectContaining({ id: second.id, indexStatus: "queued" }),
     ]);

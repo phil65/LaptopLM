@@ -195,7 +195,7 @@ test("a failed source shows why and retries; rename, note, select, remove", asyn
   // Only ready sources count: the failed one is never selectable, nor counted.
   await checkbox.click();
   await expect(checkbox).not.toBeChecked();
-  await expect(sources.getByText("0 of 1 selected")).toBeVisible();
+  await expect(sources.getByText("0 of 1 source selected")).toBeVisible();
   await sources.getByRole("checkbox", { name: "Select all" }).click();
   await expect(checkbox).toBeChecked();
   await page.reload();

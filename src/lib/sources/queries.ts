@@ -557,7 +557,7 @@ export async function setSourceSelected(
   await getDb().update(source).set({ selected }).where(eq(source.id, existing.id));
 }
 
-/** "Select all" (or none): every source of the notebook. */
+/** "Select all" (or none): every source of the notebook; notes keep their own boxes. */
 export async function setAllSourcesSelected(
   userId: string,
   notebookId: string,
@@ -567,5 +567,5 @@ export async function setAllSourcesSelected(
   await getDb()
     .update(source)
     .set({ selected })
-    .where(eq(source.notebookId, notebook.id));
+    .where(and(eq(source.notebookId, notebook.id), ne(source.kind, "note")));
 }

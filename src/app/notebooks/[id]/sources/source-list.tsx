@@ -123,8 +123,9 @@ export function SourceList({
 function SelectAll() {
   const { data, notebookId, readOnly, saveSelection: select } = useWorkspace();
   const id = useId();
-  // Only ready sources and notes are searched, so only they count; "select all" sets every
-  // one, so one that becomes ready later follows the choice (data.ts).
+  // Only ready sources are searched, so only they count; "select all" sets every source
+  // (notes keep their own boxes), so one that becomes ready later follows the choice
+  // (data.ts).
   const { ready, selected, checked } = selectionSummary(data);
 
   function toggle() {
@@ -137,10 +138,14 @@ function SelectAll() {
 
   return (
     <div className="flex items-center justify-between gap-2 py-1 pr-2 pl-4 text-sm text-muted-foreground">
-      <span>{ready === 0 ? "None ready yet" : `${selected} of ${ready} selected`}</span>
+      <span>
+        {ready === 0
+          ? "None ready yet"
+          : `${selected} of ${ready} ${ready === 1 ? "source" : "sources"} selected`}
+      </span>
       <div className="flex items-center gap-2">
         <Label htmlFor={id} className="cursor-pointer font-normal">
-          Select all
+          Select all sources
         </Label>
         {/* In a box like the rows' own, so the checkboxes line up. */}
         <div className="flex size-9 items-center justify-center">
@@ -257,8 +262,10 @@ function SourceRow({ source, onOpen }: { source: SourceItem; onOpen: () => void 
           </DropdownMenu>
         )}
         <div className="flex size-9 shrink-0 items-center justify-center">
+          {/* A failed source is never searched: shown unticked, whatever it's set to
+            (it's ticked again as it was once a retry reads it). */}
           <Checkbox
-            checked={source.selected}
+            checked={source.selected && !failed}
             onCheckedChange={(checked) => toggle(checked === true)}
             disabled={readOnly || source.status !== "ready"}
             aria-label={`Use ${source.title}`}

@@ -174,7 +174,9 @@ function queueIndexing(tx: Tx, sourceId: string): Promise<string | null> {
   });
 }
 
-// A new source for a ready note, queued for indexing; selected, like a new source.
+// A new source for a ready note, queued for indexing. Not selected: as in NotebookLM,
+// notes stay apart from the sources, so answers and studio outputs don't cite the
+// model's own briefing doc back (exploration F2); the user can tick one on purpose.
 async function addNoteSource(
   tx: Tx,
   row: Pick<schema.Note, "notebookId" | "kind" | "title" | "markdown">,
@@ -185,6 +187,7 @@ async function addNoteSource(
       notebookId: row.notebookId,
       kind: "note",
       status: "queued",
+      selected: false,
       title: row.title,
       markdown: indexedText(row.kind, row.markdown),
       contentType: "text/markdown",

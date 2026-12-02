@@ -43,7 +43,7 @@ import {
   type ChatUIMessage,
 } from "./chat/messages";
 import { PANEL_CLASS, PanelHeader } from "./panel";
-import { isPending, type PanelData } from "./sources/data";
+import { isPending, searchedCounts, type PanelData } from "./sources/data";
 import { useWorkspace } from "./sources/workspace";
 import { useWorkspaceLayout } from "./workspace-layout";
 
@@ -51,18 +51,6 @@ import { useWorkspaceLayout } from "./workspace-layout";
 // conversation, the prompt box at the bottom. The server owns the conversation: the
 // page's first copy comes from the database (loadChat), and the transport sends only the
 // question being answered (src/lib/chat/answer.ts).
-
-// What an answer searches: ticked sources and notes that are ready (the route reads the
-// same at request time).
-function readyCount(data: PanelData): number {
-  const sources = data.sources.filter(
-    (source) => source.selected && source.status === "ready",
-  ).length;
-  const notes = data.notes.filter(
-    (note) => note.selected && note.indexStatus === "ready",
-  ).length;
-  return sources + notes;
-}
 
 function blockedHint(data: PanelData, count: number, readOnly: boolean): string | null {
   // An example: the chat route refuses it (it's not the user's notebook).
@@ -74,6 +62,9 @@ function blockedHint(data: PanelData, count: number, readOnly: boolean): string 
   if (data.sources.some((source) => isPending(source.status))) {
     return "Your sources are being read: ask once one is ready, or tick a ready one.";
   }
+  // Notes start unticked (exploration F2).
+  if (data.sources.length === 0)
+    return "Tick a note in the sources panel to ask about it.";
   return "Tick a ready source in the sources panel to ask about it.";
 }
 
@@ -113,8 +104,9 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
     throttle: 50,
   });
   const busy = status === "submitted" || status === "streaming";
-  const count = readyCount(data);
-  const hint = blockedHint(data, count, readOnly);
+  // What an answer searches (the route reads the same at request time).
+  const counts = searchedCounts(data);
+  const hint = blockedHint(data, counts.sources + counts.notes, readOnly);
   // A new notebook: the empty state, in the middle of the column.
   const blank = data.sources.length === 0 && data.notes.length === 0;
 
@@ -283,7 +275,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
       ) : (
         <ChatInput
           notebookId={notebookId}
-          sourceCount={count}
+          counts={counts}
           hint={hint}
           empty={blank}
           busy={busy}
@@ -423,11 +415,11 @@ function Summary({
       </p>
     );
   }
-  // Notes count as sources once they're indexed; the summary is of the sources.
+  // A ticked note can be asked about; the summary is of the sources.
   if (hasNotes) {
     return (
       <p className="text-sm text-muted-foreground">
-        Ask about your notes below. Add sources for a summary of the notebook and
+        Tick a note to ask about it below. Add sources for a summary of the notebook and
         questions to ask.
       </p>
     );

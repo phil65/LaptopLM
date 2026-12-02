@@ -55,7 +55,8 @@ test("a note is written, saves itself, previews, gets indexed, is renamed and de
   await expect(row.getByRole("checkbox", { name: "Use Field notes" })).toBeEnabled(
     INDEXED,
   );
-  await expect(row.getByRole("checkbox", { name: "Use Field notes" })).toBeChecked();
+  // Notes stay apart from the sources until ticked (exploration F2).
+  await expect(row.getByRole("checkbox", { name: "Use Field notes" })).not.toBeChecked();
   await row.getByRole("button", { name: "Field notes", exact: true }).click();
   await expect(text).toHaveValue(/^# Findings\n\n- \*\*Basalt\*\* at the ridge/);
   await expect(title).toHaveValue("Field notes");
@@ -120,14 +121,18 @@ test("notes and sources share one list; an emptied title comes back", async ({
   await group.click();
   await expect(notes).toBeVisible();
 
-  // "Select all" counts the note once it's indexed.
+  // A note starts unticked and isn't a source: ticked on purpose, the chat counts it
+  // apart (exploration F2, F12).
   const checkbox = notes.getByRole("checkbox", { name: "Use New note" });
   await expect(checkbox).toBeEnabled(INDEXED);
-  await expect(sources.getByText("1 of 1 selected")).toBeVisible();
-  await sources.getByRole("checkbox", { name: "Select all" }).click();
   await expect(checkbox).not.toBeChecked();
-  await expect(sources.getByText("0 of 1 selected")).toBeVisible();
+  await expect(sources.getByText("None ready yet")).toBeVisible();
+  const chat = page.getByRole("region", { name: "Chat" });
+  await expect(chat.getByText("0 sources", { exact: true })).toBeVisible();
+  await checkbox.click();
+  await expect(checkbox).toBeChecked();
+  await expect(chat.getByText("0 sources · 1 note", { exact: true })).toBeVisible();
   // Saved: a reload keeps it.
   await page.reload();
-  await expect(checkbox).not.toBeChecked();
+  await expect(checkbox).toBeChecked();
 });

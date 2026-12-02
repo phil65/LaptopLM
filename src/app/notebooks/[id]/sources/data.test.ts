@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  countLabel,
   iconKind,
   noteKindLabel,
   noteState,
   panelInterval,
   POLL_MS,
   precheckFile,
+  searchedCounts,
   selectionSummary,
   topicPrompt,
   urlLines,
@@ -177,10 +179,10 @@ test("notes: written, indexed, failed", () => {
 const ready = (selected: boolean) => ({ ...item("ready"), selected });
 
 describe("select all", () => {
-  test("counts ready sources and indexed notes", () => {
+  test("counts ready sources only: notes keep their own boxes, failed ones don't count", () => {
     const data = {
       ...panel([]),
-      sources: [ready(true), ready(false), item("queued")],
+      sources: [ready(true), ready(false), item("queued"), item("failed")],
       notes: [
         noteItem({ selected: true }),
         noteItem({ indexStatus: "processing", selected: true }),
@@ -193,42 +195,57 @@ describe("select all", () => {
       ],
     };
     expect(selectionSummary(data)).toEqual({
-      ready: 3,
-      selected: 2,
+      ready: 2,
+      selected: 1,
       checked: "indeterminate",
     });
   });
 
-  test("with nothing ready yet, it follows every item's checkbox", () => {
-    const data = { ...panel(["queued", "processing"]), notes: [] };
+  test("with nothing ready yet, it follows the pending sources' checkboxes", () => {
+    const data = { ...panel(["queued", "processing", "failed"]), notes: [] };
     expect(selectionSummary(data)).toEqual({ ready: 0, selected: 2, checked: true });
     expect(selectionSummary({ ...panel([]), notes: [] })).toEqual({
       ready: 0,
       selected: 0,
       checked: false,
     });
+    expect(selectionSummary(panel(["failed"])).checked).toBe(false);
   });
 
-  test("sets sources and notes with a source, as the server does", () => {
+  test("sets the sources and leaves the notes, as the server does", () => {
     const data = {
       ...panel(["ready", "queued"]),
-      notes: [
-        noteItem({ selected: true }),
-        noteItem({
-          status: "streaming",
-          sourceId: null,
-          indexStatus: null,
-          selected: null,
-        }),
-      ],
+      notes: [noteItem({ selected: true }), noteItem({ selected: false })],
     };
     const none = withAllSelected(data, false);
     expect(none.sources.map((source) => source.selected)).toEqual([false, false]);
-    expect(none.notes.map((note) => note.selected)).toEqual([false, null]);
+    expect(none.notes.map((note) => note.selected)).toEqual([true, false]);
     expect(selectionSummary(none).checked).toBe(false);
-    expect(withAllSelected(none, true).notes.map((note) => note.selected)).toEqual([
+    expect(withAllSelected(none, true).sources.map((source) => source.selected)).toEqual([
       true,
-      null,
+      true,
     ]);
+  });
+});
+
+describe("what an answer searches", () => {
+  test("ticked and ready sources and notes, counted apart", () => {
+    const data = {
+      ...panel([]),
+      sources: [ready(true), ready(false), item("queued"), { ...item("failed") }],
+      notes: [
+        noteItem({ selected: true }),
+        noteItem({ selected: false }),
+        noteItem({ indexStatus: "processing", selected: true }),
+      ],
+    };
+    expect(searchedCounts(data)).toEqual({ sources: 1, notes: 1 });
+  });
+
+  test("one format: sources, then notes when there are any", () => {
+    expect(countLabel({ sources: 0, notes: 0 })).toBe("0 sources");
+    expect(countLabel({ sources: 1, notes: 0 })).toBe("1 source");
+    expect(countLabel({ sources: 3, notes: 1 })).toBe("3 sources · 1 note");
+    expect(countLabel({ sources: 0, notes: 2 })).toBe("0 sources · 2 notes");
   });
 });

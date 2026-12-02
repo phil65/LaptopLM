@@ -111,23 +111,20 @@ export function noteState(
   return note.indexStatus === "failed" ? "index-failed" : "ready";
 }
 
-// Sources and notes as one set of checkboxes: "select all" covers both, as the server's
-// setAllSourcesSelected sets every source row, notes' included.
+// "Select all" covers the sources, not the notes: as in NotebookLM, notes stay apart
+// (unticked when made, src/lib/notes/queries.ts) and are ticked one by one on purpose,
+// as the server's setAllSourcesSelected leaves them (exploration F2).
 function checkables(data: PanelData): { ready: boolean; selected: boolean }[] {
-  return [
-    ...data.sources.map((source) => ({
-      ready: source.status === "ready",
-      selected: source.selected,
-    })),
-    ...data.notes
-      .filter((note) => note.sourceId !== null && note.selected !== null)
-      .map((note) => ({ ready: noteState(note) === "ready", selected: note.selected! })),
-  ];
+  return data.sources.map((source) => ({
+    ready: source.status === "ready",
+    selected: source.selected,
+  }));
 }
 
 /**
- * "Select all": how many items are searched (ready) and selected. Only ready ones count;
- * with none ready yet, every item does, so the box shows what they'll be once ready.
+ * "Select all": how many sources are searched (ready) and selected. Only ready ones count;
+ * with none ready yet, every pending one does, so the box shows what they'll be once
+ * ready. A failed source is never searched: it doesn't count, and its box shows unticked.
  */
 export function selectionSummary(data: PanelData): {
   ready: number;
@@ -136,7 +133,12 @@ export function selectionSummary(data: PanelData): {
 } {
   const items = checkables(data);
   const ready = items.filter((item) => item.ready);
-  const counted = ready.length > 0 ? ready : items;
+  const counted =
+    ready.length > 0
+      ? ready
+      : data.sources
+          .filter((source) => isPending(source.status))
+          .map((source) => ({ ready: false, selected: source.selected }));
   const selected = counted.filter((item) => item.selected).length;
   const checked =
     counted.length > 0 && selected === counted.length
@@ -147,15 +149,32 @@ export function selectionSummary(data: PanelData): {
   return { ready: ready.length, selected, checked };
 }
 
-/** The panel with every checkbox set, as "select all" saves it. */
+/** The panel with every source's checkbox set, as "select all" saves it. */
 export function withAllSelected(data: PanelData, selected: boolean): PanelData {
+  return { ...data, sources: data.sources.map((source) => ({ ...source, selected })) };
+}
+
+/** What an answer searches: the ticked sources and notes that are ready. */
+export function searchedCounts(data: PanelData): { sources: number; notes: number } {
   return {
-    ...data,
-    sources: data.sources.map((source) => ({ ...source, selected })),
-    notes: data.notes.map((note) =>
-      note.sourceId === null || note.selected === null ? note : { ...note, selected },
-    ),
+    sources: data.sources.filter((source) => source.selected && source.status === "ready")
+      .length,
+    notes: data.notes.filter(
+      (note) => note.selected === true && noteState(note) === "ready",
+    ).length,
   };
+}
+
+const plural = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/**
+ * The one way counts read (exploration F12): "3 sources", and "3 sources · 1 note" when
+ * notes are in it too.
+ */
+export function countLabel(counts: { sources: number; notes: number }): string {
+  const sources = plural(counts.sources, "source");
+  return counts.notes > 0 ? `${sources} · ${plural(counts.notes, "note")}` : sources;
 }
 
 export type UrlLine = { line: number; url: string };

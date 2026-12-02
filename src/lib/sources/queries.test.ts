@@ -14,6 +14,7 @@ import { getDb, schema } from "@/lib/db";
 import { INGEST, NOTEBOOK_SUMMARY } from "@/lib/ingest/queue";
 import { NotFoundError } from "@/lib/notebooks/access";
 import { createNotebook, deleteNotebook } from "@/lib/notebooks/queries";
+import { createNote } from "@/lib/notes/queries";
 import { createStorage } from "@/lib/storage";
 
 import {
@@ -333,18 +334,29 @@ describe("retry, remove, select", () => {
     expect(summaries).toHaveLength(1);
   });
 
-  test("select one, select all, select none", async () => {
+  test("select one, select all, select none; notes keep their own boxes", async () => {
     const { user, notebook } = await setup();
     const first = await addTextSource(user.id, notebook.id, { text: "One" }, LIMITS);
     await addTextSource(user.id, notebook.id, { text: "Two" }, LIMITS);
+    const note = await createNote(user.id, notebook.id, { markdown: "Mine" });
+    const noteSelected = async () => {
+      const [row] = await getDb()
+        .select({ selected: schema.source.selected })
+        .from(schema.source)
+        .where(eq(schema.source.id, note.sourceId!));
+      return row?.selected;
+    };
     await setSourceSelected(user.id, first.id, false);
     const selected = async () =>
       (await listSources(user.id, notebook.id)).map((item) => item.selected);
     expect(await selected()).toEqual([false, true]);
     await setAllSourcesSelected(user.id, notebook.id);
     expect(await selected()).toEqual([true, true]);
+    expect(await noteSelected()).toBe(false);
+    await setSourceSelected(user.id, note.sourceId!, true);
     await setAllSourcesSelected(user.id, notebook.id, false);
     expect(await selected()).toEqual([false, false]);
+    expect(await noteSelected()).toBe(true);
     const other = await createTestUser();
     await expect(setAllSourcesSelected(other.id, notebook.id)).rejects.toThrow(
       NotFoundError,
