@@ -13,6 +13,7 @@ import type { StudioOutputView } from "@/lib/studio-outputs/queries";
 export type ViewerProps = { output: StudioOutputView };
 
 export const VIEWERS: Partial<Record<StudioOutputType, ComponentType<ViewerProps>>> = {
+  audio: dynamic(() => import("./audio")),
   quiz: dynamic(() => import("./quiz")),
   flashcards: dynamic(() => import("./flashcards")),
 };

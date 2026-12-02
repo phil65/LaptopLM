@@ -55,6 +55,8 @@ export const schemas = {
       // Summaries, transcription: fast and cheap.
       MODEL_FAST: z.string().min(1).default("gemini-3.5-flash-lite"),
       MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
+      // The audio overview's voices (two speakers, a style per line): Gemini directly.
+      MODEL_SPEECH: z.string().min(1).default("gemini-3.8-flash-tts"),
       // Mock models with deterministic output (src/lib/ai/mock.ts): E2E runs and local
       // work without a key.
       AI_MOCK: z.stringbool().default(false),

@@ -1,0 +1,178 @@
+"use client";
+
+import { cn } from "cn";
+import { Download, Sparkles, X } from "lucide-react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import { Button } from "@/components/ui/button";
+
+// The notebook's audio player (task 4.4): one <audio> element for the whole notebook
+// page, in a small bar at the bottom of the window, so an audio overview keeps playing
+// while the user reads sources, chats, or opens another studio output. Viewers start and
+// pause it through the context; without the provider (a viewer on its own) they play
+// inline instead.
+
+export type Track = {
+  outputId: string;
+  // The owner-checked file route (Range requests: seeking).
+  src: string;
+  title: string;
+};
+
+export type AudioPlayer = {
+  track: Track | null;
+  playing: boolean;
+  // Loads the track (unless it is the current one) and plays it.
+  play: (track: Track) => void;
+  pause: () => void;
+  // Stops and hides the player; with an output ID only if that output is playing (it
+  // was deleted, its file is gone).
+  close: (outputId?: string) => void;
+};
+
+const PlayerContext = createContext<AudioPlayer | null>(null);
+
+/** The notebook's player, or null outside <AudioPlayerProvider>. */
+export function useAudioPlayer(): AudioPlayer | null {
+  return use(PlayerContext);
+}
+
+export function AudioPlayerProvider({ children }: { children: ReactNode }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [track, setTrack] = useState<Track | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  // What the element has loaded; state for the render, the ref for the handlers.
+  const loaded = useRef<Track | null>(null);
+
+  // From the click itself, not an effect after the render: browsers allow play() in
+  // the user's gesture. The element is always rendered, so it's there to call.
+  const play = useCallback((next: Track) => {
+    const element = audio.current;
+    if (!element) return;
+    if (loaded.current?.src !== next.src) {
+      element.src = next.src;
+      setFailed(false);
+    }
+    loaded.current = next;
+    setTrack(next);
+    element.play().catch((error: unknown) => {
+      // A pause or another track before playback started: nothing to show.
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setFailed(true);
+    });
+  }, []);
+
+  const pause = useCallback(() => audio.current?.pause(), []);
+
+  const close = useCallback((outputId?: string) => {
+    if (outputId !== undefined && loaded.current?.outputId !== outputId) return;
+    const element = audio.current;
+    if (element) {
+      element.pause();
+      element.removeAttribute("src");
+      element.load();
+    }
+    loaded.current = null;
+    setTrack(null);
+    setFailed(false);
+  }, []);
+
+  // Leaving the notebook stops it (the element goes with the page); this also lets go of
+  // the connection.
+  useEffect(() => {
+    const element = audio.current;
+    return () => {
+      element?.pause();
+      element?.removeAttribute("src");
+    };
+  }, []);
+
+  const value = useMemo(
+    () => ({ track, playing, play, pause, close }),
+    [track, playing, play, pause, close],
+  );
+
+  return (
+    <PlayerContext value={value}>
+      {children}
+      {/* Room below the page's content, so the bar never covers its end (phones scroll the page). */}
+      {track && <div aria-hidden className="h-24 lg:hidden" />}
+      <section
+        aria-label="Audio player"
+        hidden={!track}
+        className={cn(
+          "fixed inset-x-3 bottom-3 z-40 rounded-2xl border bg-card p-3 shadow-lg sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-96",
+        )}
+      >
+        <div className="mb-2 flex min-w-0 items-center gap-2">
+          <p className="min-w-0 flex-1 truncate text-sm font-medium" title={track?.title}>
+            {track?.title}
+          </p>
+          <AiGenerated />
+          {track && (
+            <Button variant="ghost" size="icon" className="size-8 shrink-0" asChild>
+              <a href={track.src} download aria-label="Download audio">
+                <Download />
+              </a>
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 shrink-0"
+            aria-label="Close player"
+            onClick={() => close()}
+          >
+            <X />
+          </Button>
+        </div>
+        {/* oxlint-disable-next-line jsx-a11y/media-has-caption -- the transcript is in the viewer */}
+        <audio
+          ref={audio}
+          controls
+          preload="metadata"
+          className="h-10 w-full"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onError={() => {
+            // An element without a source (closed) reports an error too.
+            if (audio.current?.getAttribute("src")) setFailed(true);
+            setPlaying(false);
+          }}
+        />
+        {failed && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            This audio can&apos;t be played. It may have been deleted.
+          </p>
+        )}
+      </section>
+    </PlayerContext>
+  );
+}
+
+/** The label every generated audio carries. */
+export function AiGenerated({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground",
+        className,
+      )}
+    >
+      <Sparkles className="size-3" aria-hidden />
+      AI-generated
+    </span>
+  );
+}

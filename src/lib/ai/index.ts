@@ -1,9 +1,10 @@
 import "server-only";
 
-import { createGoogle } from "@ai-sdk/google";
+import { createGoogle, type GoogleSpeechModelOptions } from "@ai-sdk/google";
 import {
   embed,
   embedMany,
+  generateSpeech as sdkGenerateSpeech,
   generateText as sdkGenerateText,
   Output,
   streamText as sdkStreamText,
@@ -37,6 +38,7 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
   // Embeddings (and speech) stay on Gemini with either provider: the stored vectors are
   // gemini-embedding-2's, a query must be embedded by the same model.
   const embedding = google.embeddingModel(env.MODEL_EMBEDDING);
+  const speech = google.speech(env.MODEL_SPEECH);
   if (env.LANGUAGE_PROVIDER === "google") {
     return {
       language: {
@@ -45,9 +47,10 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
         fast: google(env.MODEL_FAST),
       },
       embedding,
+      speech,
     };
   }
-  return { language: openRouterModels(env, options), embedding };
+  return { language: openRouterModels(env, options), embedding, speech };
 }
 
 type Signal = { abortSignal?: AbortSignal };
@@ -87,6 +90,21 @@ export type StreamGenerateOptions = {
   // Without it the SDK logs every stream error itself; the caller logs its own way.
   onError?: StreamTextOnErrorCallback;
 };
+
+// Speech from a transcript (the audio overview). Gemini's TTS takes its input as `turns`
+// (text, speaker, style) in the provider's options, the top-level text then stays empty.
+export type SpeechOptions = Signal & {
+  text: string;
+  // A prebuilt voice for one speaker; two speakers name theirs in the Google options.
+  voice?: string;
+  // A BCP 47 code ("de-DE"); the provider detects the language without one.
+  language?: string;
+  google?: GoogleSpeechModelOptions;
+  // The SDK's retries of a failed call (rate limits, server errors); its default is 2.
+  maxRetries?: number;
+};
+
+export type Speech = { audio: Uint8Array; mediaType: string };
 
 // Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
 // hundreds of chunks shouldn't run into the per-minute quota at once.
@@ -172,6 +190,19 @@ export function createAi(models: Models) {
       return result.output;
     },
 
+    async generateSpeech(options: SpeechOptions): Promise<Speech> {
+      const { google, ...rest } = options;
+      // M6: reserve the budget here (audio output tokens), settle it after.
+      const result = await sdkGenerateSpeech({
+        ...rest,
+        // No outputFormat: Gemini answers with WAV then (measured, task 4.2), and raw PCM
+        // would get a WAV header from the provider. ffmpeg reads the rate from it.
+        model: models.speech,
+        ...(google && { providerOptions: { google } }),
+      });
+      return { audio: result.audio.uint8Array, mediaType: result.audio.mediaType };
+    },
+
     // The chat's answer, streamed, with its search steps. A pass-through: the route needs
     // the full result (its UI message stream, usage, steps).
     streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
@@ -217,6 +248,10 @@ export function generateObject<T>(
   options: GenerateOptions & { schema: z.ZodType<T> },
 ): Promise<T> {
   return ai().generateObject(options);
+}
+
+export function generateSpeech(options: SpeechOptions): Promise<Speech> {
+  return ai().generateSpeech(options);
 }
 
 export function streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {

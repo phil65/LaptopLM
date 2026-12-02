@@ -1,6 +1,7 @@
 // Background jobs: `bun worker`, the compose `worker`. The loop is src/lib/jobs/worker.ts.
 import { writeFile } from "node:fs/promises";
 
+import { audioJob } from "@/lib/audio/job";
 import { observabilityEnv } from "@/lib/env";
 import { ingestJob } from "@/lib/ingest/job";
 import { reconcileIngestion } from "@/lib/ingest/reconcile";
@@ -19,6 +20,7 @@ const jobs = createRegistry([
   notebookSummaryJob,
   quizJob,
   flashcardsJob,
+  audioJob(),
 ]);
 
 // compose's healthcheck fails when it's older than 30 s, so a worker that hangs or never

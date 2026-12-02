@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import { generateText, isStepCount, streamText, tool, type ModelMessage } from "ai";
-import { MockEmbeddingModelV4, MockLanguageModelV4 } from "ai/test";
+import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
 import { z } from "zod";
 
 import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
 import { createAi, createModels, openRouterModelId, type Models } from "./index";
-import { mockEmbedding, mockReport, mockValue } from "./mock";
+import { mockEmbedding, mockReport, mockSpeech, mockValue } from "./mock";
 import { asJsonOutput } from "./openrouter";
 
 const USAGE = {
@@ -43,9 +43,28 @@ function embeddingModel(
   });
 }
 
+const WAV = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3]);
+
+type SpeechCall = Parameters<MockSpeechModelV4["doGenerate"]>[0];
+
+// The mock speech model has no record of its calls (the language mock has): kept here.
+function speechModel(calls: SpeechCall[] = []): MockSpeechModelV4 {
+  return new MockSpeechModelV4({
+    doGenerate: async (call) => {
+      calls.push(call);
+      return {
+        audio: WAV,
+        warnings: [],
+        response: { timestamp: new Date(0), modelId: "speech" },
+      };
+    },
+  });
+}
+
 function models(
   overrides: Partial<Models["language"]> = {},
   embedding = embeddingModel(),
+  speech = speechModel(),
 ) {
   return {
     language: {
@@ -55,6 +74,7 @@ function models(
       ...overrides,
     },
     embedding,
+    speech,
   } satisfies Models;
 }
 
@@ -181,10 +201,37 @@ function dot(x: number[], y: number[]): number {
 
 const MOCK_ENV = parseEnv("ai", schemas.ai, { AI_MOCK: "1" });
 
+describe("speech", () => {
+  test("the speech model with the Google options; the audio's bytes", async () => {
+    const calls: SpeechCall[] = [];
+    const ai = createAi(models({}, embeddingModel(), speechModel(calls)));
+    const turns = [{ text: "Hi.", speechMetadata: { speaker: "host", style: "warm" } }];
+    const result = await ai.generateSpeech({
+      text: "",
+      language: "de-DE",
+      maxRetries: 0,
+      google: { turns },
+    });
+    expect(result.audio).toEqual(WAV);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      text: "",
+      language: "de-DE",
+      providerOptions: { google: { turns } },
+    });
+    // No format asked for: Gemini answers with WAV then (task 4.2).
+    expect(calls[0]!.outputFormat).toBeUndefined();
+  });
+});
+
 describe("AI_MOCK", () => {
   test("every model is a mock", () => {
     const mocked = createModels(MOCK_ENV);
-    for (const model of [...Object.values(mocked.language), mocked.embedding]) {
+    for (const model of [
+      ...Object.values(mocked.language),
+      mocked.embedding,
+      mocked.speech,
+    ]) {
       expect(model).toMatchObject({ provider: "mock" });
     }
   });
@@ -356,6 +403,55 @@ async function ask(
   return { text, steps, chat: ai.models.language.chat as MockLanguageModelV4 };
 }
 
+// A WAV header's fields (the canonical 44 bytes pcmToWav writes).
+function wavHeader(wav: Uint8Array) {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const ascii = (at: number) => new TextDecoder().decode(wav.subarray(at, at + 4));
+  return {
+    riff: ascii(0),
+    wave: ascii(8),
+    channels: view.getUint16(22, true),
+    rate: view.getUint32(24, true),
+    bits: view.getUint16(34, true),
+    data: view.getUint32(40, true),
+  };
+}
+
+const speechCall = (text: string) => ({
+  text: "",
+  providerOptions: { google: { turns: [{ text }] } },
+});
+
+describe("speech with the mock", () => {
+  test("a WAV as Gemini's: 16-bit mono at 24 kHz, a tone as long as each turn", async () => {
+    const ai = createAi(createModels(MOCK_ENV));
+    const turns = [
+      { text: "a".repeat(15), speechMetadata: { speaker: "host" } },
+      { text: "b".repeat(30), speechMetadata: { speaker: "guest" } },
+    ];
+    const { audio } = await ai.generateSpeech({ text: "", google: { turns } });
+    // One second and two seconds of samples, two bytes each.
+    expect(wavHeader(audio)).toEqual({
+      riff: "RIFF",
+      wave: "WAVE",
+      channels: 1,
+      rate: 24_000,
+      bits: 16,
+      data: 3 * 24_000 * 2,
+    });
+  });
+
+  test("deterministic, and bounded for short and long turns", () => {
+    expect(mockSpeech(speechCall("Hello"))).toEqual(mockSpeech(speechCall("Hello")));
+    expect(wavHeader(mockSpeech(speechCall(""))).data).toBe(0.3 * 24_000 * 2);
+    expect(wavHeader(mockSpeech(speechCall("x".repeat(10_000)))).data).toBe(
+      2 * 24_000 * 2,
+    );
+    // Without turns, the top-level text.
+    expect(wavHeader(mockSpeech({ text: "a".repeat(15) })).data).toBe(24_000 * 2);
+  });
+});
+
 describe("streamChat with the mock (the contract of task 2.0)", () => {
   test("step 1 searches for the question, step 2 cites the passage", async () => {
     const { tools, queries } = searchSources([1]);
@@ -500,6 +596,7 @@ describe("real models", () => {
     expect(real.language.fast).toMatchObject({ modelId: "fast-model" });
     expect(real.language.chat).toMatchObject({ modelId: "gemini-3.8-flash" });
     expect(real.embedding).toMatchObject({ modelId: "gemini-embedding-2" });
+    expect(real.speech).toMatchObject({ modelId: "gemini-3.8-flash-tts" });
     expect(real.language.chat).toMatchObject({ provider: "google.generative-ai" });
   });
 
@@ -522,6 +619,10 @@ describe("real models", () => {
     expect(real.embedding).toMatchObject({
       provider: "google.generative-ai",
       modelId: "gemini-embedding-2",
+    });
+    expect(real.speech).toMatchObject({
+      provider: "google.generative-ai.speech",
+      modelId: "gemini-3.8-flash-tts",
     });
   });
 

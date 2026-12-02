@@ -1,13 +1,14 @@
 import "server-only";
 
 import { simulateReadableStream, type JSONSchema7 } from "ai";
-import { MockEmbeddingModelV4, MockLanguageModelV4 } from "ai/test";
+import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
 
 import {
   MAX_SEARCH_QUERY_LENGTH,
   parsePassageNumbers,
   SEARCH_SOURCES_TOOL,
 } from "@/lib/chat/contract";
+import { pcmToWav, SAMPLE_RATE } from "@/lib/audio/join";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 
 import type { Models } from "./types";
@@ -310,6 +311,49 @@ export function mockEmbedding(text: string): number[] {
   return vector.map((value) => value / norm);
 }
 
+type SpeechCall = Parameters<MockSpeechModelV4["doGenerate"]>[0];
+
+// A tone per turn instead of a voice: as long as the turn's text (about 15 characters a
+// second, as speech, within bounds so a test's audio stays short), lower for the host,
+// higher for anyone else. A WAV as Gemini's TTS answers (16-bit mono at 24 kHz).
+const MOCK_CHARS_PER_SECOND = 15;
+const MOCK_TURN_SECONDS = { min: 0.3, max: 2 };
+const MOCK_TONES = { host: 220, other: 330 };
+
+export function mockSpeech(options: Pick<SpeechCall, "text" | "providerOptions">) {
+  const google = options.providerOptions?.google;
+  const turns =
+    Array.isArray(google?.turns) && google.turns.length > 0
+      ? (google.turns as { text?: unknown; speechMetadata?: { speaker?: unknown } }[])
+      : [{ text: options.text }];
+  const segments = turns.map((turn) => {
+    const text = typeof turn.text === "string" ? turn.text : "";
+    const seconds = Math.min(
+      Math.max(text.length / MOCK_CHARS_PER_SECOND, MOCK_TURN_SECONDS.min),
+      MOCK_TURN_SECONDS.max,
+    );
+    const host = (turn.speechMetadata?.speaker ?? "host") === "host";
+    return {
+      samples: Math.round(seconds * SAMPLE_RATE),
+      hz: host ? MOCK_TONES.host : MOCK_TONES.other,
+    };
+  });
+  const total = segments.reduce((sum, segment) => sum + segment.samples, 0);
+  const pcm = new Uint8Array(total * 2);
+  const view = new DataView(pcm.buffer);
+  let at = 0;
+  for (const { samples, hz } of segments) {
+    for (let i = 0; i < samples; i++) {
+      const value = Math.round(
+        0.2 * 32767 * Math.sin((2 * Math.PI * hz * i) / SAMPLE_RATE),
+      );
+      view.setInt16((at + i) * 2, value, true);
+    }
+    at += samples;
+  }
+  return pcmToWav(pcm, { sampleRate: SAMPLE_RATE, channels: 1, bitsPerSample: 16 });
+}
+
 export function mockModels(): Models {
   return {
     language: {
@@ -325,6 +369,15 @@ export function mockModels(): Models {
       doEmbed: async ({ values }) => ({
         embeddings: values.map((value) => mockEmbedding(value)),
         warnings: [],
+      }),
+    }),
+    speech: new MockSpeechModelV4({
+      provider: "mock",
+      modelId: "mock-speech",
+      doGenerate: async (options) => ({
+        audio: mockSpeech(options),
+        warnings: [],
+        response: { timestamp: new Date(0), modelId: "mock-speech" },
       }),
     }),
   };
