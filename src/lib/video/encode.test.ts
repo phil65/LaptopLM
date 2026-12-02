@@ -91,6 +91,15 @@ describe("wavDurationSeconds", () => {
     expect(wavDurationSeconds(mockSpeech({ text: "x".repeat(15) }))).toBeCloseTo(1, 1);
   });
 
+  test("a truncated fmt chunk or empty data: the module's error (review 5.5 #1, #3)", () => {
+    const wav = silence(1);
+    // RIFF, WAVE and a fmt header claiming 16 bytes, cut 2 bytes into the byte rate.
+    expect(() => wavDurationSeconds(wav.subarray(0, 30))).toThrow(VideoEncodeError);
+    const empty = silence(0);
+    expect(empty.byteLength).toBe(44);
+    expect(() => wavDurationSeconds(empty)).toThrow("without audio data");
+  });
+
   test("not a WAV, or no audio in it", () => {
     expect(() => wavDurationSeconds(new Uint8Array(40))).toThrow(VideoEncodeError);
     expect(() => wavDurationSeconds(silence(1).subarray(0, 36))).toThrow(
@@ -152,11 +161,11 @@ describe("encodeVideo", () => {
     expect(await leftovers()).toEqual([]);
   }, 60_000);
 
-  test("ffmpeg missing: a clear error", async () => {
-    await expect(
-      encodeVideo([{ png: png("white"), wav: silence(1) }], {
-        ffmpeg: join(base, "no-ffmpeg"),
-      }),
-    ).rejects.toThrow("not installed");
+  test("ffmpeg missing: a clear error of this module (review 5.5 #5)", async () => {
+    const error = await encodeVideo([{ png: png("white"), wav: silence(1) }], {
+      ffmpeg: join(base, "no-ffmpeg"),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(VideoEncodeError);
+    expect((error as Error).message).toContain("not installed");
   });
 });

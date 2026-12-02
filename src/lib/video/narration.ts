@@ -128,20 +128,39 @@ export function narrationText(text: string, language: NarrationLanguage): string
     if ((result + segment).trim().length > MAX_NARRATION) break;
     result += segment;
   }
-  // One sentence longer than the cap: cut at a word.
+  // One sentence longer than the cap: cut at a word, whole code points only (a cut
+  // between the two halves of an emoji would leave text Postgres refuses).
   if (result.trim() === "") {
-    result = spoken.slice(0, MAX_NARRATION).replace(/\s+\S*$/, "");
+    let prefix = "";
+    for (const point of spoken) {
+      if (prefix.length + point.length > MAX_NARRATION) break;
+      prefix += point;
+    }
+    result = prefix.replace(/\s+\S*$/, "");
   }
-  return result.trim();
+  const cut = result.trim();
+  return /[\p{L}\p{N}]/u.test(cut) ? cut : "";
 }
 
-// What a slide says without the model's narration: its notes, else its heading (and the
-// title slide's subtitle).
+// Said when nothing of a slide can be spoken: TTS can't record an empty text.
+const LAST_RESORT: Record<NarrationLanguage, string> = {
+  en: "Next, this slide.",
+  de: "Weiter mit dieser Folie.",
+};
+
+// What a slide says without the model's narration: its notes, else its heading and the
+// title slide's subtitle, else its bullets; never nothing.
 function fallback(slide: DeckSlide, language: NarrationLanguage): string {
-  const notes = narrationText(slide.notes, language);
-  if (notes !== "") return notes;
-  const words = [slide.heading, slide.subtitle].filter(Boolean).join(". ");
-  return narrationText(words, language);
+  const candidates = [
+    slide.notes,
+    [slide.heading, slide.subtitle].filter(Boolean).join(". "),
+    slide.bullets.join(". "),
+  ];
+  for (const candidate of candidates) {
+    const text = narrationText(candidate, language);
+    if (text !== "") return text;
+  }
+  return LAST_RESORT[language];
 }
 
 /** The narration per slide: the model's where usable, the slide's own text otherwise. */

@@ -113,6 +113,25 @@ describe("finishNarration", () => {
     ]);
   });
 
+  test("nothing speakable left: the bullets, else a phrase, never empty (review 5.5 #2)", () => {
+    const bare = slide({ heading: "[Part 1]", notes: "", bullets: ["Plates move"] });
+    expect(finishNarration({ slides: [] }, [bare], "en")).toEqual(["Plates move"]);
+    const empty = slide({ heading: "(Silence)", notes: "[1]", bullets: [] });
+    expect(finishNarration({ slides: [] }, [empty], "de")).toEqual([
+      "Weiter mit dieser Folie.",
+    ]);
+    expect(narrationText(`— ${"—".repeat(1000)}`, "en")).toBe("");
+  });
+
+  test("a cut never splits a character (review 5.5 #4)", () => {
+    const text = narrationText(`${"a".repeat(899)}😀${"b".repeat(50)}`, "en");
+    expect(text.isWellFormed()).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(MAX_NARRATION);
+    const emoji = narrationText("😀x".repeat(600), "en");
+    expect(emoji.isWellFormed()).toBe(true);
+    expect(emoji.length).toBeLessThanOrEqual(MAX_NARRATION);
+  });
+
   test("capped at whole sentences", () => {
     const long = "This is a sentence of some length. ".repeat(60);
     const text = narrationText(long, "en");

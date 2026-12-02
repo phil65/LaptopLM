@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runProcess } from "@/lib/audio/join";
+import { AudioJoinError, runProcess } from "@/lib/audio/join";
 
 // The video overview's MP4 (the spec's Studio section): each slide's PNG shown while its
 // narration plays, a short pause after it, the slides faded in and out, joined with
@@ -69,13 +69,15 @@ export function wavDurationSeconds(wav: Uint8Array): number {
   while (offset + 8 <= wav.byteLength) {
     const id = ascii(wav, offset);
     const size = view.getUint32(offset + 4, true);
-    if (id === "fmt " && size >= 16 && offset + 16 <= wav.byteLength) {
+    // The byte rate is the fmt body's bytes 8 to 12 (offset + 16 to + 20).
+    if (id === "fmt " && size >= 16 && offset + 20 <= wav.byteLength) {
       byteRate = view.getUint32(offset + 16, true);
     }
     if (id === "data") {
       if (byteRate <= 0) throw new VideoEncodeError("A WAV file without its format");
       // A streamed WAV may claim more than it has: what's there plays.
       const bytes = Math.min(size, wav.byteLength - offset - 8);
+      if (bytes <= 0) throw new VideoEncodeError("A WAV file without audio data");
       return bytes / byteRate;
     }
     // Chunks are padded to an even size.
@@ -181,7 +183,7 @@ export async function encodeVideo(
     });
     const labels = durations.map((_, i) => `[v${i}][a${i}]`).join("");
     const output = join(dir, "video.mp4");
-    await runProcess(
+    await run(
       ffmpeg,
       [
         "-hide_banner",
@@ -257,12 +259,29 @@ export class VideoTooLongError extends VideoEncodeError {
   }
 }
 
+// The shared runner's failures (not installed, timed out, exited with an error) as this
+// module's; an abort's reason stays as it is.
+async function run(
+  command: string,
+  args: string[],
+  options: { signal?: AbortSignal; timeoutMs: number },
+): Promise<string> {
+  try {
+    return await runProcess(command, args, options);
+  } catch (error) {
+    if (error instanceof AudioJoinError) {
+      throw new VideoEncodeError(error.message, { cause: error });
+    }
+    throw error;
+  }
+}
+
 async function probeDuration(
   ffprobe: string,
   path: string,
   options: { signal?: AbortSignal; timeoutMs: number },
 ): Promise<number> {
-  const stdout = await runProcess(
+  const stdout = await run(
     ffprobe,
     [
       "-hide_banner",
