@@ -161,6 +161,15 @@ describe("splitScript", () => {
     ).toThrow(RangeError);
   });
 
+  test("a line boundary that is a speaker change is cut there, parts stay full", () => {
+    // Review finding: alternating speakers used to back up one line at every cut.
+    const lines = Array.from({ length: 16 }, (_, i) =>
+      line(i % 2 ? "guest" : "host", sentence(500)),
+    );
+    const parts = splitScript(script(lines), { maxChars: 4000 });
+    expect(parts.map((p) => p.chars)).toEqual([4000, 4000]);
+  });
+
   test("The Brief (one voice) is split at line boundaries", () => {
     const lines = Array.from({ length: 10 }, () => line("host", sentence(300)));
     const parts = splitScript(script(lines), { maxChars: 1000 });

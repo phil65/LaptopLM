@@ -332,4 +332,33 @@ describe("joinToMp3", () => {
     expect(isRunning(pid)).toBe(false);
     expect(existsSync(partDir)).toBe(false);
   });
+
+  test("refuses a timeout that isn't a usable number of milliseconds", async () => {
+    // Review finding: setTimeout turns these into 1 ms, killing every join at once.
+    for (const timeoutMs of [0, -1, Number.NaN, Infinity, 2 ** 31]) {
+      await expect(joinToMp3([sineWav(0.5, 440)], { timeoutMs })).rejects.toThrow(
+        RangeError,
+      );
+    }
+  });
+
+  test("audio longer than the limit is refused, before the MP3 is read", async () => {
+    // Review finding: a small WAV at a tiny sample rate decodes into hours of audio.
+    const before = await audioTempDirs();
+    await expect(
+      joinToMp3([sineWav(1, 440), sineWav(3, 660)], { maxDurationSeconds: 2 }),
+    ).rejects.toThrow("longer than 2 s");
+    // 100 kB at 1 kHz, 8-bit: 100 s; stopped at the limit, not encoded in full.
+    const lowRate = pcmToWav(new Uint8Array(100_000).fill(128), {
+      sampleRate: 1000,
+      channels: 1,
+      bitsPerSample: 8,
+    });
+    const started = performance.now();
+    await expect(joinToMp3([lowRate], { maxDurationSeconds: 5 })).rejects.toThrow(
+      "longer than 5 s",
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(await audioTempDirs()).toEqual(before);
+  });
 });

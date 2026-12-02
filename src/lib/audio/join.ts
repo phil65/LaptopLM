@@ -14,6 +14,11 @@ export const SAMPLE_RATE = 24_000;
 const MAX_PARTS = 64;
 const MAX_INPUT_BYTES = 256 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
+// setTimeout's ceiling: larger values (and 0, NaN, Infinity) become 1 ms.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+// An overview is five minutes. The bound matters because a WAV's sample rate says how
+// long its bytes play: a small file at a tiny rate decodes into hours of 24 kHz audio.
+const DEFAULT_MAX_DURATION_SECONDS = 3600;
 // What an error message keeps of a process's stderr (its last lines say what failed).
 const STDERR_TAIL = 2000;
 const MAX_STDOUT = 64 * 1024;
@@ -29,6 +34,8 @@ export type JoinOptions = {
   signal?: AbortSignal;
   // For each process (ffmpeg, then ffprobe).
   timeoutMs?: number;
+  // Longer audio is an error; ffmpeg stops encoding just past it.
+  maxDurationSeconds?: number;
   // Paths or names on PATH; the production image installs both (Debian's ffmpeg).
   ffmpeg?: string;
   ffprobe?: string;
@@ -45,7 +52,17 @@ export async function joinToMp3(
   parts: Uint8Array[],
   options: JoinOptions = {},
 ): Promise<JoinResult> {
-  const { signal, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const {
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    maxDurationSeconds = DEFAULT_MAX_DURATION_SECONDS,
+  } = options;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new RangeError(`timeoutMs must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
+  }
+  if (!Number.isFinite(maxDurationSeconds) || maxDurationSeconds <= 0) {
+    throw new RangeError("maxDurationSeconds must be a positive number");
+  }
   const ffmpeg = options.ffmpeg ?? "ffmpeg";
   const ffprobe = options.ffprobe ?? "ffprobe";
 
@@ -68,7 +85,14 @@ export async function joinToMp3(
   try {
     // Server-made names only: nothing from the caller reaches a path or an argument.
     const paths = parts.map((_, i) => join(dir, `part-${i}.wav`));
-    await Promise.all(parts.map((part, i) => writeFile(paths[i]!, part)));
+    // allSettled: on a failed write, the others must finish before `finally` removes the
+    // directory, or a late one recreates a file in it and the rm fails (ENOTEMPTY),
+    // hiding the first error and leaving the directory behind.
+    const writes = await Promise.allSettled(
+      parts.map((part, i) => writeFile(paths[i]!, part)),
+    );
+    const failed = writes.find((write) => write.status === "rejected");
+    if (failed) throw failed.reason;
     // -f wav: never probe the format. A probed input could be read as, say, an HLS
     // playlist, which makes ffmpeg open the files and URLs it lists.
     const inputs = paths.flatMap((path) => ["-f", "wav", "-i", path]);
@@ -95,6 +119,9 @@ export async function joinToMp3(
         "libmp3lame",
         "-q:a",
         "4",
+        // Stop a little past the limit: the duration check below then sees it's too long.
+        "-t",
+        String(maxDurationSeconds + 1),
         "-map_metadata",
         "-1",
         "-f",
@@ -104,6 +131,9 @@ export async function joinToMp3(
       { signal, timeoutMs },
     );
     const durationSeconds = await probeDuration(ffprobe, output, { signal, timeoutMs });
+    if (durationSeconds > maxDurationSeconds) {
+      throw new AudioJoinError(`The joined audio is longer than ${maxDurationSeconds} s`);
+    }
     const mp3 = new Uint8Array(await readFile(output));
     return { mp3, durationSeconds };
   } finally {

@@ -90,7 +90,11 @@ function groupLines(lines: ScriptLine[], maxChars: number): ScriptPart[] {
 
   for (const line of lines) {
     if (current.length > 0 && chars + cost(line) > maxChars) {
-      const cut = lastSpeakerChange(current, maxChars / 2, maxChars - cost(line));
+      // The boundary itself may already be a speaker change: then it's the cut.
+      const cut =
+        current.at(-1)!.speaker === line.speaker
+          ? lastSpeakerChange(current, maxChars / 2, maxChars - cost(line))
+          : current.length;
       parts.push(part(current.slice(0, cut)));
       current = current.slice(cut);
       chars = sum(current);
