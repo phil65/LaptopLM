@@ -245,6 +245,8 @@
         "src/lib/ai/**",
         "src/lib/chat/contract.ts",
         "src/lib/fetch/**",
+        "src/lib/audio/**",
+        "src/lib/studio/**",
         "src/lib/notebooks/access.ts",
         "src/lib/env.ts",
         "src/lib/observability.ts",
