@@ -38,16 +38,9 @@ import {
 // everything here is tested without a Next.js request.
 
 // What the upload accepts: the spec's allowlist. HTML and text come in as URLs or pasted
-// text, not as files.
-const UPLOAD_TYPES = new Set<SniffedType>([
-  "pdf",
-  "docx",
-  "pptx",
-  "png",
-  "jpeg",
-  "webp",
-  "gif",
-]);
+// text, not as files. Not GIF: Gemini doesn't read it and docler has no converter for it,
+// so it could only ever fail after the upload (security review INPUT, in passing).
+const UPLOAD_TYPES = new Set<SniffedType>(["pdf", "docx", "pptx", "png", "jpeg", "webp"]);
 
 // The multipart framing around the one file: the boundaries, the part's headers, a short
 // preamble or epilogue. A body above the cap plus this can't hold a file within the cap,
@@ -330,7 +323,7 @@ async function sniffUpload(path: string): Promise<{ contentType: string }> {
     if (!UPLOAD_TYPES.has(result.type)) {
       throw new UploadError(
         "unsupported-type",
-        "Upload a PDF, a Word or PowerPoint file, or an image (PNG, JPEG, WebP, GIF).",
+        "Upload a PDF, a Word or PowerPoint file, or an image (PNG, JPEG, WebP).",
       );
     }
     return { contentType: result.contentType };

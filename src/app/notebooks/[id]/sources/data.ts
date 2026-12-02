@@ -170,7 +170,7 @@ export function urlLines(text: string): UrlLine[] {
 
 // What uploads take (the server decides by the bytes: src/lib/sources/files.ts); the
 // picker and the drop zone only filter what's obviously something else.
-export const UPLOAD_ACCEPT = ".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.gif";
+export const UPLOAD_ACCEPT = ".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp";
 const UPLOAD_EXTENSIONS = new Set(UPLOAD_ACCEPT.split(","));
 
 /** A message for a file the server would refuse anyway, or null to send it. */
@@ -181,7 +181,7 @@ export function precheckFile(
   const dot = file.name.lastIndexOf(".");
   const extension = dot === -1 ? "" : file.name.slice(dot).toLowerCase();
   if (!UPLOAD_EXTENSIONS.has(extension)) {
-    return "Upload a PDF, Word or PowerPoint file, or an image (PNG, JPEG, WebP, GIF).";
+    return "Upload a PDF, Word or PowerPoint file, or an image (PNG, JPEG, WebP).";
   }
   if (file.size > maxUploadMb * 1024 * 1024) {
     return `Files can be at most ${maxUploadMb} MB.`;

@@ -149,8 +149,8 @@ function UploadTab() {
         <FileUp className="size-8 text-muted-foreground" strokeWidth={1.5} />
         <p className="font-medium">Drop files here</p>
         <p className="text-xs text-muted-foreground">
-          PDF, Word, PowerPoint and images (PNG, JPEG, WebP, GIF), up to{" "}
-          {limits.maxUploadMb} MB each.
+          PDF, Word, PowerPoint and images (PNG, JPEG, WebP), up to {limits.maxUploadMb}{" "}
+          MB each.
         </p>
         <Button type="button" variant="outline" onClick={() => input.current?.click()}>
           Choose files

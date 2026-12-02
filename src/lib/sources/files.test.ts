@@ -412,9 +412,11 @@ describe("upload", () => {
       expect(stored(root)).toEqual([]);
     });
 
-    test("HTML, text, an executable and an empty file are refused", async () => {
+    test("HTML, text, an executable, a GIF and an empty file are refused", async () => {
       const { user, notebook, root, opts } = await setup();
       for (const bytes of [
+        // GIF can't be read (no converter, Gemini doesn't take it): refused up front.
+        encoder.encode("GIF89a\x01\x00\x01\x00\x00\x00\x00;"),
         encoder.encode("<!DOCTYPE html><script>alert(1)</script>"),
         encoder.encode("just some text"),
         encoder.encode("MZ\x90\x00\x03\x00\x00\x00"),

@@ -96,6 +96,7 @@ test("files: refused before the upload by name and size", () => {
     "Files can be at most 20 MB.",
   );
   expect(precheckFile({ name: "notes.txt", size: 10 }, 20)).toMatch(/^Upload a PDF/);
+  expect(precheckFile({ name: "animation.gif", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "noextension", size: 10 }, 20)).toMatch(/^Upload a PDF/);
   expect(precheckFile({ name: "empty.png", size: 0 }, 20)).toBe("The file is empty.");
 });
