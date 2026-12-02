@@ -8,10 +8,18 @@ import { notebookSummaryJob } from "@/lib/ingest/notebook-summary";
 import { pruneDone } from "@/lib/jobs/queue";
 import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
+import { flashcardsJob } from "@/lib/studio-outputs/flashcards";
+import { quizJob } from "@/lib/studio-outputs/quiz";
 import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
 import { sentryOptions } from "@/lib/observability";
 
-const jobs = createRegistry([noopJob, ingestJob, notebookSummaryJob]);
+const jobs = createRegistry([
+  noopJob,
+  ingestJob,
+  notebookSummaryJob,
+  quizJob,
+  flashcardsJob,
+]);
 
 // compose's healthcheck fails when it's older than 30 s, so a worker that hangs or never
 // gets going isn't healthy (and `up --wait`, the deploy, fails).

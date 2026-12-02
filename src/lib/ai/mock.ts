@@ -82,9 +82,16 @@ export function mockValue(schema: JSONSchema7 | boolean, label = "value"): unkno
   const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
   switch (type) {
     case "object": {
+      // An array's item is told apart by its position ("questions 2"): its fields carry
+      // it ("Mock text 2", an option of it "Mock text 2 3"), so a quiz's options or a
+      // mind map's nodes aren't all the same text.
+      const position = /(?: \d+)+$/.exec(label)?.[0] ?? "";
       const properties = schema.properties ?? {};
       return Object.fromEntries(
-        Object.entries(properties).map(([key, value]) => [key, mockValue(value, key)]),
+        Object.entries(properties).map(([key, value]) => [
+          key,
+          mockValue(value, `${key}${position}`),
+        ]),
       );
     }
     case "array": {

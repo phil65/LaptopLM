@@ -275,6 +275,37 @@ describe("AI_MOCK", () => {
     expect(mockValue({ const: "fixed" })).toBe("fixed");
     expect(mockValue({ type: "string", maxLength: 4 })).toBe("Mock");
   });
+
+  test("structured output: objects in arrays are told apart, however deep", async () => {
+    const ai = createAi(createModels(MOCK_ENV));
+    // A quiz's shape: each question, and each of its options, distinct.
+    const schema = z.object({
+      title: z.string(),
+      questions: z.array(
+        z.object({
+          question: z.string(),
+          answer: z.object({ text: z.string() }),
+          wrong: z.array(z.object({ text: z.string() })),
+        }),
+      ),
+    });
+    const value = await ai.generateObject({ model: "generate", prompt: "q", schema });
+    expect(value.title).toBe("Mock title");
+    expect(value.questions.map((question) => question.question)).toEqual([
+      "Mock question 1",
+      "Mock question 2",
+      "Mock question 3",
+    ]);
+    expect(value.questions[0]).toEqual({
+      question: "Mock question 1",
+      answer: { text: "Mock text 1" },
+      wrong: [
+        { text: "Mock text 1 1" },
+        { text: "Mock text 1 2" },
+        { text: "Mock text 1 3" },
+      ],
+    });
+  });
 });
 
 // A stand-in for task 2.3's search_sources: display data from execute, the contract's text

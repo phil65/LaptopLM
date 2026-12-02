@@ -424,10 +424,10 @@ describe("generateAudioScript", () => {
     }
     expect(scripts[0]).toEqual({
       title: "Mock title",
-      lines: Array.from({ length: 3 }, () => ({
+      lines: [1, 2, 3].map((n) => ({
         speaker: "host",
-        text: "Mock text",
-        style: "Mock style",
+        text: `Mock text ${n}`,
+        style: `Mock style ${n}`,
       })),
     });
     expect(new Set(scripts.map((script) => JSON.stringify(script))).size).toBe(1);
