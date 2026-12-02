@@ -57,6 +57,13 @@
       "when": 1796168999595,
       "tag": "0007_clear_tigra",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796169930370,
+      "tag": "0008_wise_retro_girl",
+      "breakpoints": true
     }
   ]
 }

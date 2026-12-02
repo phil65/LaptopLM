@@ -172,6 +172,10 @@ export const notebook = pgTable(
     summary: text("summary"),
     suggestedQuestions: jsonb<string[]>("suggested_questions").notNull().default([]),
     summaryStatus: summaryStatus("summary_status").notNull().default("none"),
+    // A fingerprint of the ready sources the summary was made from (the notebook-summary
+    // job): a run that finds the same ones (a source failed or a failed one was removed)
+    // keeps the summary without a model call.
+    summaryBasis: text("summary_basis"),
     // Bumped by "clear chat": an answer in flight read it at its start and stores nothing
     // when it changed, so a cleared chat stays empty.
     chatGeneration: integer("chat_generation").notNull().default(0),

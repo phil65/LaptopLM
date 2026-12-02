@@ -1,5 +1,7 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -137,6 +139,14 @@ function readySources(db: Db | Tx, notebookId: string): Promise<SummarySource[]>
       ),
     )
     .orderBy(asc(source.createdAt), asc(source.id));
+}
+
+/**
+ * What a summary made from these sources is made from: everything of them the prompt
+ * shows, in order. Equal fingerprints, equal prompts (but for the boundary).
+ */
+export function summaryBasis(sources: SummarySource[]): string {
+  return createHash("sha256").update(JSON.stringify(sources)).digest("hex");
 }
 
 function sourceBlock(row: SummarySource, boundary: string): string {
@@ -316,7 +326,8 @@ export function cleanNotebookSummary(raw: RawNotebookSummary): NotebookSummary {
 // home page's order) stays.
 const keepUpdatedAt = sql`${notebook.updatedAt}`;
 
-type Written = Pick<schema.Notebook, "summary" | "suggestedQuestions" | "summaryStatus">;
+type Written = Pick<schema.Notebook, "summaryStatus"> &
+  Partial<Pick<schema.Notebook, "summary" | "suggestedQuestions" | "summaryBasis">>;
 
 // Writes the result under the notebook's lock if the notebook still exists and its ready
 // sources are still the ones the result was made from. Changed meanwhile (a source became
@@ -378,14 +389,27 @@ export function createNotebookSummaryJob(
         await write(notebookId, sources, {
           summary: null,
           suggestedQuestions: [],
+          summaryBasis: null,
           summaryStatus: "none",
         });
         return;
       }
       const [current] = await getDb()
-        .select({ title: notebook.title })
+        .select({
+          title: notebook.title,
+          summary: notebook.summary,
+          summaryBasis: notebook.summaryBasis,
+        })
         .from(notebook)
         .where(eq(notebook.id, notebookId));
+      // The summary there was made from these very sources: the trigger was a source that
+      // failed or a failed one removed, or a change undone. It stands (also one marked
+      // failed, whose newer run was for sources that are gone again).
+      const basis = summaryBasis(sources);
+      if (current?.summary != null && current.summaryBasis === basis) {
+        await write(notebookId, sources, { summaryStatus: "ready" });
+        return;
+      }
       const askTitle = current?.title === schema.DEFAULT_NOTEBOOK_TITLE;
 
       const boundary = newBoundary();
@@ -416,6 +440,7 @@ export function createNotebookSummaryJob(
         {
           summary: result.summary,
           suggestedQuestions: result.questions,
+          summaryBasis: basis,
           summaryStatus: "ready",
         },
         { emoji: result.emoji, title: askTitle ? result.title : null },

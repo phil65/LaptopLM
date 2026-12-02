@@ -576,6 +576,117 @@ describe("a source settling while the summary runs", () => {
   });
 });
 
+// A notebook summarized once from two ready sources, its summary ready.
+async function summarized() {
+  const { notebook } = await setup();
+  const plates = await addSource(notebook.id, { title: "Plates" });
+  await addSource(notebook.id, { title: "Rifts" });
+  expect(await summarize(notebook.id, model().generate)).toBe("done");
+  const before = (await notebookRow(notebook.id))!;
+  expect(before.summaryBasis).toMatch(/^[0-9a-f]{64}$/);
+  return { notebook: before, plates };
+}
+
+describe("no needless re-summaries", () => {
+  test("a source failing leaves the ready set as it was: no model call", async () => {
+    const { notebook } = await summarized();
+    const broken = await addSource(notebook.id, {
+      title: "Broken",
+      status: "processing",
+    });
+    await getDb()
+      .update(schema.source)
+      .set({ status: "failed" })
+      .where(eq(schema.source.id, broken.id));
+    const { calls, generate } = model({ ...ANSWER, summary: "Should not be written." });
+
+    expect(await summarize(notebook.id, generate)).toBe("done");
+
+    expect(calls).toEqual([]);
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: notebook.summary,
+      suggestedQuestions: notebook.suggestedQuestions,
+      summaryBasis: notebook.summaryBasis,
+      summaryStatus: "ready",
+      updatedAt: notebook.updatedAt,
+    });
+  });
+
+  test("a failed source removed: no model call either", async () => {
+    const { notebook } = await summarized();
+    const broken = await addSource(notebook.id, { title: "Broken", status: "failed" });
+    await getDb().delete(schema.source).where(eq(schema.source.id, broken.id));
+    const { calls, generate } = model();
+    expect(await summarize(notebook.id, generate)).toBe("done");
+    expect(calls).toEqual([]);
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("ready");
+  });
+
+  test("a ready source removed, added or changed: summarized again", async () => {
+    const { notebook, plates } = await summarized();
+    const removed = model({ ...ANSWER, summary: "Only **Rifts**." });
+    await getDb().delete(schema.source).where(eq(schema.source.id, plates.id));
+    expect(await summarize(notebook.id, removed.generate)).toBe("done");
+    expect(removed.calls).toHaveLength(1);
+    const afterRemoval = (await notebookRow(notebook.id))!;
+    expect(afterRemoval.summary).toBe("Only **Rifts**.");
+    expect(afterRemoval.summaryBasis).not.toBe(notebook.summaryBasis);
+
+    await addSource(notebook.id, { title: "Faults" });
+    const added = model();
+    expect(await summarize(notebook.id, added.generate)).toBe("done");
+    expect(added.calls).toHaveLength(1);
+
+    // A ready source re-ingested with another summary (a retry, a refresh).
+    await getDb()
+      .update(schema.source)
+      .set({ summary: "About faults, revised." })
+      .where(
+        and(eq(schema.source.notebookId, notebook.id), eq(schema.source.title, "Faults")),
+      );
+    const changed = model();
+    expect(await summarize(notebook.id, changed.generate)).toBe("done");
+    expect(changed.calls).toHaveLength(1);
+    expect(changed.calls[0]!.prompt).toContain("About faults, revised.");
+  });
+
+  test("a summary that failed for good: the old one, if made from these sources, is ready again", async () => {
+    using _ = spyOn(console, "warn").mockImplementation(() => {});
+    const { notebook } = await summarized();
+    const extra = await addSource(notebook.id, { title: "Extra" });
+    expect(
+      await summarize(notebook.id, async () => {
+        throw providerError(400);
+      }),
+    ).toBe("failed");
+    expect((await notebookRow(notebook.id))!.summaryStatus).toBe("failed");
+
+    // The source that needed a new summary goes: the stored one describes the rest.
+    await getDb().delete(schema.source).where(eq(schema.source.id, extra.id));
+    const { calls, generate } = model();
+    expect(await summarize(notebook.id, generate)).toBe("done");
+    expect(calls).toEqual([]);
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: notebook.summary,
+      summaryStatus: "ready",
+    });
+  });
+
+  test("nothing ready clears the basis with the summary", async () => {
+    const { notebook } = await summarized();
+    await getDb()
+      .update(schema.source)
+      .set({ status: "failed" })
+      .where(eq(schema.source.notebookId, notebook.id));
+    expect(await summarize(notebook.id, model().generate)).toBe("done");
+    expect(await notebookRow(notebook.id)).toMatchObject({
+      summary: null,
+      summaryBasis: null,
+      summaryStatus: "none",
+    });
+  });
+});
+
 function promptSource(values: Partial<SummarySource>): SummarySource {
   return {
     id: crypto.randomUUID(),
