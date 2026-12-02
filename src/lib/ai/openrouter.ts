@@ -1,7 +1,12 @@
 import "server-only";
 
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
-import { wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } from "ai";
+import {
+  wrapLanguageModel,
+  type ImageModel,
+  type LanguageModel,
+  type LanguageModelMiddleware,
+} from "ai";
 
 import type { AiEnv } from "@/lib/env";
 
@@ -71,11 +76,8 @@ export const jsonToolResults: LanguageModelMiddleware = {
   }),
 };
 
-export function openRouterModels(
-  env: AiEnv,
-  options: { fetch?: typeof fetch } = {},
-): Record<Role, LanguageModel> {
-  const openrouter = createOpenRouter({
+function openRouter(env: AiEnv, options: { fetch?: typeof fetch }) {
+  return createOpenRouter({
     // Explicitly: the SDK would otherwise read OPENROUTER_API_KEY itself, unvalidated.
     apiKey: env.OPENROUTER_API_KEY,
     appName: APP_NAME,
@@ -83,6 +85,24 @@ export function openRouterModels(
     compatibility: "strict",
     fetch: options.fetch,
   });
+}
+
+// The image model through OpenRouter's images endpoint (`/images`, the AI SDK's
+// generateImage; measured 2026-12-02): the image comes back as base64, checked by
+// ./image.ts. OpenRouter's own fallbacks stay on: they are other hosts of the same model
+// (Google AI Studio, Vertex), at its price.
+export function openRouterImageModel(
+  env: AiEnv,
+  options: { fetch?: typeof fetch } = {},
+): ImageModel {
+  return openRouter(env, options).imageModel(openRouterModelId(env.MODEL_IMAGE));
+}
+
+export function openRouterModels(
+  env: AiEnv,
+  options: { fetch?: typeof fetch } = {},
+): Record<Role, LanguageModel> {
+  const openrouter = openRouter(env, options);
   // Reasoning tokens count against max_tokens (measured): low effort for Gemini, so a
   // 2,048-token answer isn't spent on thinking (0 reasoning tokens measured at low). Not
   // excluded: Gemini's thought signatures travel in the reasoning details, and its step

@@ -354,6 +354,7 @@ describe("generateMindMap", () => {
       language: { chat: model, generate: model, fast: model },
       embedding: undefined as never,
       speech: undefined as never,
+      image: undefined as never,
     });
     const error = await generateMindMap(options(), {
       generate: (call) => ai.generateObject(call),

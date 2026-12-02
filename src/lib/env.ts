@@ -57,6 +57,11 @@ export const schemas = {
       MODEL_EMBEDDING: z.string().min(1).default("gemini-embedding-2"),
       // The audio overview's voices (two speakers, a style per line): Gemini directly.
       MODEL_SPEECH: z.string().min(1).default("gemini-3.8-flash-tts"),
+      // The infographic's image model (Gemini's "Nano Banana"), and who serves it: the
+      // language models' provider unless set. Gemini's free tier allows no image calls
+      // (quota 0, measured 2026-12-02), OpenRouter does (src/lib/ai/image.ts: the price).
+      MODEL_IMAGE: z.string().min(1).default("gemini-nano-banana-2.1"),
+      IMAGE_PROVIDER: z.enum(["google", "openrouter"]).optional(),
       // Mock models with deterministic output (src/lib/ai/mock.ts): E2E runs and local
       // work without a key.
       AI_MOCK: z.stringbool().default(false),
@@ -89,6 +94,18 @@ export const schemas = {
           code: "custom",
           path: ["OPENROUTER_API_KEY"],
           message: "OPENROUTER_API_KEY is required when LANGUAGE_PROVIDER=openrouter",
+        });
+      }
+      if (
+        !env.AI_MOCK &&
+        env.IMAGE_PROVIDER === "openrouter" &&
+        env.LANGUAGE_PROVIDER !== "openrouter" &&
+        !env.OPENROUTER_API_KEY
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["OPENROUTER_API_KEY"],
+          message: "OPENROUTER_API_KEY is required when IMAGE_PROVIDER=openrouter",
         });
       }
     }),

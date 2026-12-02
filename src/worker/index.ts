@@ -11,6 +11,7 @@ import { createRegistry, noopJob } from "@/lib/jobs/registry";
 import { runWorker } from "@/lib/jobs/worker";
 import { mindMapJob } from "@/lib/studio/mind-map-job";
 import { flashcardsJob } from "@/lib/studio-outputs/flashcards";
+import { infographicJob } from "@/lib/studio-outputs/infographic";
 import { placeholderStudioJobs } from "@/lib/studio-outputs/placeholder-job";
 import { quizJob } from "@/lib/studio-outputs/quiz";
 import { reconcileStudioOutputs } from "@/lib/studio-outputs/reconcile";
@@ -26,6 +27,7 @@ const defined = [
   flashcardsJob,
   audioJob(),
   mindMapJob,
+  infographicJob(),
 ];
 const jobs = createRegistry([...defined, ...placeholderStudioJobs(defined)]);
 

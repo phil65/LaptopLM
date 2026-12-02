@@ -3,19 +3,34 @@ import { describe, expect, test } from "bun:test";
 import {
   generateText,
   isStepCount,
+  NoImageGeneratedError,
   NoObjectGeneratedError,
   streamText,
   tool,
   type ModelMessage,
 } from "ai";
-import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
+import {
+  MockEmbeddingModelV4,
+  MockImageModelV4,
+  MockLanguageModelV4,
+  MockSpeechModelV4,
+} from "ai/test";
 import { z } from "zod";
 
 import { formatPassagesForModel } from "@/lib/chat/contract";
 import { parseEnv, schemas } from "@/lib/env";
 
 import { createAi, createModels, openRouterModelId, type Models } from "./index";
-import { mockEmbedding, mockModels, mockReport, mockSpeech, mockValue } from "./mock";
+import { InvalidImageError, isImageRefusal } from "./image";
+import {
+  mockEmbedding,
+  mockModels,
+  mockImageSize,
+  mockPng,
+  mockReport,
+  mockSpeech,
+  mockValue,
+} from "./mock";
 import { asJsonOutput } from "./openrouter";
 
 const USAGE = {
@@ -68,10 +83,34 @@ function speechModel(calls: SpeechCall[] = []): MockSpeechModelV4 {
   });
 }
 
+type ImageCall = Parameters<MockImageModelV4["doGenerate"]>[0];
+type ImageAnswer = Awaited<ReturnType<MockImageModelV4["doGenerate"]>>;
+
+// An image model answering with `images` (base64 or bytes), recording its calls.
+function imageModel(
+  answer: (call: ImageCall) => Partial<ImageAnswer> = () => ({
+    images: [mockPng(4, 3, "x")],
+  }),
+  calls: ImageCall[] = [],
+): MockImageModelV4 {
+  return new MockImageModelV4({
+    doGenerate: async (call) => {
+      calls.push(call);
+      return {
+        images: [],
+        warnings: [],
+        response: { timestamp: new Date(0), modelId: "image", headers: undefined },
+        ...answer(call),
+      };
+    },
+  });
+}
+
 function models(
   overrides: Partial<Models["language"]> = {},
   embedding = embeddingModel(),
   speech = speechModel(),
+  image = imageModel(),
 ) {
   return {
     language: {
@@ -82,6 +121,7 @@ function models(
     },
     embedding,
     speech,
+    image,
   } satisfies Models;
 }
 
@@ -250,6 +290,73 @@ describe("speech", () => {
   });
 });
 
+// Gemini's answer to a prompt its safety filter blocks (the provider marks it final).
+const refuse = () => ({
+  images: [],
+  isRetryable: false,
+  providerMetadata: { google: { finishReason: "IMAGE_SAFETY", images: [] } },
+});
+
+describe("images", () => {
+  test("one image in the aspect ratio; its type and size from the bytes", async () => {
+    const calls: ImageCall[] = [];
+    const ai = createAi(
+      models({}, embeddingModel(), speechModel(), imageModel(undefined, calls)),
+    );
+    const image = await ai.generateImage({ prompt: "Draw.", aspectRatio: "16:9" });
+    expect(image).toMatchObject({ contentType: "image/png", width: 4, height: 3 });
+    expect(image.data).toEqual(mockPng(4, 3, "x"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ prompt: "Draw.", aspectRatio: "16:9", n: 1 });
+  });
+
+  test("an answer that isn't an image fails here, before it is stored", async () => {
+    const html = new TextEncoder().encode("<html><script>alert(1)</script></html>");
+    const ai = createAi(
+      models(
+        {},
+        embeddingModel(),
+        speechModel(),
+        imageModel(() => ({ images: [html] })),
+      ),
+    );
+    const error = await ai
+      .generateImage({ prompt: "Draw.", aspectRatio: "1:1" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidImageError);
+  });
+
+  test("an empty answer is tried once more (billed: not twice), then NoImageGeneratedError", async () => {
+    const calls: ImageCall[] = [];
+    const ai = createAi(
+      models(
+        {},
+        embeddingModel(),
+        speechModel(),
+        imageModel(() => ({ images: [] }), calls),
+      ),
+    );
+    const error = await ai
+      .generateImage({ prompt: "Draw.", aspectRatio: "1:1" })
+      .catch((e: unknown) => e);
+    expect(NoImageGeneratedError.isInstance(error)).toBe(true);
+    expect(isImageRefusal(error)).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("Gemini's safety refusal: not retried, and told apart", async () => {
+    const calls: ImageCall[] = [];
+    const ai = createAi(
+      models({}, embeddingModel(), speechModel(), imageModel(refuse, calls)),
+    );
+    const error = await ai
+      .generateImage({ prompt: "Draw.", aspectRatio: "1:1" })
+      .catch((e: unknown) => e);
+    expect(isImageRefusal(error)).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("AI_MOCK", () => {
   test("every model is a mock", () => {
     const mocked = createModels(MOCK_ENV);
@@ -257,6 +364,7 @@ describe("AI_MOCK", () => {
       ...Object.values(mocked.language),
       mocked.embedding,
       mocked.speech,
+      mocked.image,
     ]) {
       expect(model).toMatchObject({ provider: "mock" });
     }
@@ -448,6 +556,22 @@ const speechCall = (text: string) => ({
   providerOptions: { google: { turns: [{ text }] } },
 });
 
+describe("images with the mock", () => {
+  test("a real PNG in the aspect ratio, the same for the same prompt", async () => {
+    const ai = createAi(createModels(MOCK_ENV));
+    const wide = await ai.generateImage({ prompt: "A", aspectRatio: "16:9" });
+    expect(wide).toMatchObject({ contentType: "image/png", width: 96, height: 54 });
+    const tall = await ai.generateImage({ prompt: "A", aspectRatio: "3:4" });
+    expect(tall).toMatchObject({ width: 72, height: 96 });
+    const again = await ai.generateImage({ prompt: "A", aspectRatio: "16:9" });
+    expect(again.data).toEqual(wide.data);
+    const other = await ai.generateImage({ prompt: "B", aspectRatio: "16:9" });
+    expect(other.data).not.toEqual(wide.data);
+    expect(mockImageSize("1:1")).toEqual([96, 96]);
+    expect(mockImageSize(undefined)).toEqual([96, 96]);
+  });
+});
+
 describe("speech with the mock", () => {
   test("a WAV as Gemini's: 16-bit mono at 24 kHz, a tone as long as each turn", async () => {
     // Without the recording's wait (E2E's).
@@ -624,6 +748,10 @@ describe("real models", () => {
     expect(real.language.chat).toMatchObject({ modelId: "gemini-3.8-flash" });
     expect(real.embedding).toMatchObject({ modelId: "gemini-embedding-2" });
     expect(real.speech).toMatchObject({ modelId: "gemini-3.8-flash-tts" });
+    expect(real.image).toMatchObject({
+      provider: "google.generative-ai",
+      modelId: "gemini-nano-banana-2.1",
+    });
     expect(real.language.chat).toMatchObject({ provider: "google.generative-ai" });
   });
 
@@ -651,6 +779,75 @@ describe("real models", () => {
       provider: "google.generative-ai.speech",
       modelId: "gemini-3.8-flash-tts",
     });
+    // The image follows the language models' provider.
+    expect(real.image).toMatchObject({
+      provider: "openrouter",
+      modelId: "google/gemini-nano-banana-2.1",
+    });
+  });
+
+  test("IMAGE_PROVIDER picks the image's provider alone", () => {
+    const keys = { GEMINI_API_KEY: "k", OPENROUTER_API_KEY: "or" };
+    const viaOpenRouter = createModels(
+      parseEnv("ai", schemas.ai, { ...keys, IMAGE_PROVIDER: "openrouter" }),
+    );
+    expect(viaOpenRouter.language.chat).toMatchObject({
+      provider: "google.generative-ai",
+    });
+    expect(viaOpenRouter.image).toMatchObject({ provider: "openrouter" });
+    const viaGoogle = createModels(
+      parseEnv("ai", schemas.ai, {
+        ...keys,
+        LANGUAGE_PROVIDER: "openrouter",
+        IMAGE_PROVIDER: "google",
+      }),
+    );
+    expect(viaGoogle.image).toMatchObject({ provider: "google.generative-ai" });
+  });
+
+  test("OpenRouter's image request: the images endpoint, our key, the bytes checked", async () => {
+    const requests: { url: string; headers: Headers; body: Record<string, unknown> }[] =
+      [];
+    let answer: Uint8Array = mockPng(8, 6, "or");
+    const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return Response.json({
+        created: 0,
+        data: [
+          { b64_json: Buffer.from(answer).toString("base64"), media_type: "image/jpeg" },
+        ],
+        usage: { prompt_tokens: 57, completion_tokens: 2735, total_tokens: 2792 },
+      });
+    }) as typeof fetch;
+    const env = parseEnv("ai", schemas.ai, {
+      LANGUAGE_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "or-key",
+      GEMINI_API_KEY: "gemini-key",
+    });
+    const ai = createAi(createModels(env, { fetch: fetchStub }));
+    const image = await ai.generateImage({ prompt: "Draw.", aspectRatio: "3:4" });
+    // The answer's media type is a claim: the bytes are a PNG.
+    expect(image).toMatchObject({ contentType: "image/png", width: 8, height: 6 });
+    const [request] = requests;
+    expect(request?.url).toBe("https://openrouter.ai/api/v1/images");
+    expect(request?.headers.get("authorization")).toBe("Bearer or-key");
+    expect(request?.headers.get("x-openrouter-title")).toBe("LaptopLM");
+    expect(request?.body).toMatchObject({
+      model: "google/gemini-nano-banana-2.1",
+      prompt: "Draw.",
+      aspect_ratio: "3:4",
+    });
+    expect(request?.body).not.toHaveProperty("user");
+
+    answer = new TextEncoder().encode("<svg onload=alert(1)>");
+    const error = await ai
+      .generateImage({ prompt: "Draw.", aspectRatio: "3:4" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidImageError);
   });
 
   test("the mapping", () => {

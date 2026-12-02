@@ -4,6 +4,7 @@ import { createGoogle, type GoogleSpeechModelOptions } from "@ai-sdk/google";
 import {
   embed,
   embedMany,
+  generateImage as sdkGenerateImage,
   generateSpeech as sdkGenerateSpeech,
   generateText as sdkGenerateText,
   NoObjectGeneratedError,
@@ -20,8 +21,9 @@ import type { z } from "zod";
 import { EMBEDDING_DIMENSIONS } from "@/lib/db/schema";
 import { aiEnv, type AiEnv } from "@/lib/env";
 
+import { checkImage, type ImageInfo } from "./image";
 import { mockModels } from "./mock";
-import { openRouterModels } from "./openrouter";
+import { openRouterImageModel, openRouterModels } from "./openrouter";
 import type { Models, Role } from "./types";
 
 export type { Models, Role } from "./types";
@@ -40,6 +42,10 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
   // gemini-embedding-2's, a query must be embedded by the same model.
   const embedding = google.embeddingModel(env.MODEL_EMBEDDING);
   const speech = google.speech(env.MODEL_SPEECH);
+  const image =
+    (env.IMAGE_PROVIDER ?? env.LANGUAGE_PROVIDER) === "openrouter"
+      ? openRouterImageModel(env, options)
+      : google.image(env.MODEL_IMAGE);
   if (env.LANGUAGE_PROVIDER === "google") {
     return {
       language: {
@@ -49,9 +55,10 @@ export function createModels(env: AiEnv, options: { fetch?: typeof fetch } = {})
       },
       embedding,
       speech,
+      image,
     };
   }
-  return { language: openRouterModels(env, options), embedding, speech };
+  return { language: openRouterModels(env, options), embedding, speech, image };
 }
 
 type Signal = { abortSignal?: AbortSignal };
@@ -111,6 +118,20 @@ export type SpeechOptions = Signal & {
 };
 
 export type Speech = { audio: Uint8Array; mediaType: string };
+
+// One image from a text prompt (the infographic). Gemini's image models take an aspect
+// ratio, no size.
+export type ImageOptions = Signal & {
+  prompt: string;
+  aspectRatio: `${number}:${number}`;
+};
+
+// Its bytes, with the type and size read from them (./image.ts), not the answer's claim.
+export type GeneratedImage = ImageInfo & { data: Uint8Array };
+
+// Each attempt is billed (IMAGE_PRICE_USD): one retry, for rate limits, server errors
+// and an empty answer the provider didn't call final; the job's attempts come after.
+const IMAGE_RETRIES = 1;
 
 // Batches of the model's maximum (Google: 100 per call), a few at a time: an upload's
 // hundreds of chunks shouldn't run into the per-minute quota at once.
@@ -220,6 +241,20 @@ export function createAi(models: Models) {
       return { audio: result.audio.uint8Array, mediaType: result.audio.mediaType };
     },
 
+    // Throws InvalidImageError (./image.ts) for an answer that isn't a sane PNG, JPEG or
+    // WebP, NoImageGeneratedError for none (isImageRefusal tells a refusal apart).
+    async generateImage(options: ImageOptions): Promise<GeneratedImage> {
+      // M6: reserve the budget here (IMAGE_PRICE_USD, ./image.ts), settle it after.
+      const { image } = await sdkGenerateImage({
+        ...options,
+        model: models.image,
+        n: 1,
+        maxRetries: IMAGE_RETRIES,
+      });
+      const data = image.uint8Array;
+      return { ...checkImage(data), data };
+    },
+
     // The chat's answer, streamed, with its search steps. A pass-through: the route needs
     // the full result (its UI message stream, usage, steps).
     streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {
@@ -267,6 +302,10 @@ export function generateObject<T>(options: GenerateObjectOptions<T>): Promise<T>
 
 export function generateSpeech(options: SpeechOptions): Promise<Speech> {
   return ai().generateSpeech(options);
+}
+
+export function generateImage(options: ImageOptions): Promise<GeneratedImage> {
+  return ai().generateImage(options);
 }
 
 export function streamChat<TOOLS extends ToolSet>(options: StreamChatOptions<TOOLS>) {

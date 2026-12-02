@@ -180,7 +180,8 @@ test("an output deleted elsewhere: opening it goes back, and the list drops it (
     .click();
   const row = studio.getByRole("list", { name: "Studio outputs" }).getByRole("listitem");
   // Ready: the list stops polling.
-  await expect(row).toContainText("Mock infographic", WORKER);
+  // The infographic's own job (task 5.6), with the mock models: the brief's title.
+  await expect(row).toContainText("Mock title", WORKER);
 
   // Deleted in another tab.
   const list = await page.request.get(`/api/notebooks/${notebookId}/studio/outputs`);
@@ -188,7 +189,7 @@ test("an output deleted elsewhere: opening it goes back, and the list drops it (
   const deleted = await page.request.delete(`/api/studio-outputs/${output!.id}`);
   expect(deleted.status()).toBe(204);
 
-  await row.getByRole("button", { name: "Mock infographic", exact: true }).click();
+  await row.getByRole("button", { name: "Mock title", exact: true }).click();
   await expect(studio.getByRole("list", { name: "Studio outputs" })).toBeHidden();
   await expect(studio.getByText("Studio outputs are saved here")).toBeVisible();
 });

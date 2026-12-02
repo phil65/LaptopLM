@@ -67,6 +67,7 @@ describe("ai", () => {
       MODEL_FAST: "gemini-3.5-flash-lite",
       MODEL_EMBEDDING: "gemini-embedding-2",
       MODEL_SPEECH: "gemini-3.8-flash-tts",
+      MODEL_IMAGE: "gemini-nano-banana-2.1",
       AI_MOCK: false,
     });
   });
@@ -117,6 +118,26 @@ describe("ai", () => {
       parseEnv("ai", schemas.ai, { LANGUAGE_PROVIDER: "openrouter", AI_MOCK: "1" })
         .AI_MOCK,
     ).toBe(true);
+  });
+
+  test("the image model: the language models' provider unless IMAGE_PROVIDER says", () => {
+    expect(
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key", MODEL_IMAGE: "image-model" }),
+    ).toMatchObject({ MODEL_IMAGE: "image-model" });
+    // OpenRouter for images only (Gemini's free tier draws none): its key is needed.
+    expect(() =>
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key", IMAGE_PROVIDER: "openrouter" }),
+    ).toThrow(/OPENROUTER_API_KEY is required when IMAGE_PROVIDER=openrouter/);
+    expect(
+      parseEnv("ai", schemas.ai, {
+        GEMINI_API_KEY: "key",
+        IMAGE_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "or-key",
+      }).IMAGE_PROVIDER,
+    ).toBe("openrouter");
+    expect(() =>
+      parseEnv("ai", schemas.ai, { GEMINI_API_KEY: "key", IMAGE_PROVIDER: "openai" }),
+    ).toThrow(/IMAGE_PROVIDER/);
   });
 
   test("AI_MOCK is refused on the server (APP_ENV=production), not by NODE_ENV", () => {

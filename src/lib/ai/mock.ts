@@ -1,9 +1,15 @@
 import "server-only";
 
 import { setTimeout as sleep } from "node:timers/promises";
+import { crc32, deflateSync } from "node:zlib";
 
 import { simulateReadableStream, type JSONSchema7 } from "ai";
-import { MockEmbeddingModelV4, MockLanguageModelV4, MockSpeechModelV4 } from "ai/test";
+import {
+  MockEmbeddingModelV4,
+  MockImageModelV4,
+  MockLanguageModelV4,
+  MockSpeechModelV4,
+} from "ai/test";
 
 import {
   MAX_SEARCH_QUERY_LENGTH,
@@ -413,6 +419,77 @@ export function mockSpeech(options: Pick<SpeechCall, "text" | "providerOptions">
   return pcmToWav(pcm, { sampleRate: SAMPLE_RATE, channels: 1, bitsPerSample: 16 });
 }
 
+// An infographic's stand-in: a small PNG in the asked aspect ratio (its long side
+// MOCK_IMAGE_SIDE), a title bar and a grid of fact boxes on a light background, in a
+// color from the prompt. A real PNG (signature, IHDR, zlib-compressed IDAT, CRCs), so
+// the checks, the storage and the browser treat it as Gemini's.
+export const MOCK_IMAGE_SIDE = 96;
+
+export function mockImageSize(aspectRatio: string | undefined): [number, number] {
+  const [w = 1, h = 1] = (aspectRatio ?? "1:1").split(":").map(Number);
+  const ratio = w > 0 && h > 0 ? w / h : 1;
+  return ratio >= 1
+    ? [MOCK_IMAGE_SIDE, Math.max(1, Math.round(MOCK_IMAGE_SIDE / ratio))]
+    : [Math.max(1, Math.round(MOCK_IMAGE_SIDE * ratio)), MOCK_IMAGE_SIDE];
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const chunk = new Uint8Array(12 + data.length);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, data.length);
+  chunk.set(new TextEncoder().encode(type), 4);
+  chunk.set(data, 8);
+  view.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)));
+  return chunk;
+}
+
+export function mockPng(width: number, height: number, seed: string): Uint8Array {
+  const value = hash(seed);
+  const accent = [64 + (value & 0x7f), 64 + ((value >>> 8) & 0x7f), 160];
+  const background = [248, 248, 244];
+  const box = [222, 226, 236];
+  const bar = Math.max(2, Math.round(height / 6));
+  const columns = 3;
+  const rows = 2;
+  const gap = Math.max(1, Math.round(width / 24));
+  // A row: its filter byte (0, none), then RGB per pixel.
+  const raw = new Uint8Array(height * (1 + width * 3));
+  for (let y = 0; y < height; y++) {
+    const row = y * (1 + width * 3);
+    for (let x = 0; x < width; x++) {
+      let color = background;
+      if (y >= gap && y < bar) color = accent;
+      else if (y >= bar + gap) {
+        const cellW = width / columns;
+        const cellH = (height - bar - gap) / rows;
+        const inX = x % cellW >= gap / 2 && x % cellW < cellW - gap / 2;
+        const inY = (y - bar - gap) % cellH < cellH - gap;
+        if (inX && inY) color = box;
+      }
+      raw.set(color, row + 1 + x * 3);
+    }
+  }
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  // 8-bit RGB, deflate, no filter method or interlace beyond the defaults.
+  header.set([8, 2, 0, 0, 0], 8);
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", new Uint8Array()),
+  ];
+  const png = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    png.set(part, at);
+    at += part.length;
+  }
+  return png;
+}
+
 // `speechMs`: how long a recording takes (unit tests take 0).
 export function mockModels({
   speechMs = MOCK_SPEECH_MS,
@@ -447,6 +524,15 @@ export function mockModels({
           response: { timestamp: new Date(0), modelId: "mock-speech" },
         };
       },
+    }),
+    image: new MockImageModelV4({
+      provider: "mock",
+      modelId: "mock-image",
+      doGenerate: async ({ prompt, aspectRatio }) => ({
+        images: [mockPng(...mockImageSize(aspectRatio), prompt ?? "")],
+        warnings: [],
+        response: { timestamp: new Date(0), modelId: "mock-image", headers: undefined },
+      }),
     }),
   };
 }
