@@ -824,7 +824,38 @@ describe("failures and stops", () => {
     // "Clear chat" while the answer is being written.
     await clearChat(userId, id);
     open();
-    expect(answerText(await events(response))).toBe("The sources answer this [1].");
+    const list = await events(response);
+    expect(answerText(list)).toBe("The sources answer this [1].");
     expect(await stored(id)).toEqual([]);
+    // Not stored, so not finished: no citations (the client reads them as "stored, can be
+    // saved"), no finish, an error instead (M2 milestone review).
+    expect(list.map((event) => event.type)).not.toContain("data-citations");
+    expect(list.map((event) => event.type)).not.toContain("finish");
+    expect(list.at(-1)).toMatchObject({ type: "error" });
+  });
+
+  test("model output Postgres can't store (NUL, a lone surrogate) is cleaned first", async () => {
+    const id = await notebookWithSource();
+    let calls = 0;
+    const chat = new MockLanguageModelV4({
+      doStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return stream([...searchCall("call-1", "revenue"), finish("tool-calls")]);
+        }
+        return stream([...textParts("Re\0venue grew [1].\uD800"), finish("stop")]);
+      },
+    });
+    const list = await events(
+      await chatResponse(userId, id, request(submit("Revenue?")), {
+        search,
+        streamChat: withChat(chat).streamChat,
+      }),
+    );
+    expect(list.at(-1)).toMatchObject({ type: "finish" });
+    const [, answer] = await stored(id);
+    expect(answer?.status).toBe("complete");
+    expect(answer?.text).toBe("Revenue grew [1].\uFFFD");
+    expect(answer?.citations.map((citation) => citation.n)).toEqual([1]);
   });
 });

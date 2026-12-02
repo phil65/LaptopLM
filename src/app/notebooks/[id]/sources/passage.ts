@@ -153,6 +153,10 @@ function longestPrefix(
       high = middle - 1;
     }
   }
+  // Key units are UTF-16 code units: a prefix that ends on a high surrogate matched only
+  // half of a character (𝑥 and 𝑦 share theirs), and its end would split the pair.
+  const last = needle.charCodeAt(found[1] - found[0] - 1);
+  if (last >= 0xd800 && last <= 0xdbff) return [found[0], found[1] - 1];
   return found;
 }
 

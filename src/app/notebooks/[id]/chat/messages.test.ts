@@ -6,6 +6,8 @@ import {
   beforeNewQuestion,
   BUSY_TEXT,
   canSave,
+  SIGNED_OUT_TEXT,
+  withStoredAnswer,
   chatErrorText,
   chatRequestBody,
   chipCitations,
@@ -142,6 +144,12 @@ function apiError(statusCode: number, responseBody: string) {
 }
 
 describe("error text", () => {
+  test("401: signed out, said so (M2 milestone review)", () => {
+    expect(chatErrorText(apiError(401, '{"error":"unauthorized"}'))).toBe(
+      SIGNED_OUT_TEXT,
+    );
+  });
+
   test("409: an answer is already being written", () => {
     const body = JSON.stringify({ error: "busy", message: "whatever" });
     expect(chatErrorText(apiError(409, body))).toBe(BUSY_TEXT);
@@ -209,9 +217,34 @@ describe("a new question after a failed one (review 2.5 #7)", () => {
     expect(beforeNewQuestion([q1], apiError(400, body))).toEqual([]);
   });
 
+  test("signed out (401) or refused by the origin check (403): not stored either", () => {
+    expect(beforeNewQuestion([q1], apiError(401, '{"error":"unauthorized"}'))).toEqual(
+      [],
+    );
+    expect(beforeNewQuestion([q1], apiError(403, "{}"))).toEqual([]);
+  });
+
   test("a question that may have been stored stays", () => {
     expect(beforeNewQuestion([q1], apiError(500, ""))).toEqual([q1]);
     expect(beforeNewQuestion([q1], new TypeError("Failed to fetch"))).toEqual([q1]);
     expect(beforeNewQuestion([q1], undefined)).toEqual([q1]);
+  });
+});
+
+describe("a stopped answer's stored copy (M2 milestone review #5)", () => {
+  test("replaces the live one once it has its citations", () => {
+    const live = streaming();
+    const copy = finished();
+    const list = [question("q1", "First?"), live];
+    expect(withStoredAnswer(list, [question("q1", "First?"), copy], "a1")).toEqual([
+      question("q1", "First?"),
+      copy,
+    ]);
+  });
+
+  test("null while the server hasn't stored it", () => {
+    const list = [question("q1", "First?"), streaming()];
+    expect(withStoredAnswer(list, [question("q1", "First?")], "a1")).toBeNull();
+    expect(withStoredAnswer(list, [streaming()], "a1")).toBeNull();
   });
 });

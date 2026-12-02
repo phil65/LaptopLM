@@ -140,6 +140,14 @@ describe("escapes and spacing (review 2.4)", () => {
     expect(resolve("Path C:\\\\ [99] [1]").text).toBe("Path C:\\\\ [1]");
   });
 
+  test("an escaped first group leaves the rest of its run checked (M2 review)", () => {
+    expect(resolve("Hello \\[1][2] world.").text).toBe("Hello \\[1][2] world.");
+    expect(numbers("Hello \\[1][2] world.")).toEqual([2]);
+    expect(resolve("Hello \\[1][99] world.").text).toBe("Hello \\[1] world.");
+    expect(resolve("Hello \\[99][1, 98] world.").text).toBe("Hello \\[99][1] world.");
+    expect(numbers("Hello \\[99][1, 98] world.")).toEqual([1]);
+  });
+
   test("an invalid marker before a valid one keeps the space (#5)", () => {
     expect(resolve("The limit is ten [99][1].").text).toBe("The limit is ten [1].");
     expect(resolve("Ten [1][99][2] and [99][98].").text).toBe("Ten [1][2] and.");

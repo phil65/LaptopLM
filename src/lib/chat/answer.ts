@@ -57,6 +57,9 @@ const MESSAGES = {
   rejected: "The AI service couldn't answer this question. Try asking it differently.",
   timeout: "The answer took too long. Try again.",
   empty: "The AI service gave no answer. Try again.",
+  // Cleared in another tab, or overtaken after its lock expired (messages.ts, the fence).
+  notKept:
+    "The chat changed while this answer was written, so it wasn't kept. Ask again.",
   internal: "Something went wrong. Try again.",
 };
 
@@ -334,7 +337,9 @@ class AnswerParts {
     const cited = new Map<number, ChatCitation>();
     const parts = this.parts.flatMap((part): ChatMessagePart[] => {
       if (part.type !== "text") return [part];
-      const { text, citations } = resolveCitations(part.text, passages);
+      // Model output: Postgres stores no NUL (text, jsonb) and UTF-8 no lone surrogate.
+      const clean = part.text.toWellFormed().replaceAll("\0", "");
+      const { text, citations } = resolveCitations(clean, passages);
       // Empty also when it held only invalid markers (review 2.3 #6).
       if (text.trim() === "") return [];
       for (const citation of citations) cited.set(citation.n, citation);
@@ -366,14 +371,13 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
     writer.write({ type: "text-start", id });
     writer.write({ type: "text-delta", id, delta: NO_SOURCES_ANSWER });
     writer.write({ type: "text-end", id });
-    writer.write({ type: "data-citations", data: [] });
-    await store({
+    const kept = await store({
       text: NO_SOURCES_ANSWER,
       parts: [{ type: "text", text: NO_SOURCES_ANSWER }],
       citations: [],
       status: "complete",
     });
-    writer.write({ type: "finish" });
+    finished(writer, kept, []);
     return;
   }
 
@@ -455,8 +459,19 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
     writer.write({ type: "error", errorText: MESSAGES.empty });
     return;
   }
+  const kept = await store({ text, parts, citations, status: "complete" });
+  finished(writer, kept, citations);
+}
+
+// The end of an answer, once it is stored: its citations (which the client takes for
+// "stored": it offers "Save to note" then) and the finish. Not stored, an error instead;
+// a failed store throws, and the stream's onError writes one (M2 milestone review).
+function finished(writer: Writer, kept: boolean, citations: ChatCitation[]): void {
+  if (!kept) {
+    writer.write({ type: "error", errorText: MESSAGES.notKept });
+    return;
+  }
   writer.write({ type: "data-citations", data: citations });
-  await store({ text, parts, citations, status: "complete" });
   writer.write({ type: "finish" });
 }
 

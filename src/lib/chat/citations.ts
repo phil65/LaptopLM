@@ -148,12 +148,16 @@ function resolveMarkers(
     result += source.replaceAll(
       CITATION_RUN,
       (run: string, space: string, groups: string, offset: number) => {
-        if (escaped(source, offset + space.length)) return run;
-        const kept = [...groups.matchAll(CITATION_GROUP)].flatMap((group) => {
+        const all = [...groups.matchAll(CITATION_GROUP)];
+        // An escaped first group is text (`\[1]`), and the run's space stays with it; the
+        // groups after it are markers all the same (M2 milestone review).
+        const literal = escaped(source, offset + space.length) ? all.shift() : undefined;
+        const kept = all.flatMap((group) => {
           const numbers = groupNumbers(group[1] ?? "").filter((n) => passages.has(n));
           for (const n of numbers) cited.add(n);
           return numbers.length === 0 ? [] : [`[${[...new Set(numbers)].join(", ")}]`];
         });
+        if (literal) return `${space}${literal[0]}${kept.join("")}`;
         return kept.length === 0 ? "" : `${space}${kept.join("")}`;
       },
     );

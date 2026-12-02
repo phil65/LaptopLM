@@ -88,6 +88,10 @@ export function CitationChip({ citation }: { citation: ChipCitation }) {
           onPointerLeave={() => {
             clicked.current = false;
           }}
+          // Opened with the keyboard there's no pointer to leave (M2 milestone review #4).
+          onBlur={() => {
+            clicked.current = false;
+          }}
           onClick={() => {
             // While the answer streams the passage isn't known yet; it comes with the
             // answer's citations.

@@ -111,9 +111,8 @@ export function searchSteps(
 }
 
 /**
- * Whether "Save to note" can be offered: the answer is finished and its stream has ended.
- * Its citations arrive before the server stores it (src/lib/chat/answer.ts), the end of
- * the stream after: saved in between, it wouldn't be found yet.
+ * Whether "Save to note" can be offered: the answer is finished (its citations come once
+ * the server has stored it: src/lib/chat/answer.ts) and its stream has ended.
  */
 export function canSave(
   message: ChatUIMessage,
@@ -122,10 +121,10 @@ export function canSave(
   return !writing && isFinished(message) && messageText(message).trim() !== "";
 }
 
-// HTTP refusals the route gives before it stores the question (src/lib/chat/answer.ts:
-// the notebook, the body, the lock are checked first; a question it can't store rolls
-// back). A 5xx or a lost connection may come after it was stored.
-const REFUSED = new Set([400, 404, 409, 413]);
+// HTTP refusals the route gives before it stores the question (the route: the origin
+// and the session; src/lib/chat/answer.ts: the notebook, the body, the lock; a question
+// it can't store rolls back). A 5xx or a lost connection may come after it was stored.
+const REFUSED = new Set([400, 401, 403, 404, 409, 413]);
 
 /**
  * The conversation as a new question finds it after a failed one: an answer that failed
@@ -148,6 +147,7 @@ export function beforeNewQuestion(
 }
 
 export const BUSY_TEXT = "An answer is already being written.";
+export const SIGNED_OUT_TEXT = "You're signed out. Sign in again, then try again.";
 const FAILED_TEXT = "Something went wrong. Try again.";
 const OFFLINE_TEXT = "The connection was lost. Try again.";
 
@@ -160,6 +160,8 @@ export function chatErrorText(error: Error | undefined): string {
   if (!error) return FAILED_TEXT;
   if (APICallError.isInstance(error)) {
     if (error.statusCode === 409) return BUSY_TEXT;
+    // requireApiUser's 401 has no message of its own.
+    if (error.statusCode === 401) return SIGNED_OUT_TEXT;
     try {
       const body = JSON.parse(error.responseBody ?? "") as { message?: unknown };
       if (typeof body.message === "string" && body.message.length <= 200) {
@@ -174,4 +176,20 @@ export function chatErrorText(error: Error | undefined): string {
   // Other errors (a stream that didn't parse, a bug) say nothing a reader could use.
   const plain = error.name === "Error" && error.message.length <= 200;
   return plain && error.message.trim() !== "" ? error.message : FAILED_TEXT;
+}
+
+/**
+ * The conversation with one answer replaced by its stored copy (`loaded`: the server's
+ * conversation), or null while the server hasn't stored it yet. For a stopped answer:
+ * live it never gets its citations (the stream ends with the stop), the stored copy has
+ * them with their passages (M2 milestone review #5).
+ */
+export function withStoredAnswer(
+  messages: readonly ChatUIMessage[],
+  loaded: readonly ChatUIMessage[],
+  id: string,
+): ChatUIMessage[] | null {
+  const copy = loaded.find((message) => message.id === id && isFinished(message));
+  if (!copy) return null;
+  return messages.map((message) => (message.id === id ? copy : message));
 }

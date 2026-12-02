@@ -225,3 +225,96 @@ test.describe("on a touch screen", () => {
     await expect.poll(() => highlighted(page)).toBe(TEXT);
   });
 });
+
+test.describe("M2 milestone review", () => {
+  test("a request that fails at once doesn't block the next question (#1)", async ({
+    page,
+  }) => {
+    const notebookId = await guestNotebook(page);
+    const { chat, input, questions, answers } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    const url = `**/api/notebooks/${notebookId}/chat`;
+    await page.route(url, (route) => route.abort("failed"), { times: 1 });
+    await input.fill("How fast do plates move?");
+    await input.press("Enter");
+    await expect(chat.getByRole("alert")).toContainText("connection was lost");
+    await input.fill("What do ridges do?");
+    await input.press("Enter");
+    await expect(answers.first()).toContainText("The sources answer this", ANSWERED);
+    await expect(questions.last()).toHaveText("What do ridges do?");
+  });
+
+  test("a double click on Try again sends one request (#2)", async ({ page }) => {
+    const notebookId = await guestNotebook(page);
+    const { chat, input, questions, answers } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    let calls = 0;
+    await page.route(`**/api/notebooks/${notebookId}/chat`, async (route) => {
+      calls += 1;
+      if (calls === 1) await route.fulfill({ status: 500, body: "" });
+      else await route.continue();
+    });
+    await input.fill("How fast do plates move?");
+    await input.press("Enter");
+    const alert = chat.getByRole("alert");
+    await alert.getByRole("button", { name: "Try again" }).dblclick();
+    await expect(answers.first()).toContainText("The sources answer this", ANSWERED);
+    await expect(alert).toBeHidden();
+    expect(calls).toBe(2);
+    await expect(questions).toHaveCount(1);
+  });
+
+  test("a long unbroken paste keeps the input inside the chat (#3)", async ({ page }) => {
+    await guestNotebook(page);
+    const { chat, input } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    await input.fill(`https://example.com/${"x".repeat(400)}`);
+    const card = (await chat.boundingBox())!;
+    const send = (await chat.getByRole("button", { name: "Send" }).boundingBox())!;
+    expect(send.x + send.width).toBeLessThanOrEqual(card.x + card.width);
+  });
+
+  test("a chip opened with the keyboard shows its card again on the next focus (#4)", async ({
+    page,
+  }) => {
+    await guestNotebook(page);
+    const { input, answers } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    await input.fill("How fast do plates move?");
+    await input.press("Enter");
+    const chip = answers
+      .first()
+      .getByRole("button", { name: "Citation 1: Plate tectonics" });
+    await expect(
+      answers.first().getByRole("button", { name: "Save to note" }),
+    ).toBeVisible(ANSWERED);
+    const card = page.locator('[data-slot="hover-card-content"]');
+    await chip.focus();
+    await expect(card).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(card).toBeHidden();
+    await input.focus();
+    await chip.focus();
+    await expect(card).toBeVisible();
+  });
+});
+
+test.describe("on a short screen", () => {
+  test.use({ viewport: { width: 390, height: 420 } });
+
+  test("an empty chat starts at the top of the summary (#6)", async ({ page }) => {
+    await guestNotebook(page);
+    const { chat } = panels(page);
+    await addTextSource(page, "Plate tectonics", TEXT);
+    await expect(chat.getByRole("region", { name: "Suggested questions" })).toBeVisible(
+      INGESTED,
+    );
+    const scroller = chat.locator(".overflow-y-auto");
+    const { top, overflows } = await scroller.evaluate((element) => ({
+      top: element.scrollTop,
+      overflows: element.scrollHeight > element.clientHeight,
+    }));
+    expect(overflows).toBe(true);
+    expect(top).toBe(0);
+  });
+});

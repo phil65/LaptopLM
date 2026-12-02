@@ -85,6 +85,15 @@ describe("passageText: what the renderer shows", () => {
 });
 
 describe("findPassage in the rendered view", () => {
+  test("a prefix match never ends inside a surrogate pair (M2 milestone review)", () => {
+    // 𝑥 and 𝑦 share their high surrogate (U+D835): a prefix through it must stop before it.
+    const shared = "The variable in the long formula of section three is ";
+    const match = highlighted(`${shared}𝑥 here.`, `${shared}𝑦 there and more words.`);
+    expect(match?.kind).toBe("prefix");
+    expect(match?.text.isWellFormed()).toBe(true);
+    expect(match?.text).toBe(shared.trimEnd());
+  });
+
   test("a passage starting with a heading", () => {
     expect(
       highlighted(SOURCE, "## Key findings\n\nSales rose **12%** in the third quarter"),

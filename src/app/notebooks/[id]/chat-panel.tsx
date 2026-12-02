@@ -13,7 +13,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { clearChatAction } from "@/app/actions/chat";
+import { clearChatAction, loadChatAction } from "@/app/actions/chat";
 import { Markdown } from "@/components/markdown";
 import {
   AlertDialog,
@@ -36,6 +36,7 @@ import {
   beforeNewQuestion,
   chatErrorText,
   chatRequestBody,
+  withStoredAnswer,
   type ChatUIMessage,
 } from "./chat/messages";
 import { isPending, type PanelData } from "./sources/data";
@@ -68,6 +69,10 @@ function blockedHint(data: PanelData, count: number): string | null {
   }
   return "Tick a ready source in the sources panel to ask about it.";
 }
+
+// How long to wait before each look for a stopped answer's stored copy: the server
+// stores it when it notices the stop, usually within a fraction of a second.
+const STORED_COPY_WAITS = [300, 1000, 3000];
 
 // Closer than this to the bottom, the view follows a streaming answer.
 const PINNED_PX = 80;
@@ -108,26 +113,58 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
   const pinned = useRef(true);
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element && pinned.current) element.scrollTop = element.scrollHeight;
+    // An empty chat starts at the top of the summary (M2 milestone review #6).
+    if (element && pinned.current && messages.length > 0) {
+      element.scrollTop = element.scrollHeight;
+    }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- not read: after each change of the conversation, it scrolls to the end
   }, [messages, status]);
 
-  // A question on its way before useChat's status says so: a second click in the same
-  // moment (a double click on a suggestion) would send it twice (review 2.5 #7).
+  // A request on its way, from the click until it settles: useChat's status says so only
+  // after a render, so a second click in the same moment (a double click on a suggestion
+  // or on Try again) would send it twice (review 2.5 #7). Cleared when the request
+  // settles, not when the status changes: a request that fails at once may never show
+  // as busy (M2 milestone review #1).
   const sending = useRef(false);
-  useEffect(() => {
-    if (!busy) sending.current = false;
-  }, [busy]);
+  function request(run: () => Promise<void>): void {
+    sending.current = true;
+    pinned.current = true;
+    void run().finally(() => {
+      sending.current = false;
+    });
+  }
 
   function send(text: string): boolean {
     const question = text.trim();
     if (question === "" || busy || sending.current || hint !== null) return false;
     // After a failed answer: what wasn't stored goes, as a reload would show it.
     if (status === "error") setMessages((list) => beforeNewQuestion(list, error));
-    sending.current = true;
-    pinned.current = true;
-    void sendMessage({ text: question });
+    request(() => sendMessage({ text: question }));
     return true;
+  }
+
+  // Stop: the server stores what was written so far, with its citations; the live answer
+  // gets none (the stream ends here), so its chips would have no passages until a reload.
+  // Its stored copy replaces it once it's there (M2 milestone review #5).
+  async function stopAnswer() {
+    const last = messages.at(-1);
+    const id = last?.role === "assistant" ? last.id : null;
+    await stop();
+    if (id === null) return;
+    for (const wait of STORED_COPY_WAITS) {
+      // oxlint-disable-next-line no-await-in-loop -- each try waits for the one before
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      const result = await callAction(() => loadChatAction({ id: notebookId }));
+      if (!result.ok) return;
+      let replaced = false;
+      setMessages((list) => {
+        const next = withStoredAnswer(list, result.messages, id);
+        replaced = next !== null;
+        return next ?? list;
+      });
+      if (replaced) return;
+    }
   }
 
   // Asked from elsewhere on the page (./chat/ask.ts): sent, or when it can't be yet (an
@@ -207,8 +244,8 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
                 <AnswerError
                   text={chatErrorText(error)}
                   onRetry={() => {
-                    pinned.current = true;
-                    void regenerate();
+                    if (busy || sending.current) return;
+                    request(() => regenerate());
                   }}
                 />
               )}
@@ -222,7 +259,7 @@ export function ChatPanel({ initialMessages }: { initialMessages: ChatUIMessage[
         hint={hint}
         busy={busy}
         onSend={send}
-        onStop={() => void stop()}
+        onStop={() => void stopAnswer()}
       />
     </section>
   );
