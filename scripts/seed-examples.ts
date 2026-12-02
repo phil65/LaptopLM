@@ -22,6 +22,7 @@ import { parseArgs } from "node:util";
 
 import { closeDb } from "@/lib/db";
 import { EXAMPLES } from "@/lib/examples/definitions";
+import { download } from "@/lib/examples/download";
 import {
   applyTitles,
   progress,
@@ -30,34 +31,6 @@ import {
   waitUntilSettled,
   type SeedDeps,
 } from "@/lib/examples/seed";
-
-// Some EU sites answer a bare client with a bot check or a 403 (the research notes say
-// which); a browser's headers get the PDF.
-const BROWSER_HEADERS = {
-  "User-Agent":
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-    "Chrome/142.0.0.0 Safari/537.36",
-  Accept: "application/pdf,text/html;q=0.9,*/*;q=0.8",
-  "Accept-Language": "en-GB,en;q=0.9,de;q=0.8",
-};
-const MAX_PDF_BYTES = 200 * 1024 * 1024;
-
-async function download(url: string): Promise<Uint8Array> {
-  const response = await fetch(url, {
-    headers: BROWSER_HEADERS,
-    redirect: "follow",
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > MAX_PDF_BYTES) throw new Error(`too large (${declared} bytes)`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  // A challenge page comes with 200 too.
-  if (new TextDecoder().decode(bytes.subarray(0, 5)) !== "%PDF-") {
-    throw new Error("not a PDF (a bot check?)");
-  }
-  return bytes;
-}
 
 const { values } = parseArgs({
   options: {
