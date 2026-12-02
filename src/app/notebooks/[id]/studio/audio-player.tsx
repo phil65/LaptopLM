@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import { Download, Sparkles, X } from "lucide-react";
+import { Download, Gauge, Sparkles, X } from "lucide-react";
 import {
   createContext,
   use,
@@ -10,10 +10,29 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+
+import {
+  parseSpeed,
+  SPEEDS,
+  speedLabel,
+  speedSnapshot,
+  storeSpeed,
+  subscribeSpeed,
+  type Speed,
+} from "./playback-speed";
 
 // The notebook's audio player (task 4.4): one <audio> element for the whole notebook
 // page, in a small bar at the bottom of the window, so an audio overview keeps playing
@@ -33,6 +52,8 @@ export type AudioPlayer = {
   playing: boolean;
   // Loads the track (unless it is the current one) and plays it.
   play: (track: Track) => void;
+  // Plays the track from that second (a transcript line).
+  seek: (track: Track, seconds: number) => void;
   pause: () => void;
   // Stops and hides the player; with an output ID only if that output is playing (it
   // was deleted, its file is gone).
@@ -59,6 +80,17 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
 
   // What the element has loaded; state for the render, the ref for the handlers.
   const loaded = useRef<Track | null>(null);
+  // A seek into a track whose metadata isn't loaded yet: done once it is.
+  const pendingSeek = useRef<{ src: string; seconds: number } | null>(null);
+  // The remembered speed (1 on the server, which has no storage). The element keeps it
+  // across tracks through defaultPlaybackRate (a new source resets the rate).
+  const speed = useSyncExternalStore<Speed>(subscribeSpeed, speedSnapshot, () => 1);
+  useEffect(() => {
+    const element = audio.current;
+    if (!element) return;
+    element.defaultPlaybackRate = speed;
+    element.playbackRate = speed;
+  }, [speed]);
 
   // From the click itself, not an effect after the render: browsers allow play() in
   // the user's gesture. The element is always rendered, so it's there to call.
@@ -80,6 +112,23 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const seek = useCallback(
+    (next: Track, seconds: number) => {
+      const element = audio.current;
+      if (!element) return;
+      const fresh = loaded.current?.src !== next.src || element.error !== null;
+      play(next);
+      // HAVE_METADATA: before it, the element has no duration to seek in.
+      if (!fresh && element.readyState >= 1) {
+        pendingSeek.current = null;
+        element.currentTime = seconds;
+      } else {
+        pendingSeek.current = { src: next.src, seconds };
+      }
+    },
+    [play],
+  );
+
   const pause = useCallback(() => audio.current?.pause(), []);
 
   const close = useCallback((outputId?: string) => {
@@ -91,6 +140,7 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
       element.load();
     }
     loaded.current = null;
+    pendingSeek.current = null;
     setTrack(null);
     setFailed(false);
   }, []);
@@ -134,8 +184,8 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   }, [shown]);
 
   const value = useMemo(
-    () => ({ track, playing, play, pause, close }),
-    [track, playing, play, pause, close],
+    () => ({ track, playing, play, seek, pause, close }),
+    [track, playing, play, seek, pause, close],
   );
 
   return (
@@ -154,6 +204,34 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
             {track?.title}
           </p>
           <AiGenerated />
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 px-2 tabular-nums"
+                aria-label={`Playback speed: ${speedLabel(speed)}`}
+              >
+                <Gauge aria-hidden />
+                {speedLabel(speed)}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" side="top">
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                Playback speed
+              </DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={String(speed)}
+                onValueChange={(choice) => storeSpeed(parseSpeed(choice))}
+              >
+                {SPEEDS.map((option) => (
+                  <DropdownMenuRadioItem key={option} value={String(option)}>
+                    {speedLabel(option)}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
           {track && (
             <Button variant="ghost" size="icon" className="size-8 shrink-0" asChild>
               <a href={track.src} download aria-label="Download audio">
@@ -177,6 +255,13 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
           controls
           preload="metadata"
           className="h-10 w-full"
+          onLoadedMetadata={(event) => {
+            const pending = pendingSeek.current;
+            pendingSeek.current = null;
+            if (pending && pending.src === loaded.current?.src) {
+              event.currentTarget.currentTime = pending.seconds;
+            }
+          }}
           onPlay={() => setPlaying(true)}
           onPlaying={() => setFailed(false)}
           onPause={() => setPlaying(false)}

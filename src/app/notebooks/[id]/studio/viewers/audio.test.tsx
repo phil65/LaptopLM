@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { AudioContent } from "@/lib/audio/content";
+import { turnStarts } from "@/lib/audio/turn-times";
 import type { StudioOutputView } from "@/lib/studio-outputs/queries";
 
 import { AudioPlayerProvider } from "../audio-player";
@@ -61,6 +62,15 @@ describe("AudioViewer", () => {
     // Escaped, never markup.
     expect(html).toContain("Wait, &lt;b&gt;really&lt;/b&gt;?");
     expect(html).not.toContain("<b>really");
+  });
+
+  test("each transcript line is a button with where it starts (estimated)", () => {
+    const html = render(output());
+    const [, second] = turnStarts(content.transcript, content.durationSeconds);
+    expect(html.match(/<li><button type="button"/g)).toHaveLength(2);
+    expect(html).toContain(">0:00</span>");
+    expect(html).toContain(`>${formatDuration(second!)}</span>`);
+    expect(formatDuration(second!)).toBe("1:21");
   });
 
   test("inside the notebook's player: a play button, the one <audio> is the player's", () => {

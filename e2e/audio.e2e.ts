@@ -67,10 +67,11 @@ test("an audio overview is made, plays on while the studio is browsed, and stops
   await expect(view.getByText("AI-generated")).toBeVisible();
   await expect(view).toContainText("The Debate");
   const transcript = view.getByRole("region", { name: "Transcript" });
+  // Each line with where it starts (estimated from the text's length: equal lines here).
   await expect(transcript.getByRole("listitem")).toHaveText([
-    "Host: Mock text 1",
-    "Guest: Mock text 2",
-    "Host: Mock text 3",
+    /^0:00Host: Mock text 1$/,
+    /^0:0\dGuest: Mock text 2$/,
+    /^0:0\dHost: Mock text 3$/,
   ]);
   // The download is the MP3, from the owner-checked route.
   const href = await view.getByRole("link", { name: "Download" }).getAttribute("href");
@@ -94,6 +95,41 @@ test("an audio overview is made, plays on while the studio is browsed, and stops
   await audio.evaluate((element: HTMLAudioElement) => {
     element.loop = true;
   });
+
+  // The speed: chosen in the bar, applied, remembered by the browser.
+  await player.getByRole("button", { name: "Playback speed: 1×" }).click();
+  await page.getByRole("menuitemradio", { name: "1.5×" }).click();
+  await expect(
+    player.getByRole("button", { name: "Playback speed: 1.5×" }),
+  ).toBeVisible();
+  expect(await audio.evaluate((element: HTMLAudioElement) => element.playbackRate)).toBe(
+    1.5,
+  );
+  expect(
+    await page.evaluate(() => window.localStorage.getItem("laptoplm:audio-speed")),
+  ).toBe("1.5");
+
+  // A transcript line plays from where its turn starts: the third of three equal lines,
+  // two thirds in.
+  // The loop's own seeks go back to 0: not the one looked for.
+  await audio.evaluate((element: HTMLAudioElement) => {
+    element.addEventListener("seeked", () => {
+      if (element.currentTime > 0.2)
+        element.dataset.seekedTo = String(element.currentTime);
+    });
+  });
+  await transcript.getByRole("button", { name: /Host: Mock text 3/ }).click();
+  const seekedTo = await expect
+    .poll(() => audio.evaluate((element: HTMLAudioElement) => element.dataset.seekedTo))
+    .toBeDefined()
+    .then(() =>
+      audio.evaluate((element: HTMLAudioElement) => ({
+        at: Number(element.dataset.seekedTo),
+        duration: element.duration,
+      })),
+    );
+  expect(seekedTo.at).toBeCloseTo((seekedTo.duration * 2) / 3, 0);
+  expect(await audio.evaluate((element: HTMLAudioElement) => element.paused)).toBe(false);
 
   // Back to the tiles: the viewer is gone, the audio plays on.
   await studio.getByRole("button", { name: "Back to studio" }).click();

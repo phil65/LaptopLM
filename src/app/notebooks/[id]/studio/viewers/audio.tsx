@@ -1,12 +1,14 @@
 "use client";
 
 import { Download, Pause, Play } from "lucide-react";
+import { useMemo, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { audioContentSchema, type AudioContent } from "@/lib/audio/content";
 import type { AudioFormat } from "@/lib/audio/options";
 import type { Speaker } from "@/lib/audio/script";
+import { turnStarts } from "@/lib/audio/turn-times";
 import type { StudioOutputView } from "@/lib/studio-outputs/queries";
 
 import { AiGenerated, useAudioPlayer } from "../audio-player";
@@ -14,7 +16,9 @@ import { AiGenerated, useAudioPlayer } from "../audio-player";
 // The audio overview (task 4.4): a player, the duration, a download, the "AI-generated"
 // label and the transcript with the speakers' names. Inside the notebook's player
 // (../audio-player.tsx) it plays there, and goes on when the viewer closes; on its own it
-// plays inline. Everything shown comes from the model: plain React text only.
+// plays inline. Everything shown comes from the model: plain React text only. A
+// transcript line plays the audio from where that turn starts (estimated:
+// src/lib/audio/turn-times.ts).
 
 export const FORMAT_LABELS: Record<AudioFormat, string> = {
   "deep-dive": "Deep Dive",
@@ -89,6 +93,24 @@ function Ready({
   const player = useAudioPlayer();
   const current = player?.track?.outputId === output.id;
   const playing = current && player?.playing;
+  const inline = useRef<HTMLAudioElement>(null);
+  const starts = useMemo(
+    () => turnStarts(content.transcript, content.durationSeconds),
+    [content],
+  );
+  const track = { outputId: output.id, src, title: output.title };
+
+  function playFrom(seconds: number) {
+    if (player) {
+      player.seek(track, seconds);
+      return;
+    }
+    const element = inline.current;
+    if (!element) return;
+    element.currentTime = seconds;
+    // A refusal (autoplay rules) leaves it paused at the line; nothing to show.
+    element.play().catch(() => {});
+  }
 
   return (
     <article className="grid gap-4">
@@ -103,11 +125,7 @@ function Ready({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               className="rounded-full"
-              onClick={() =>
-                playing
-                  ? player.pause()
-                  : player.play({ outputId: output.id, src, title: output.title })
-              }
+              onClick={() => (playing ? player.pause() : player.play(track))}
             >
               {playing ? <Pause /> : <Play />}
               {playing ? "Pause" : current ? "Resume" : "Play"}
@@ -117,7 +135,13 @@ function Ready({
         ) : (
           <div className="grid gap-2">
             {/* oxlint-disable-next-line jsx-a11y/media-has-caption -- the transcript is below */}
-            <audio controls preload="metadata" src={src} className="w-full" />
+            <audio
+              ref={inline}
+              controls
+              preload="metadata"
+              src={src}
+              className="w-full"
+            />
             <div>
               <DownloadButton src={src} />
             </div>
@@ -126,15 +150,32 @@ function Ready({
       </header>
       <section aria-label="Transcript" className="grid gap-3">
         <h3 className="text-sm font-medium">Transcript</h3>
-        <ol className="grid gap-3">
-          {content.transcript.map((line, index) => (
-            // The transcript is fixed once written: its order is its identity.
-            // oxlint-disable-next-line react/no-array-index-key -- see above
-            <li key={index} className="text-sm leading-relaxed">
-              <span className="font-medium">{SPEAKER_NAMES[line.speaker]}: </span>
-              <span className="text-muted-foreground">{line.text}</span>
-            </li>
-          ))}
+        <p className="text-xs text-muted-foreground">
+          Click a line to play from there (times are approximate).
+        </p>
+        <ol className="-mx-2 grid gap-1">
+          {content.transcript.map((line, index) => {
+            const start = starts[index] ?? 0;
+            return (
+              // The transcript is fixed once written: its order is its identity.
+              // oxlint-disable-next-line react/no-array-index-key -- see above
+              <li key={index}>
+                <button
+                  type="button"
+                  onClick={() => playFrom(start)}
+                  className="grid w-full grid-cols-[auto_1fr] gap-x-3 rounded-lg px-2 py-1.5 text-left text-sm leading-relaxed outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <span className="pt-px text-xs text-muted-foreground tabular-nums">
+                    {formatDuration(start)}
+                  </span>
+                  <span>
+                    <span className="font-medium">{SPEAKER_NAMES[line.speaker]}: </span>
+                    <span className="text-muted-foreground">{line.text}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ol>
       </section>
     </article>
