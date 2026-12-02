@@ -3,7 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
-import { safeImageSrc } from "@/components/markdown";
+import { BREAK_TAG, safeImageSrc } from "@/components/markdown";
 
 // A cited passage in its source's view (the spec's Chat section): the citation carries the
 // chunk's raw Markdown, the view shows the source rendered, so the passage is turned into
@@ -13,8 +13,8 @@ import { safeImageSrc } from "@/components/markdown";
 
 /**
  * The text <Markdown> shows for this Markdown: parsed as it parses it (CommonMark and
- * GFM), without syntax (`#`, `**`, list markers, link targets, raw HTML), blocks on their
- * own lines, whitespace inside them collapsed.
+ * GFM), without syntax (`#`, `**`, list markers, link targets), raw HTML as its text,
+ * blocks on their own lines, whitespace inside them collapsed.
  */
 export function passageText(markdown: string): string {
   const tree = fromMarkdown(markdown, {
@@ -45,9 +45,14 @@ function textOf(node: Nodes): string {
       return node.value;
     case "break":
       return "\n";
-    // The renderer skips raw HTML; definitions render nothing; footnotes render at the
-    // end of the whole text, where the matching doesn't look (`footnoteRegion`).
+    // The renderer shows raw HTML as its text, a line break tag as a break
+    // (src/components/markdown.tsx, remarkHtmlAsText).
     case "html":
+      return BREAK_TAG.test(node.value.trim())
+        ? "\n"
+        : node.value.replaceAll(/\s+/g, " ");
+    // Definitions render nothing; footnotes render at the end of the whole text, where
+    // the matching doesn't look (`footnoteRegion`).
     case "definition":
     case "footnoteDefinition":
     case "footnoteReference":

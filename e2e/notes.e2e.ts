@@ -44,8 +44,8 @@ test("a note is written, saves itself, previews, gets indexed, is renamed and de
   const preview = sources.getByRole("tabpanel", { name: "Preview" });
   await expect(preview.getByRole("heading", { name: "Findings" })).toBeVisible();
   await expect(preview.locator("strong")).toHaveText("Basalt");
-  // Raw HTML in a note is dropped, never rendered.
-  await expect(preview.getByText("no HTML")).toBeVisible();
+  // Raw HTML in a note is never rendered: it shows as the text it is.
+  await expect(preview.getByText("<img src=x onerror=alert(1)> no HTML")).toBeVisible();
   await expect(preview.locator("img")).toHaveCount(0);
 
   // On the server: a reload opens it as saved.

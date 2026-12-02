@@ -10,7 +10,6 @@ import { z } from "zod";
 
 import { streamGenerate as defaultStreamGenerate } from "@/lib/ai";
 import type { ChatCitation } from "@/lib/db/schema";
-import { sanitizeMarkdown } from "@/lib/ingest/extract/markdown";
 import { modelFailure } from "@/lib/ingest/model-failure";
 import { LimitError, limitResponse } from "@/lib/usage/errors";
 import { admitAiRequest, type AdmitOptions } from "@/lib/usage/limits";
@@ -37,7 +36,7 @@ import { buildStudioContext, type StudioContext } from "./context";
 //
 // The response is a UI message stream (the chat's protocol): `start` with the note's ID
 // as its messageId (also in the X-Note-Id header), the report's text deltas, then
-// `data-citations` and `finish`; or an `error` chunk with a text for the user. The AI
+// `data-stored` (the text as stored), `data-citations` and `finish`; or an `error` chunk with a text for the user. The AI
 // SDK's `callCompletionApi` / `useCompletion` read it with `streamProtocol: "data"`.
 //
 // A report that fails or is stopped leaves its note failed, without the partial text: a
@@ -208,7 +207,10 @@ export function reportTitle(type: ReportType, notebookTitle: string): string {
   return [...title].slice(0, MAX_TITLE).join("");
 }
 
-export type ReportUIMessage = UIMessage<never, { citations: ChatCitation[] }>;
+export type ReportUIMessage = UIMessage<
+  never,
+  { citations: ChatCitation[]; stored: string }
+>;
 type Writer = UIMessageStreamWriter<ReportUIMessage>;
 
 export type ReportDeps = {
@@ -499,26 +501,18 @@ async function writeReport(report: ReportContext): Promise<void> {
     writer.write({ type: "error", errorText: MESSAGES.deleted });
     return;
   }
+  // The text as stored: the view shows it, with its checked links, in place of the
+  // streamed one (security review OUTPUT-2).
+  writer.write({ type: "data-stored", data: markdown });
   writer.write({ type: "data-citations", data: citations });
   writer.write({ type: "finish" });
 }
 
-// The text as the note stores it (finishStudioNote sanitizes it once more), and the
-// citations of the markers that survive both: sanitizing can drop a marker (one used as
-// a link's text), and removing an invalid marker can make a link (`[a][99](x:y)`), so
-// the two run until neither changes the text. Text still changing after a few passes is
-// hostile; finishStudioNote's sanitizing is what counts then.
-const MAX_PASSES = 3;
-
+// The text as the note stores it, and the citations of its markers: the chat's pipeline
+// (src/lib/chat/citations.ts) sanitizes, checks links and markers to a fixed point, so
+// finishStudioNote's sanitizing changes nothing more.
 function finalText(text: string, passages: readonly ChatCitation[]) {
-  let current = text.replaceAll("\0", "");
-  let resolved = resolveStudioCitations(sanitizeMarkdown(current), passages);
-  for (let pass = 1; pass < MAX_PASSES; pass++) {
-    if (sanitizeMarkdown(resolved.text) === resolved.text) break;
-    current = resolved.text;
-    resolved = resolveStudioCitations(sanitizeMarkdown(current), passages);
-  }
-  return resolved;
+  return resolveStudioCitations(text.replaceAll("\0", ""), passages);
 }
 
 function failureText(

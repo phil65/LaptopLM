@@ -1,5 +1,6 @@
 import { parseJsonEventStream, uiMessageChunkSchema } from "ai";
 
+import type { ChatCitation } from "@/lib/db/schema";
 import type { ErrorBody } from "@/lib/studio-outputs/http";
 import type { ReportRequest, ReportType } from "@/lib/studio/reports";
 
@@ -7,7 +8,8 @@ import type { ReportRequest, ReportType } from "@/lib/studio/reports";
 // panel reads it: the note's ID from the X-Note-Id header as soon as the response
 // starts (the note is then in the sources panel's list, being written), the text as it
 // streams, then done or an error for the user. The route's stream is a UI message stream
-// (SSE): text deltas, then `finish`, or an `error` chunk.
+// (SSE): text deltas, then the text as stored (`data-stored`: links checked against the
+// passages), the citations and `finish`, or an `error` chunk.
 
 export type { ReportType };
 export type ReportInput = ReportRequest;
@@ -37,7 +39,14 @@ export const REPORT_ORDER: ReportType[] = [
 ];
 
 export type ReportResult =
-  | { ok: true; noteId: string; text: string }
+  | {
+      ok: true;
+      noteId: string;
+      // The stored text when the server sent it (`checked`), else the streamed one.
+      text: string;
+      checked: boolean;
+      citations: ChatCitation[];
+    }
   | { ok: false; noteId: string | null; message: string; aborted?: true };
 
 export type ReportHandlers = {
@@ -90,6 +99,8 @@ export async function runReport(
   const noteId = response.headers.get("x-note-id");
   if (noteId) handlers.onNote?.(noteId);
   let text = "";
+  let stored: string | null = null;
+  let citations: ChatCitation[] = [];
   let error: string | null = null;
   let finished = false;
   const reader = parseJsonEventStream({
@@ -106,6 +117,10 @@ export async function runReport(
       if (chunk.type === "text-delta") {
         text += chunk.delta;
         handlers.onText?.(text);
+      } else if (chunk.type === "data-stored" && typeof chunk.data === "string") {
+        stored = chunk.data;
+      } else if (chunk.type === "data-citations" && Array.isArray(chunk.data)) {
+        citations = chunk.data as ChatCitation[];
       } else if (chunk.type === "error") {
         error = chunk.errorText;
       } else if (chunk.type === "finish") {
@@ -121,5 +136,11 @@ export async function runReport(
   if (signal?.aborted) return { ok: false, noteId, message: "Stopped.", aborted: true };
   if (error !== null) return { ok: false, noteId, message: error };
   if (!finished || !noteId) return { ok: false, noteId, message: CUT_OFF };
-  return { ok: true, noteId, text };
+  return {
+    ok: true,
+    noteId,
+    text: stored ?? text,
+    checked: stored !== null,
+    citations,
+  };
 }

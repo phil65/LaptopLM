@@ -239,7 +239,14 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
       const label = REPORT_LABELS[input.type];
       if (result.ok) {
         setReport(
-          (current) => current && { ...current, text: result.text, status: "done" },
+          (current) =>
+            current && {
+              ...current,
+              text: result.text,
+              status: "done",
+              checked: result.checked,
+              citations: result.citations,
+            },
         );
         toast.success(`${label} saved to your notes`);
         return;

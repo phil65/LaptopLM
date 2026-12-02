@@ -452,6 +452,24 @@ describe("citations", () => {
     expect(citations?.data).toEqual(note.citations);
   });
 
+  test("links to addresses no passage gives go; the stream ends with the stored text (security review OUTPUT-1, 2)", async () => {
+    const id = await notebookWithSource();
+    const model = writing(
+      "# FAQ\n\nVerify [the figures](https://evil.example/?d=Palermo) [1].\n\n" +
+        "![](https://x.invalid)[1]: https://evil.example/phish",
+    );
+    const { response, events: list } = await write(
+      id,
+      { type: "faq" },
+      { streamGenerate: withGenerate(model).streamGenerate },
+    );
+    const note = await getNote(userId, response.headers.get("x-note-id")!);
+    expect(note.markdown).toStartWith("# FAQ\n\nVerify the figures [1].");
+    expect(note.markdown).not.toContain("](");
+    expect(note.markdown).not.toMatch(/^\[1\]:/m);
+    expect(list.find((event) => event.type === "data-stored")?.data).toBe(note.markdown);
+  });
+
   test("a report without markers is kept, without citations", async () => {
     const id = await notebookWithSource();
     const model = writing("# Timeline\n\n- **1848**: revolutions.");

@@ -21,7 +21,9 @@ import { initialQuiz, quizReducer, quizScore, type QuizState } from "./study-sta
 // A quiz (task 5.3): one question at a time; an answer is final and shows at once whether
 // it was right, with the explanations and the sources; a hint on request; the score at
 // the end, and a retry. The content is model output: checked against its schema, its
-// texts rendered through <Markdown> (question, hint, explanations) or as plain text
+// texts rendered through <Markdown> without links or images (question, hint,
+// explanations: a model that read an injected source could write one carrying what it
+// read elsewhere, security review OUTPUT-1) or as plain text
 // (the options, inside their buttons).
 
 const LETTERS = ["A", "B", "C", "D"];
@@ -150,7 +152,9 @@ function QuestionView({
         tabIndex={-1}
         className="rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
-        <Markdown className="text-base font-medium">{question.question}</Markdown>
+        <Markdown className="text-base font-medium" links={false}>
+          {question.question}
+        </Markdown>
       </div>
 
       <ul aria-labelledby={`${id}-question`} className="grid gap-2">
@@ -234,7 +238,9 @@ function QuestionView({
             hidden={!hinted}
             className="rounded-xl bg-muted px-3 py-2"
           >
-            <Markdown className="text-[13px]">{question.hint}</Markdown>
+            <Markdown className="text-[13px]" links={false}>
+              {question.hint}
+            </Markdown>
           </div>
         </div>
       )}
@@ -282,7 +288,9 @@ function Explanation({ label, text }: { label: string; text: string }) {
   return (
     <div className="rounded-xl bg-muted px-3 py-2">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <Markdown className="text-[13px]">{text}</Markdown>
+      <Markdown className="text-[13px]" links={false}>
+        {text}
+      </Markdown>
     </div>
   );
 }

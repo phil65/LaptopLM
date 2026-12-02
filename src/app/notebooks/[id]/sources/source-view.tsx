@@ -266,7 +266,8 @@ export function SourceView({
                   <Sparkles className="size-4 text-primary" aria-hidden />
                   Source guide
                 </h4>
-                <Markdown>{data.summary}</Markdown>
+                {/* A model wrote it from the source: no links (security review). */}
+                <Markdown links={false}>{data.summary}</Markdown>
                 {data.topics.length > 0 && (
                   <ul aria-label="Topics" className="flex flex-wrap gap-2">
                     {data.topics.map((topic) => (

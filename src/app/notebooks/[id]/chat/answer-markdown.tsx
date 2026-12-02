@@ -16,8 +16,9 @@ import {
   ALLOWED_ELEMENTS,
   Markdown,
   markdownComponents,
+  remarkHtmlAsText,
   scrub,
-  urlTransform,
+  urlTransformFor,
 } from "@/components/markdown";
 import {
   HoverCard,
@@ -129,25 +130,31 @@ export function AnswerMarkdown({
   children,
   citations,
   className,
+  links = true,
 }: {
   children: string;
   citations: ReadonlyMap<number, ChipCitation>;
   className?: string;
+  // True for the server's text, whose links it checked against the passages
+  // (src/lib/chat/citations.ts): a finished answer or report. While one streams, its
+  // links and images show as their text.
+  links?: boolean;
 }) {
   // As <Markdown>: footnote IDs per block.
   const idPrefix = `md-${useId().replaceAll(/[^\w-]/g, "")}-`;
   const cited = useMemo(() => new Set(citations.keys()), [citations]);
+  const transform = useMemo(() => urlTransformFor({ links }), [links]);
   return (
     <Citations value={citations}>
       <div className={cn("text-sm break-words", className)}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, [remarkCitationChips, { cited }]]}
+          remarkPlugins={[remarkGfm, remarkHtmlAsText, [remarkCitationChips, { cited }]]}
           remarkRehypeOptions={{ clobberPrefix: idPrefix }}
           rehypePlugins={[[scrub, { idPrefix }]]}
           skipHtml
           allowedElements={ANSWER_ELEMENTS}
           unwrapDisallowed
-          urlTransform={urlTransform}
+          urlTransform={transform}
           components={answerComponents}
         >
           {children}

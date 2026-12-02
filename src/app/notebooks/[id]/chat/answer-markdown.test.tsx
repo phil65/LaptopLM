@@ -93,13 +93,29 @@ describe("citation chips", () => {
     ]);
   });
 
-  test("raw HTML and unsafe links stay out, as in <Markdown>", () => {
+  test("raw HTML (as text) and unsafe links stay out, as in <Markdown>", () => {
     const html = render(
       `<cite data-citation="1">1</cite> <img src=x onerror=alert(1)> [x](${JS}alert(1)) [1]`,
     );
-    expect(html).not.toContain("onerror");
+    expect(html).not.toMatch(/<img|<cite/);
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
     expect(html).not.toContain(JS);
     expect(chips(html)).toEqual(["1"]);
+  });
+
+  test("links={false} (an answer still streaming): links are text, chips stay", () => {
+    const map = new Map([[1, citation(1)]]);
+    const html = renderToStaticMarkup(
+      <AnswerMarkdown citations={map} links={false}>
+        {"See [the figures](https://evil.example/?d=x) https://evil.example/b [1]."}
+      </AnswerMarkdown>,
+    );
+    expect(html).not.toContain("<a ");
+    expect(html).toContain("the figures");
+    expect(chips(html)).toEqual(["1"]);
+    expect(render("See [docs](https://example.com/).")).toContain(
+      'href="https://example.com/"',
+    );
   });
 
   test("an escaped or encoded marker of a cited number is a chip too (it's real)", () => {

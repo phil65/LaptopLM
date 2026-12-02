@@ -66,11 +66,12 @@ const MESSAGES = {
   internal: "Something went wrong. Try again.",
 };
 
-// What the browser gets: the search steps' display data, and the answer's citations
-// (with the cited passages' text) once it is done.
+// What the browser gets: the search steps' display data, and once the answer is done its
+// text as stored (`data-stored`: links checked, invalid markers gone; the streamed text
+// is the model's own) and its citations (with the cited passages' text).
 export type ChatUIMessage = UIMessage<
   never,
-  { citations: ChatCitation[] },
+  { citations: ChatCitation[]; stored: string },
   { [SEARCH_SOURCES_TOOL]: { input: { query: string }; output: SearchDisplay } }
 >;
 type Chunk = InferUIMessageChunk<ChatUIMessage>;
@@ -395,7 +396,7 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
       citations: [],
       status: "complete",
     });
-    finished(writer, kept, []);
+    finished(writer, kept, NO_SOURCES_ANSWER, []);
     return;
   }
 
@@ -489,17 +490,24 @@ async function writeAnswer(context: AnswerContext): Promise<void> {
     return;
   }
   const kept = await store({ text, parts, citations, status: "complete" });
-  finished(writer, kept, citations);
+  finished(writer, kept, text, citations);
 }
 
-// The end of an answer, once it is stored: its citations (which the client takes for
-// "stored": it offers "Save to note" then) and the finish. Not stored, an error instead;
-// a failed store throws, and the stream's onError writes one (M2 milestone review).
-function finished(writer: Writer, kept: boolean, citations: ChatCitation[]): void {
+// The end of an answer, once it is stored: its stored text, which the client shows in
+// place of the streamed one, its citations (which the client takes for "stored": it
+// offers "Save to note" then) and the finish. Not stored, an error instead; a failed
+// store throws, and the stream's onError writes one (M2 milestone review).
+function finished(
+  writer: Writer,
+  kept: boolean,
+  text: string,
+  citations: ChatCitation[],
+): void {
   if (!kept) {
     writer.write({ type: "error", errorText: MESSAGES.notKept });
     return;
   }
+  writer.write({ type: "data-stored", data: text });
   writer.write({ type: "data-citations", data: citations });
   writer.write({ type: "finish" });
 }

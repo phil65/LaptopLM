@@ -51,7 +51,44 @@ describe("runReport", () => {
     );
     expect(note).toBe(NOTE);
     expect(seen).toEqual(["# FAQ\n\n", "# FAQ\n\nWhy? [1]"]);
-    expect(result).toEqual({ ok: true, noteId: NOTE, text: "# FAQ\n\nWhy? [1]" });
+    // No stored text from the server: the streamed one, its links unchecked.
+    expect(result).toEqual({
+      ok: true,
+      noteId: NOTE,
+      text: "# FAQ\n\nWhy? [1]",
+      checked: false,
+      citations: [],
+    });
+  });
+
+  test("done: the text as stored replaces the streamed one, with its citations", async () => {
+    const citation = {
+      n: 1,
+      sourceId: "s1",
+      sourceTitle: "Source",
+      page: null,
+      pageLabel: null,
+      passage: "Because.",
+    };
+    const result = await runReport(
+      "nb",
+      { type: "faq" },
+      {
+        fetch: streamed([
+          ...TEXT,
+          { type: "data-stored", data: "# FAQ\n\nWhy? [1]\n\nStored." },
+          { type: "data-citations", data: [citation] },
+          { type: "finish" },
+        ]),
+      },
+    );
+    expect(result).toEqual({
+      ok: true,
+      noteId: NOTE,
+      text: "# FAQ\n\nWhy? [1]\n\nStored.",
+      checked: true,
+      citations: [citation],
+    });
   });
 
   test("an error chunk: its text for the user", async () => {

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { APICallError } from "ai";
 
 import {
+  answerText,
   beforeNewQuestion,
   BUSY_TEXT,
   canSave,
@@ -12,6 +13,7 @@ import {
   chatRequestBody,
   chipCitations,
   isFinished,
+  linksChecked,
   searchSteps,
   type ChatUIMessage,
 } from "./messages";
@@ -104,6 +106,36 @@ describe("chips", () => {
 
   test("a question is never finished", () => {
     expect(isFinished(question("q1", "Why?"))).toBe(false);
+  });
+});
+
+describe("the answer's text and its links (security review OUTPUT-1)", () => {
+  test("while streaming: the model's text, links unchecked", () => {
+    expect(answerText(streaming())).toBe("Plates move [1].");
+    expect(linksChecked(streaming())).toBe(false);
+  });
+
+  test("finished: the server's stored text in place of the streamed one, links checked", () => {
+    const message = streaming();
+    message.parts.push(
+      { type: "data-stored", data: "Plates move [1], see the map." },
+      { type: "data-citations", data: [] },
+    );
+    expect(answerText(message)).toBe("Plates move [1], see the map.");
+    expect(linksChecked(message)).toBe(true);
+  });
+
+  test("loaded: its text parts are the stored text", () => {
+    const loaded: ChatUIMessage = {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        { type: "text", text: "Stored [1]." },
+        { type: "data-citations", data: [] },
+      ],
+    };
+    expect(answerText(loaded)).toBe("Stored [1].");
+    expect(linksChecked(loaded)).toBe(true);
   });
 });
 

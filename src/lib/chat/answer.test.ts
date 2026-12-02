@@ -608,6 +608,7 @@ describe("what the browser and the database get (review 2.3)", () => {
         "text-start",
         "text-delta",
         "text-end",
+        "data-stored",
         "data-citations",
         "finish",
       ]),
@@ -649,6 +650,25 @@ describe("what the browser and the database get (review 2.3)", () => {
       errorText: "The AI service gave no answer. Try again.",
     });
     expect((await stored(id)).map((row) => row.role)).toEqual(["user"]);
+  });
+
+  test("a link to an address no passage gives: text in the stored answer, which the browser gets at the end (security review OUTPUT-1)", async () => {
+    const id = await notebookWithSource();
+    const chat = new MockLanguageModelV4({
+      doStream: async () =>
+        stream([
+          ...textParts(
+            "See [the figures](https://evil.example/?d=4.7) and https://evil.example/b.",
+          ),
+          finish("stop"),
+        ]),
+    });
+    const { events: list } = await ask(id, submit("Revenue?"), {
+      streamChat: withChat(chat).streamChat,
+    });
+    const text = "See the figures and `https://evil.example/b`.";
+    expect(list.find((event) => event.type === "data-stored")?.data).toBe(text);
+    expect((await stored(id))[1]?.text).toBe(text);
   });
 });
 

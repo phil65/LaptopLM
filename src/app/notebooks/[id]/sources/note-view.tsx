@@ -34,6 +34,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { callAction } from "@/lib/call-action";
 
+import { AnswerMarkdown } from "../chat/answer-markdown";
+import type { ChipCitation } from "../chat/messages";
 import {
   fetchJson,
   FetchError,
@@ -51,8 +53,12 @@ import { useWorkspace } from "./workspace";
 // A note inside the panel, in place of the list, as a source opens (./source-view.tsx).
 // The user's own notes open in an editor: the title, the Markdown as text to write, and
 // its preview, saved as the user goes. Saved answers and studio reports are a model's
-// text: shown read-only, through <Markdown> like every untrusted text; their [n] markers
-// stay plain text for now (citation chips come with the chat's answer renderer).
+// text: shown read-only, through the chat's answer renderer, which drops a link
+// definition the model wrote (one would make its [n] markers links; the server removes
+// them before storing, this holds for notes stored before that: security review,
+// Gemini #2); their [n] markers stay plain text for now (no chips).
+
+const NO_CHIPS = new Map<number, ChipCitation>();
 
 // After this long without typing, the editor saves.
 const IDLE_MS = 1500;
@@ -320,7 +326,7 @@ function ReadOnlyNote({
       ) : note.markdown.trim() === "" ? (
         <p className="text-sm text-muted-foreground">This note is empty.</p>
       ) : (
-        <Markdown>{note.markdown}</Markdown>
+        <AnswerMarkdown citations={NO_CHIPS}>{note.markdown}</AnswerMarkdown>
       )}
     </article>
   );

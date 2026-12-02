@@ -21,6 +21,8 @@ import { AnswerMarkdown } from "./answer-markdown";
 import {
   canSave,
   chipCitations,
+  answerText,
+  linksChecked,
   messageText,
   searchSteps,
   type ChatUIMessage,
@@ -53,7 +55,7 @@ export function Answer({
   const steps = useMemo(() => searchSteps(message, { writing }), [message, writing]);
   // An example's answers aren't saved to its notes (the server refuses it).
   const { readOnly } = useWorkspace();
-  const text = messageText(message);
+  const text = answerText(message);
   return (
     <article
       aria-label="Answer"
@@ -62,7 +64,11 @@ export function Answer({
     >
       {steps.length > 0 && <SearchSteps steps={steps} />}
       {text.trim() !== "" && (
-        <AnswerMarkdown className="text-[15px] leading-7" citations={citations}>
+        <AnswerMarkdown
+          className="text-[15px] leading-7"
+          citations={citations}
+          links={linksChecked(message)}
+        >
           {text}
         </AnswerMarkdown>
       )}

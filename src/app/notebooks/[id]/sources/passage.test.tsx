@@ -71,12 +71,20 @@ describe("passageText: what the renderer shows", () => {
     );
   });
 
-  test("no raw HTML, footnote calls or refused URLs; a refused image's alt text", () => {
+  test("raw HTML as its text; no footnote calls or refused URLs; a refused image's alt text", () => {
     expect(
       passageText(
         'Before <b>bold</b> after.[^1]\n\n![a chart](https://evil.example/x.png) ![](/api/files/a.png "own")\n\n[^1]: The note.',
       ),
-    ).toBe("Before bold after.\na chart");
+    ).toBe("Before <b>bold</b> after.\na chart");
+  });
+
+  test("a passage after an HTML block is found in the view (security review OUTPUT-4)", () => {
+    const source =
+      "Intro.\n\n<div>\nPlates move over the mantle at a few centimetres a year.\n</div>\n\nEnd.";
+    const passage =
+      "<div>\nPlates move over the mantle at a few centimetres a year.\n</div>";
+    expect(highlighted(source, passage)?.text).toContain("Plates move over the mantle");
   });
 
   test("whitespace collapsed inside a block", () => {

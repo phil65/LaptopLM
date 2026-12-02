@@ -388,7 +388,9 @@ function Summary({
   if (status === "ready" && summary) {
     return (
       <article aria-label="Notebook summary">
-        <Markdown className="text-[15px] leading-7">{summary}</Markdown>
+        <Markdown className="text-[15px] leading-7" links={false}>
+          {summary}
+        </Markdown>
       </article>
     );
   }

@@ -40,6 +40,25 @@ export function chatRequestBody(
   return { trigger, message: { id: question.id, text: messageText(question) } };
 }
 
+/**
+ * An answer's text as the reader sees it: once finished, the server's stored text (its
+ * links checked against the passages, invalid markers gone: src/lib/chat/citations.ts),
+ * else what has streamed. A loaded answer's text parts are the stored text.
+ */
+export function answerText(message: ChatUIMessage): string {
+  const stored = message.parts.find((part) => part.type === "data-stored");
+  return stored ? stored.data : messageText(message);
+}
+
+/**
+ * Whether the answer's links may be links: only in the server's text (a finished answer,
+ * streamed or loaded). While it streams, the model's links show as text, since a link
+ * an injected source made it write could carry what it read elsewhere.
+ */
+export function linksChecked(message: ChatUIMessage): boolean {
+  return isFinished(message);
+}
+
 function citationsPart(message: ChatUIMessage) {
   return message.parts.find((part) => part.type === "data-citations");
 }
@@ -118,7 +137,7 @@ export function canSave(
   message: ChatUIMessage,
   { writing }: { writing: boolean },
 ): boolean {
-  return !writing && isFinished(message) && messageText(message).trim() !== "";
+  return !writing && isFinished(message) && answerText(message).trim() !== "";
 }
 
 // HTTP refusals the route gives before it stores the question (the route: the origin

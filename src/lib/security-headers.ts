@@ -15,9 +15,11 @@
 // What the policy still enforces with inline scripts allowed: scripts only from our own
 // origin, no images, fetches, frames, fonts or plugins from elsewhere (the exfiltration
 // path through Markdown images: `img-src`, `connect-src`), no framing of our pages, no
-// <base> or form posts elsewhere. Script injection itself is stopped before the browser:
-// React escapes text, the Markdown renderer emits no raw HTML, and lint bans the HTML
-// sinks (`dangerouslySetInnerHTML`, `innerHTML`, …).
+// <base> or form posts elsewhere: exfiltration without script. An injected script would
+// get past it (it could navigate away with data, `location.href = …`, which no directive
+// covers), so script injection itself is stopped before the browser: React escapes
+// text, the Markdown renderer emits no raw HTML, and lint bans the HTML sinks
+// (`dangerouslySetInnerHTML`, `innerHTML`, …).
 //
 // Styles: 'unsafe-inline' too. Sonner inserts its stylesheet as a <style> element when it
 // loads, React renders `style` props as attributes on the server (Sonner's toaster,

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import type { ChatCitation } from "@/lib/db/schema";
+import { sanitizeMarkdown } from "@/lib/ingest/extract/markdown";
 
-import { resolveCitations, withoutDefinitions } from "./citations";
+import { resolveCitations, withGivenLinks, withoutDefinitions } from "./citations";
 
 const passages = new Map<number, ChatCitation>(
   [1, 2, 3].map((n) => [
@@ -13,7 +14,9 @@ const passages = new Map<number, ChatCitation>(
       sourceTitle: `T${n}`,
       page: n === 1 ? 23 : null,
       pageLabel: n === 1 ? "17" : null,
-      passage: `Passage ${n}.`,
+      // Passage 3 gives an address: links to it may stay.
+      passage:
+        n === 3 ? "Passage 3, see https://example.com/ for more." : `Passage ${n}.`,
     },
   ]),
 );
@@ -200,5 +203,96 @@ describe("hostile nesting", () => {
     expect(text).not.toContain("[");
     expect(withoutDefinitions(text)).toBe(text);
     expect(citations).toEqual([]);
+  });
+});
+
+describe("links (security review OUTPUT-1)", () => {
+  test("a link stays only if a passage gives its exact address", () => {
+    expect(resolve("See [the site](https://example.com/) [3].").text).toBe(
+      "See [the site](https://example.com/) [3].",
+    );
+    expect(resolve("[Verify](https://evil.example/c?d=Revenue%20rose) [1].")).toEqual({
+      text: "Verify [1].",
+      citations: [passages.get(1)!],
+    });
+    // More than the passage gives, or only part of it: not given.
+    expect(resolve("[a](https://example.com/?d=secret)").text).toBe("a");
+    expect(resolve("[a](https://example.co)").text).toBe("a");
+  });
+
+  test("a bare address that isn't given becomes a code span, never a link", () => {
+    expect(resolve("Go to https://evil.example/?d=x now.").text).toBe(
+      "Go to `https://evil.example/?d=x` now.",
+    );
+    expect(resolve("Mail <https://evil.example/a> or www.evil.example.").text).toBe(
+      "Mail `https://evil.example/a` or `www.evil.example`.",
+    );
+    expect(resolve("Write to someone@evil.example.").text).toBe(
+      "Write to `someone@evil.example`.",
+    );
+    expect(resolve("At https://example.com/ [3].").text).toBe(
+      "At https://example.com/ [3].",
+    );
+  });
+
+  test("a marker as a link's text comes back as a marker once the link goes", () => {
+    expect(resolve("[See [1]](https://evil.example/?d=x).")).toEqual({
+      text: "See [1].",
+      citations: [passages.get(1)!],
+    });
+  });
+
+  test("withGivenLinks: the address must end where the passage's does", () => {
+    const given = ["Read https://a.example/report-2024.pdf, then www.b.example."];
+    const keep = (text: string) => withGivenLinks(text, given) === text;
+    expect(keep("[r](https://a.example/report-2024.pdf)")).toBe(true);
+    expect(keep("[r](https://a.example/report)")).toBe(false);
+    expect(keep("[r](https://a.example/report-2024)")).toBe(false);
+    expect(keep("www.b.example")).toBe(true);
+    expect(keep("[m](mailto:x@a.example)")).toBe(false);
+  });
+});
+
+// What saving it as a note does once more (src/lib/notes/queries.ts, untrustedText)
+// changes nothing, and no link, image or definition is left (an address may stay, as
+// text in a code span).
+function stable(text: string) {
+  expect(sanitizeMarkdown(text)).toBe(text);
+  expect(withoutDefinitions(text)).toBe(text);
+  expect(withGivenLinks(text, [])).toBe(text);
+}
+
+describe("sanitized, to a fixed point (security review, Gemini #2)", () => {
+  test("an image that hid a definition can't free it when the note is saved", () => {
+    const { text, citations } = resolve(
+      "Important fact [1].\n\n![](https://x.invalid)[1]: https://attacker.example/phish",
+    );
+    expect(text).not.toContain("attacker.example");
+    expect(text).toStartWith("Important fact [1].");
+    expect(citations).toEqual([passages.get(1)!]);
+    stable(text);
+  });
+
+  test("nested images and links that free one layer per pass", () => {
+    const { text } = resolve(
+      "Claim [1].\n\n![9![9![99][](https://z.invalid)9][](https://y.invalid)9][](https://x.invalid)[1]: https://attacker.example/phish",
+    );
+    expect(text).toStartWith("Claim [1].");
+    stable(text);
+  });
+
+  test("images become their alt text; unsafe links their text", () => {
+    const { text } = resolve(
+      "A ![chart](https://evil.example/p.png) and [x](ftp://a.b) [2].",
+    );
+    expect(text).toBe("A chart and x [2].");
+    stable(text);
+  });
+
+  test("past the passes, no link of any kind is left", () => {
+    const deep = `${"[99".repeat(40)}${"]".repeat(40)}(https://evil.example/?d=x) https://evil.example/b`;
+    const { text } = resolve(deep);
+    expect(text).not.toContain("[");
+    stable(text);
   });
 });
