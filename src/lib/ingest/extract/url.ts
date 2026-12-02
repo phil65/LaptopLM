@@ -278,6 +278,44 @@ function createTurndown(base: string): TurndownService {
   return service;
 }
 
+// A page's own navigation that Readability kept with the article, as Turndown wrote it: a
+// paragraph at the very start made of nothing but links with short texts, side by side
+// or between separators (arXiv: "[View PDF](…) [HTML (experimental)](…)"). Conservative:
+// two links at least (one alone may be the article's title or a reference), each text a
+// menu item's (a few words), at most the first three such paragraphs, never all of the
+// text. A link text may hold Turndown's escapes; a target with parentheses doesn't match,
+// and its paragraph stays.
+const NAV_LINK = /\[((?:\\.|[^\]\\\n])+)\]\((?:[^()\s\\]|\\.)+\)/g;
+const NAV_SEPARATORS = /^[\s|·•]*$/;
+const MAX_NAV_TEXT = 40;
+const MAX_NAV_WORDS = 4;
+const MAX_NAV_BLOCKS = 3;
+const BLOCK_END = /\n[ \t]*\n\s*/g;
+
+function isNavigation(block: string): boolean {
+  const links = Array.from(block.matchAll(NAV_LINK), (match) =>
+    match[1]!.replaceAll(/\\(.)/g, "$1").trim(),
+  );
+  if (links.length < 2) return false;
+  const short = links.every(
+    (text) => text.length <= MAX_NAV_TEXT && text.split(/\s+/).length <= MAX_NAV_WORDS,
+  );
+  return short && NAV_SEPARATORS.test(block.replaceAll(NAV_LINK, ""));
+}
+
+/** The Markdown without leading paragraphs that are only a row of navigation links. */
+export function withoutLeadingNavigation(markdown: string): string {
+  let start = 0;
+  for (let dropped = 0; dropped < MAX_NAV_BLOCKS; dropped++) {
+    BLOCK_END.lastIndex = start;
+    const end = BLOCK_END.exec(markdown);
+    // The last paragraph stays, whatever it is.
+    if (!end || !isNavigation(markdown.slice(start, end.index))) break;
+    start = end.index + end[0].length;
+  }
+  return markdown.slice(start);
+}
+
 function collapsedLength(text: string | null | undefined): number {
   return (text ?? "").replaceAll(/\s+/g, " ").trim().length;
 }
@@ -342,7 +380,9 @@ function convert(html: string, pageUrl: string): HtmlExtraction {
   // Measured as converted: text in what Turndown would drop (a long <noscript>, a <select>
   // of countries) doesn't make a page an article.
   for (const element of Array.from(content.querySelectorAll(REMOVED))) element.remove();
-  const markdown = createTurndown(base).turndown(content as unknown as Node);
+  const markdown = withoutLeadingNavigation(
+    createTurndown(base).turndown(content as unknown as Node),
+  );
   return { markdown, meta, textLength: collapsedLength(content.textContent) };
 }
 

@@ -16,6 +16,7 @@ import {
   extractHtml,
   fetchUrl,
   htmlToMarkdown,
+  withoutLeadingNavigation,
 } from "./url";
 
 const FIXTURES = fileURLToPath(
@@ -326,5 +327,66 @@ describe("fetchUrl", () => {
     await expect(
       fetchUrl("https://site.example/", { fetch: () => Promise.reject(reason) }),
     ).rejects.toBe(reason);
+  });
+});
+
+describe("navigation left at the top", () => {
+  const abstract =
+    "> Abstract: The dominant sequence transduction models are based on complex " +
+    "recurrent or convolutional neural networks.";
+
+  test("a line of short links goes (arXiv's View PDF and HTML links)", () => {
+    const markdown = [
+      "[View PDF](https://arxiv.org/pdf/1706.03762) [HTML (experimental)](https://arxiv.org/html/1706.03762v7)",
+      abstract,
+      "| Comments: | 15 pages, 5 figures |",
+    ].join("\n\n");
+    expect(withoutLeadingNavigation(markdown)).toBe(
+      [abstract, "| Comments: | 15 pages, 5 figures |"].join("\n\n"),
+    );
+    // Separators between them, and up to three such lines.
+    expect(
+      withoutLeadingNavigation(
+        [
+          "[Home](https://a.example/) | [News](https://a.example/n) · [Sport](https://a.example/s)",
+          "[Share](https://a.example/sh)  [Print](https://a.example/p)",
+          abstract,
+        ].join("\n\n"),
+      ),
+    ).toBe(abstract);
+  });
+
+  test("what may be content stays", () => {
+    for (const markdown of [
+      // One link alone: the article's own title or a real reference.
+      `[Attention Is All You Need](https://arxiv.org/abs/1706.03762)\n\n${abstract}`,
+      // Words besides the links.
+      `See [the PDF](https://a.example/p) and [the code](https://a.example/c).\n\n${abstract}`,
+      // A link text too long for a menu item.
+      `[A survey of attention mechanisms in neural networks](https://a.example/1) [More](https://a.example/2)\n\n${abstract}`,
+      // Links further down.
+      `${abstract}\n\n[View PDF](https://a.example/p) [HTML](https://a.example/h)`,
+      // Nothing but links: never the whole text.
+      "[View PDF](https://a.example/p) [HTML](https://a.example/h)",
+    ]) {
+      expect(withoutLeadingNavigation(markdown)).toBe(markdown);
+    }
+  });
+
+  test("in the conversion: an arXiv abstract page starts with the abstract", () => {
+    // The shape of https://arxiv.org/abs/1706.03762 (2026-12-02), shortened.
+    const html = `<html><head><title>[1706.03762] Attention Is All You Need</title></head>
+      <body><div id="content-inner"><div id="abs">
+        <div class="dateline">[Submitted on 12 Jun 2017 (<a href="https://arxiv.org/abs/1706.03762v1">v1</a>)]</div>
+        <h1 class="title mathjax"><span class="descriptor">Title:</span>Attention Is All You Need</h1>
+        <div class="authors"><span class="descriptor">Authors:</span><a href="https://arxiv.org/search/cs?query=Vaswani">Ashish Vaswani</a></div>
+        <a class="mobile-submission-download" href="/pdf/1706.03762">View PDF</a>
+        <a class="mobile-submission-download" href="https://arxiv.org/html/1706.03762v7">HTML (experimental)</a>
+        <blockquote class="abstract mathjax"><span class="descriptor">Abstract:</span>${"The dominant sequence transduction models are based on recurrent networks. ".repeat(8)}</blockquote>
+        <div class="metatable"><table><tr><td>Comments:</td><td>15 pages, 5 figures</td></tr></table></div>
+      </div></div></body></html>`;
+    const { markdown } = htmlToMarkdown(html, "https://arxiv.org/abs/1706.03762");
+    expect(markdown).not.toContain("View PDF");
+    expect(markdown).toStartWith("> Abstract:The dominant sequence");
   });
 });
