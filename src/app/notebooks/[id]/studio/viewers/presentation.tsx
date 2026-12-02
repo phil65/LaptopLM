@@ -16,8 +16,8 @@ import type {
 import { pageDisplay } from "@/lib/citation-place";
 
 // The presentation (task 5.4): its slides as the PNGs the job rendered, one at a time
-// (a click on the slide, the arrow keys, Home and End on any of the viewer's controls;
-// the thumbnails; fullscreen), the
+// (a click on the slide, the arrows below it, the arrow keys, Home and End on any of the
+// viewer's controls; the thumbnails; fullscreen), the
 // slide's speaker notes and sources below, and the PDF and PPTX as downloads through the
 // owner-checked file route. Every text is the model's, so plain React text only.
 
@@ -152,6 +152,45 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
   const label = (position: number) =>
     deck?.slides[position]?.heading ?? `Slide ${position + 1}`;
 
+  const previous = (
+    <Button
+      variant="outline"
+      size="icon-sm"
+      aria-label="Previous slide"
+      // Not `disabled`: a disabled button loses the focus, and the keys with it.
+      aria-disabled={index === 0}
+      onClick={() => go(index - 1)}
+      onKeyDown={onKeyDown}
+      className="aria-disabled:opacity-40"
+    >
+      <ChevronLeft />
+    </Button>
+  );
+  const next = (
+    <Button
+      variant="outline"
+      size="icon-sm"
+      aria-label="Next slide"
+      aria-disabled={index === count - 1}
+      onClick={() => go(index + 1)}
+      onKeyDown={onKeyDown}
+      className="aria-disabled:opacity-40"
+    >
+      <ChevronRight />
+    </Button>
+  );
+  const fullscreenToggle = (
+    <Button
+      variant="outline"
+      size="icon-sm"
+      aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+      onClick={toggleFullscreen}
+      onKeyDown={onKeyDown}
+    >
+      {fullscreen ? <Minimize /> : <Maximize />}
+    </Button>
+  );
+
   return (
     <section aria-label="Presentation" className="flex min-w-0 flex-col gap-3">
       <figure
@@ -180,46 +219,32 @@ export default function PresentationViewer({ output }: { output: StudioOutputVie
             )}
           />
         </button>
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label="Previous slide"
-          // Not `disabled`: a disabled button loses the focus, and the keys with it.
-          aria-disabled={index === 0}
-          onClick={() => go(index - 1)}
-          onKeyDown={onKeyDown}
-          className="absolute top-1/2 left-2 aria-disabled:opacity-40 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
-        >
-          <ChevronLeft />
-        </Button>
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label="Next slide"
-          aria-disabled={index === count - 1}
-          onClick={() => go(index + 1)}
-          onKeyDown={onKeyDown}
-          className="absolute top-1/2 right-2 aria-disabled:opacity-40 -translate-y-1/2 opacity-80 shadow-sm hover:opacity-100"
-        >
-          <ChevronRight />
-        </Button>
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
-          onClick={toggleFullscreen}
-          onKeyDown={onKeyDown}
-          className="absolute right-2 bottom-2 opacity-80 shadow-sm hover:opacity-100"
-        >
-          {fullscreen ? <Minimize /> : <Maximize />}
-        </Button>
+        {/* In fullscreen the controls sit at the bottom edge and show when the pointer
+            or the focus gets there: the slide fills the screen, they'd cover its text. */}
+        {fullscreen && (
+          <div className="absolute inset-x-0 bottom-0 flex justify-center gap-2 p-4 opacity-0 transition-opacity focus-within:opacity-100 hover:opacity-100">
+            {previous}
+            {next}
+            {fullscreenToggle}
+          </div>
+        )}
       </figure>
 
+      {/* Inline, the controls are below the slide (issue #3: on it, the previous arrow
+          covered left-aligned titles). */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground" aria-live="polite">
-          Slide {index + 1} of {count}
-        </p>
+        <div className="flex items-center gap-1">
+          {!fullscreen && previous}
+          <p
+            className="px-1 text-sm text-muted-foreground tabular-nums"
+            aria-live="polite"
+          >
+            Slide {index + 1} of {count}
+          </p>
+          {!fullscreen && next}
+        </div>
         <div className="flex gap-2">
+          {!fullscreen && fullscreenToggle}
           {pdf && (
             <Button asChild variant="outline" size="sm">
               <a href={pdf.url} download>

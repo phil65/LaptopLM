@@ -72,6 +72,12 @@ test("a presentation is rendered, shown slide by slide, and downloads as PDF and
   await expect(image).toHaveJSProperty("complete", true);
   expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1920);
   await expect(viewer.getByText("Mock intro")).toBeVisible();
+  // The arrows are below the slide, not on its text (issue #3).
+  const slideBox = (await image.boundingBox())!;
+  for (const name of ["Previous slide", "Next slide", "Fullscreen"]) {
+    const box = (await viewer.getByRole("button", { name, exact: true }).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(slideBox.y + slideBox.height);
+  }
 
   // The arrow keys, a thumbnail, a click on the slide.
   await slide.press("ArrowRight");
