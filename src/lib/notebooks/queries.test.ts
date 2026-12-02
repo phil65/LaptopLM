@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { eq } from "drizzle-orm";
 import { ZodError } from "zod";
@@ -57,6 +57,47 @@ describe("listNotebooks", () => {
 
     const titles = (await listNotebooks(owner.id)).map((notebook) => notebook.title);
     expect(titles).toEqual(["A", "C", "B"]);
+  });
+
+  test("counts each notebook's sources that aren't failed, in one query", async () => {
+    const owner = await createTestUser();
+    const busy = await createNotebook(owner.id, { title: "Busy" });
+    const empty = await createNotebook(owner.id, { title: "Empty" });
+    const statuses = ["ready", "ready", "processing", "queued", "failed"] as const;
+    await getDb()
+      .insert(schema.source)
+      .values([
+        ...statuses.map((status) => ({
+          notebookId: busy.id,
+          kind: "text" as const,
+          status,
+        })),
+        // A note is no source here, as in the sources panel.
+        { notebookId: busy.id, kind: "note" as const, status: "ready" as const },
+      ]);
+    // Another user's sources never count.
+    const other = await createTestUser();
+    const theirs = await createNotebook(other.id);
+    await getDb()
+      .insert(schema.source)
+      .values({ notebookId: theirs.id, kind: "text", status: "ready" });
+
+    // Every statement drizzle sends goes through the client's unsafe().
+    const client = getDb().$client;
+    const sent = spyOn(client, "unsafe");
+    let list;
+    let statements;
+    try {
+      list = await listNotebooks(owner.id);
+      statements = sent.mock.calls.length;
+    } finally {
+      sent.mockRestore();
+    }
+    expect(statements).toBe(1);
+    expect(Object.fromEntries(list.map((row) => [row.id, row.sourceCount]))).toEqual({
+      [busy.id]: 4,
+      [empty.id]: 0,
+    });
   });
 
   test("is empty for a new user", async () => {

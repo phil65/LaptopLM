@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, isNotNull, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDb, schema } from "@/lib/db";
@@ -37,13 +37,34 @@ const createInput = z.object({
   emoji: notebookEmoji.optional(),
 });
 
-// Most recently changed first, like NotebookLM's "Recently opened".
-export function listNotebooks(userId: string): Promise<schema.Notebook[]> {
+export type NotebookListItem = schema.Notebook & {
+  // Sources ready or on their way (queued, processing); failed ones and notes aside, as
+  // the sources panel lists them.
+  sourceCount: number;
+};
+
+// Most recently changed first, like NotebookLM's "Recently opened". One query: the counts
+// come from a join grouped by notebook (the primary key, so every notebook column may be
+// selected), not from a query per card.
+export function listNotebooks(userId: string): Promise<NotebookListItem[]> {
+  const { notebook, source } = schema;
   return getDb()
-    .select()
-    .from(schema.notebook)
-    .where(eq(schema.notebook.ownerId, userId))
-    .orderBy(desc(schema.notebook.updatedAt), desc(schema.notebook.createdAt));
+    .select({
+      ...getTableColumns(notebook),
+      sourceCount: count(source.id),
+    })
+    .from(notebook)
+    .leftJoin(
+      source,
+      and(
+        eq(source.notebookId, notebook.id),
+        ne(source.status, "failed"),
+        ne(source.kind, "note"),
+      ),
+    )
+    .where(eq(notebook.ownerId, userId))
+    .groupBy(notebook.id)
+    .orderBy(desc(notebook.updatedAt), desc(notebook.createdAt));
 }
 
 export async function createNotebook(

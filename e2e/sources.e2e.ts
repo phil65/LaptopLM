@@ -80,6 +80,10 @@ test("a text source becomes ready, opens with its guide, and the notebook gets a
   );
   await question.hover();
   await expect(page.getByRole("tooltip")).toContainText("Chat comes next");
+
+  // The home card: the new title and the real count.
+  await page.getByRole("link", { name: "Back to notebooks" }).click();
+  await expect(page.getByRole("link", { name: /Mock title/ })).toContainText("1 source");
 });
 
 test("errors per URL line and per file; a PDF is converted; a dropped file uploads", async ({

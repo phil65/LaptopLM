@@ -31,6 +31,7 @@ export type NotebookCardData = {
   emoji: string;
   // Formatted on the server: the same text on both sides of hydration.
   date: string;
+  sourceCount: number;
 };
 
 export function NotebookCard({ notebook }: { notebook: NotebookCardData }) {
@@ -48,9 +49,9 @@ export function NotebookCard({ notebook }: { notebook: NotebookCardData }) {
         <span className="mt-auto line-clamp-2 text-lg leading-snug font-medium break-words">
           {notebook.title}
         </span>
-        {/* M1 adds sources; the count comes from listNotebooks then. */}
         <span className="mt-1 text-xs text-muted-foreground">
-          {notebook.date} · 0 sources
+          {notebook.date} · {notebook.sourceCount}{" "}
+          {notebook.sourceCount === 1 ? "source" : "sources"}
         </span>
       </Link>
 

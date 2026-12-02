@@ -62,6 +62,7 @@ async function NotebookGrid() {
               title: notebook.title,
               emoji: notebook.emoji,
               date: dateFormat.format(notebook.createdAt),
+              sourceCount: notebook.sourceCount,
             }}
           />
         </li>
