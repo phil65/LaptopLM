@@ -18,7 +18,7 @@ import { quotasFor } from "@/lib/usage/limits";
 import { ChatPanel } from "./chat-panel";
 import { ExampleHeader } from "./example-header";
 import { NotebookEmoji, NotebookTitle } from "./notebook-header";
-import { PANEL_CLASS, PanelHeader } from "./panel";
+import { PanelSkeleton } from "./panel-skeleton";
 import { SourcesPanel } from "./sources/sources-panel";
 import { NotebookWorkspace } from "./sources/workspace";
 import { AudioPlayerProvider } from "./studio/audio-player";
@@ -156,45 +156,6 @@ function Workspace({
         <WorkspaceColumns sources={sources} chat={chat} studio={studio} />
       </div>
     </WorkspaceLayout>
-  );
-}
-
-// The loading frame's columns: the same cards, the shapes of what's coming in them
-// (buttons and rows, the summary and the prompt box, the studio's tiles), so nothing
-// jumps when it arrives.
-function PanelSkeleton({ title }: { title: "Sources" | "Chat" | "Studio" }) {
-  return (
-    <section aria-label={title} aria-busy="true" className={PANEL_CLASS}>
-      <PanelHeader title={title} />
-      {title === "Sources" ? (
-        <div className="grid gap-3 p-4">
-          <div className="grid grid-cols-2 gap-2">
-            <Skeleton className="h-9 rounded-full" />
-            <Skeleton className="h-9 rounded-full" />
-          </div>
-          {Array.from({ length: 4 }, (_, index) => (
-            <Skeleton key={index} className="h-8 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : title === "Chat" ? (
-        <>
-          <div className="mx-auto grid w-full max-w-2xl flex-1 content-start gap-3 px-5 py-6 sm:px-8">
-            <Skeleton className="h-4 w-full" />
-            <Skeleton className="h-4 w-11/12" />
-            <Skeleton className="h-4 w-4/5" />
-          </div>
-          <div className="border-t px-4 py-3 sm:px-6">
-            <Skeleton className="mx-auto h-12 w-full max-w-2xl rounded-3xl" />
-          </div>
-        </>
-      ) : (
-        <div className="grid grid-cols-2 gap-2 p-4">
-          {Array.from({ length: 6 }, (_, index) => (
-            <Skeleton key={index} className="h-20 rounded-xl" />
-          ))}
-        </div>
-      )}
-    </section>
   );
 }
 

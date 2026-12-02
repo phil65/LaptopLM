@@ -16,7 +16,13 @@ import { MakeCopyButton, READ_ONLY_HINT } from "../make-copy-button";
 import { PANEL_CLASS, PanelHeader } from "../panel";
 import { retryLoad, selectionSummary } from "../sources/data";
 import { useWorkspace } from "../sources/workspace";
-import { PanelRail, RailButton, railSide, useWorkspaceLayout } from "../workspace-layout";
+import {
+  focusToggle,
+  PanelRail,
+  RailButton,
+  railSide,
+  useWorkspaceLayout,
+} from "../workspace-layout";
 import { AudioOptionsDialog } from "./audio-options";
 import { useAudioPlayer } from "./audio-player";
 import { CustomizeDialog, type SubmitResult } from "./customize-dialog";
@@ -389,8 +395,10 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
               disabled={!enabled || starting.has(kind)}
               onClick={() => {
                 reveal("studio");
-                // The grid, where the new output shows (or the reports' menu is).
+                // The grid, where the new output shows (or the reports' menu is); the
+                // focus to the column's header, not lost with the rail (review 6.4 #6).
                 setView({ kind: "grid" });
+                focusToggle("studio");
                 if (kind !== "reports") startTile(kind);
               }}
             >

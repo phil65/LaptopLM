@@ -62,6 +62,8 @@ test("the side columns collapse to rails, are remembered, and open again", async
   await expect(studio.getByRole("group", { name: "Create" })).toBeHidden();
   await studio.getByRole("button", { name: "Quiz" }).click();
   await expect(studio.getByRole("group", { name: "Create" })).toBeVisible();
+  // The focus isn't lost with the rail (review 6.4 #6).
+  await expect(studio.getByRole("button", { name: "Collapse studio" })).toBeFocused();
   const rows = studio.getByRole("list", { name: "Studio outputs" }).getByRole("listitem");
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText("Quiz · 1 source");
@@ -103,6 +105,13 @@ test("a viewer expands to two thirds of the width; Esc and Back leave it", async
   await viewer.getByRole("button", { name: "Next" }).click();
   await expect(viewer.getByText("Card 2 of 3", { exact: true })).toBeVisible();
 
+  // Esc in a text field is the field's: cancelling a title edit keeps the view
+  // (review 6.4 #2).
+  await page.getByRole("textbox", { name: "Notebook title" }).click();
+  await page.keyboard.press("Escape");
+  await expect(studio.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+
+  await viewer.getByRole("button", { name: "Next" }).focus();
   await page.keyboard.press("Escape");
   await expect(studio.getByRole("button", { name: "Expand view" })).toBeVisible();
   await expect(sources.getByRole("listitem").filter({ hasText: SOURCE })).toBeVisible();

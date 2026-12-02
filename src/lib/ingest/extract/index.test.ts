@@ -197,6 +197,8 @@ describe("extract: review fixes", () => {
       "PowerPoint Presentation",
       "Untitled",
       "untitled document",
+      "Untitled 2",
+      "Presentation1",
       "report_final.pdf",
       "Abstract",
       "Table of Contents",
@@ -213,6 +215,19 @@ describe("extract: review fixes", () => {
       "Guidelines on prohibited AI practices",
     );
     expect(documentTitle("Cover")).toBe("Cover");
+    // Real titles that only look like the placeholders, and emphasis inside (review 6.4).
+    expect(documentTitle("Microsoft Excel 365 Formulas Guide")).toBe(
+      "Microsoft Excel 365 Formulas Guide",
+    );
+    expect(documentTitle("Untitled Goose Game: Design Postmortem")).toBe(
+      "Untitled Goose Game: Design Postmortem",
+    );
+    expect(documentTitle("Notes on *Homo sapiens*")).toBe("Notes on *Homo sapiens*");
+    expect(documentTitle("Using **Docling**")).toBe("Using **Docling**");
+    expect(documentTitle("Guide to `useSyncExternalStore`")).toBe(
+      "Guide to `useSyncExternalStore`",
+    );
+    expect(documentTitle("_**The AI Act**_")).toBe("The AI Act");
     expect(documentTitle("Summary of the AI Act")).toBe("Summary of the AI Act");
   });
 

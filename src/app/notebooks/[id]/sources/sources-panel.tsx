@@ -12,7 +12,13 @@ import { cn } from "@/lib/utils";
 
 import { READ_ONLY_HINT } from "../make-copy-button";
 import { PANEL_CLASS, PanelHeader } from "../panel";
-import { PanelRail, RailButton, railSide, useWorkspaceLayout } from "../workspace-layout";
+import {
+  focusToggle,
+  PanelRail,
+  RailButton,
+  railSide,
+  useWorkspaceLayout,
+} from "../workspace-layout";
 import { FetchError } from "./data";
 import { AddSourcesDialog } from "./add-sources-dialog";
 import { NoteView } from "./note-view";
@@ -139,6 +145,7 @@ export function SourcesPanel() {
                 side={railSide("sources")}
                 onClick={() => {
                   reveal("sources");
+                  focusToggle("sources");
                   newNote();
                 }}
                 disabled={creating}
@@ -242,8 +249,15 @@ export function SourcesPanel() {
           )}
         >
           <FileUp className="size-8 text-primary" strokeWidth={1.5} />
-          <p className="font-medium">Drop files to add them</p>
-          <p className="text-xs text-muted-foreground">PDF, Word, PowerPoint, images</p>
+          {/* A rail is too narrow for the words (review 6.4 #5). */}
+          {!rail && (
+            <>
+              <p className="font-medium">Drop files to add them</p>
+              <p className="text-xs text-muted-foreground">
+                PDF, Word, PowerPoint, images
+              </p>
+            </>
+          )}
         </div>
       )}
     </section>

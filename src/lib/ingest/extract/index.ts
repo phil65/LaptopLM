@@ -236,15 +236,20 @@ function finish(
 // converter's placeholder ("Microsoft Word - report.docx", "PowerPoint Presentation"),
 // a file name, or a section heading that happens to come first ("Abstract", "Contents").
 const PLACEHOLDER_TITLE =
-  /^(?:microsoft (?:word|powerpoint|excel)\b|powerpoint presentation$|presentation\d*$|slide \d+$|untitled\b)/i;
+  /^(?:microsoft (?:word|powerpoint|excel) - |(?:powerpoint )?presentation\d*$|slide \d+$|untitled(?: document| presentation)?(?: ?\(?\d+\)?)?$)/i;
 const SECTION_TITLE =
   /^(?:\d+(?:\.\d+)*\.?\s+)?(?:abstract|(?:table of )?contents|introduction|(?:executive )?summary|preface|foreword|acknowledge?ments?|overview)$/i;
 const FILE_NAME = /^\S+\.(?:pdf|docx?|pptx?|xlsx?|odt|rtf|txt|md)$/i;
+// A heading wrapped in emphasis or code as a whole ("**Title**"); a closing mark alone
+// belongs to the text ("Notes on *Homo sapiens*": review 6.4 #1).
+const WRAPPED = /^(\*\*|__|\*|_|`)(.+)\1$/;
 
 export function documentTitle(candidate: string | null | undefined): string | null {
   if (typeof candidate !== "string") return null;
-  // A heading's emphasis isn't part of its text.
-  const text = candidate.replaceAll(/^[\s#*_`]+|[\s*_`]+$/g, "");
+  let text = candidate.trim().replace(/^#+\s*/, "");
+  for (let match = WRAPPED.exec(text); match; match = WRAPPED.exec(text)) {
+    text = match[2]!.trim();
+  }
   if ((text.match(/\p{L}/gu)?.length ?? 0) < 2) return null;
   if (PLACEHOLDER_TITLE.test(text) || SECTION_TITLE.test(text) || FILE_NAME.test(text)) {
     return null;

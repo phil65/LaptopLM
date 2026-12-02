@@ -101,8 +101,19 @@ function subscribeCollapsed(onChange: () => void): () => void {
   };
 }
 
-// Below Tailwind's lg: the tabs.
-const NARROW = "(max-width: 63.999rem)";
+function isTextField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement &&
+      !["checkbox", "radio", "button", "submit", "range"].includes(target.type))
+  );
+}
+
+// Below Tailwind's lg, in its own terms (`max-lg:` is `width < 64rem`): no gap between
+// the two at a fractional width (review 6.4 #7).
+const NARROW = "(width < 64rem)";
 
 function subscribeNarrow(onChange: () => void): () => void {
   const query = window.matchMedia(NARROW);
@@ -181,10 +192,9 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
 
   const reveal = useCallback(
     (panel: Panel) => {
-      if (narrow) {
-        setTab(panel);
-        return;
-      }
+      // The tab too, whatever the width: it only shows below lg, where the CSS decides.
+      setTab(panel);
+      if (narrow) return;
       if (panel === "chat") return;
       if (panel === "sources" && expanded) setExpanded(false);
       if (readCollapsed()[panel]) collapse(panel, false);
@@ -197,8 +207,10 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!expanded) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (document.fullscreenElement) return;
+      // A text field's Esc is its own (the title's cancels the edit: review 6.4 #2).
+      if (isTextField(event.target)) return;
       setExpanded(false);
     }
     document.addEventListener("keydown", onKey);
@@ -290,7 +302,7 @@ export function WorkspaceColumns(panels: Record<Panel, ReactNode>) {
 
 // After a collapse or an expand, the focus goes to the button that undoes it (the other
 // one of the pair), not to the page: both carry the panel's name in this attribute.
-function focusToggle(panel: SidePanel): void {
+export function focusToggle(panel: SidePanel): void {
   requestAnimationFrame(() => {
     for (const element of document.querySelectorAll<HTMLElement>(
       `[data-panel-toggle="${panel}"]`,
