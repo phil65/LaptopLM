@@ -150,8 +150,14 @@ export const schemas = {
     GUEST_MAX_SOURCES_PER_NOTEBOOK: z.coerce.number().int().positive().default(10),
     // Guests: MAX_UPLOAD_MB (limits).
     USER_MAX_UPLOAD_MB: z.coerce.number().int().positive().default(50),
+    // Studio outputs a day that cost the most: audio overviews (TTS), video overviews
+    // (two model calls and TTS per slide), infographics (an image each).
     GUEST_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(3),
     USER_AUDIO_PER_DAY: z.coerce.number().int().nonnegative().default(10),
+    GUEST_VIDEO_PER_DAY: z.coerce.number().int().nonnegative().default(2),
+    USER_VIDEO_PER_DAY: z.coerce.number().int().nonnegative().default(5),
+    GUEST_INFOGRAPHIC_PER_DAY: z.coerce.number().int().nonnegative().default(3),
+    USER_INFOGRAPHIC_PER_DAY: z.coerce.number().int().nonnegative().default(10),
     // Requests to each AI route (chat, studio, adding sources) per minute.
     GUEST_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
     USER_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(30),

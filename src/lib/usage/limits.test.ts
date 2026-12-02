@@ -37,7 +37,7 @@ describe("tiers", () => {
       maxNotebooks: 3,
       maxSourcesPerNotebook: 10,
       maxUploadBytes: 20 * 1024 * 1024,
-      audioPerDay: 3,
+      perDay: { audio: 3, video: 2, infographic: 3 },
     });
     // Not the rates: the test run sets both high (test/preload.ts); env.test.ts checks
     // their defaults.
@@ -45,9 +45,11 @@ describe("tiers", () => {
       "maxNotebooks",
       "maxSourcesPerNotebook",
       "maxUploadBytes",
-      "audioPerDay",
     ] as const) {
       expect(user[key]).toBeGreaterThan(guest[key]);
+    }
+    for (const type of ["audio", "video", "infographic"] as const) {
+      expect(user.perDay[type]).toBeGreaterThan(guest.perDay[type]);
     }
   });
 });

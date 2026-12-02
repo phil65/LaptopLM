@@ -31,11 +31,15 @@ export async function userTier(
   return row && row.isAnonymous !== true ? "user" : "guest";
 }
 
+// The studio outputs counted per day (at creation; src/lib/studio-outputs/queries.ts).
+export const DAILY_OUTPUTS = ["audio", "video", "infographic"] as const;
+export type DailyOutput = (typeof DAILY_OUTPUTS)[number];
+
 export type Quotas = {
   maxNotebooks: number;
   maxSourcesPerNotebook: number;
   maxUploadBytes: number;
-  audioPerDay: number;
+  perDay: Record<DailyOutput, number>;
   requestsPerMinute: number;
 };
 
@@ -48,14 +52,22 @@ export function quotasFor(tier: Tier): Quotas {
         maxNotebooks: env.GUEST_MAX_NOTEBOOKS,
         maxSourcesPerNotebook: env.GUEST_MAX_SOURCES_PER_NOTEBOOK,
         maxUploadBytes: limits.MAX_UPLOAD_MB * MB,
-        audioPerDay: env.GUEST_AUDIO_PER_DAY,
+        perDay: {
+          audio: env.GUEST_AUDIO_PER_DAY,
+          video: env.GUEST_VIDEO_PER_DAY,
+          infographic: env.GUEST_INFOGRAPHIC_PER_DAY,
+        },
         requestsPerMinute: env.GUEST_REQUESTS_PER_MINUTE,
       }
     : {
         maxNotebooks: env.USER_MAX_NOTEBOOKS,
         maxSourcesPerNotebook: limits.MAX_SOURCES_PER_NOTEBOOK,
         maxUploadBytes: env.USER_MAX_UPLOAD_MB * MB,
-        audioPerDay: env.USER_AUDIO_PER_DAY,
+        perDay: {
+          audio: env.USER_AUDIO_PER_DAY,
+          video: env.USER_VIDEO_PER_DAY,
+          infographic: env.USER_INFOGRAPHIC_PER_DAY,
+        },
         requestsPerMinute: env.USER_REQUESTS_PER_MINUTE,
       };
 }

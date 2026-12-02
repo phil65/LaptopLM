@@ -226,6 +226,50 @@ describe("studio", () => {
     await retryStudioOutput(guest.id, made[1]!.id);
   });
 
+  test("video overviews (2) and infographics (3) a day for a guest, each counted alone", async () => {
+    const guest = await createTestUser({ isAnonymous: true });
+    const notebookId = await notebookWithSource(guest.id);
+    const video = { type: "video" as const, options: {} };
+    const infographic = { type: "infographic" as const, options: {} };
+    const videos = [];
+    for (let i = 0; i < 2; i++)
+      videos.push(await createStudioOutput(guest.id, notebookId, video));
+    const refused = await createStudioOutput(guest.id, notebookId, video).catch((e) => e);
+    expect(refused).toBeInstanceOf(LimitError);
+    expect(refused.message).toBe(
+      "You can make 2 video overviews a day. Sign in with GitHub for more.",
+    );
+    for (let i = 0; i < 3; i++)
+      await createStudioOutput(guest.id, notebookId, infographic);
+    await expect(createStudioOutput(guest.id, notebookId, infographic)).rejects.toThrow(
+      "You can make 3 infographics a day. Sign in with GitHub for more.",
+    );
+    // Deleting gives nothing back; a retry isn't counted.
+    await deleteStudioOutput(guest.id, videos[0]!.id);
+    await expect(createStudioOutput(guest.id, notebookId, video)).rejects.toBeInstanceOf(
+      LimitError,
+    );
+    await failOutput(videos[1]!.id, "Failed");
+    await retryStudioOutput(guest.id, videos[1]!.id);
+  });
+
+  test("a signed-in user's daily video and infographic quotas are higher", async () => {
+    const user = await createTestUser();
+    const notebookId = await notebookWithSource(user.id);
+    for (let i = 0; i < 3; i++) {
+      await createStudioOutput(user.id, notebookId, { type: "video", options: {} });
+      await createStudioOutput(user.id, notebookId, { type: "infographic", options: {} });
+    }
+    await expect(
+      createStudioOutput(
+        user.id,
+        notebookId,
+        { type: "video", options: {} },
+        { perDay: { video: 3 } },
+      ),
+    ).rejects.toThrow("You can make 3 video overviews a day.");
+  });
+
   test("a signed-in user's daily audio quota is higher", async () => {
     const user = await createTestUser();
     const notebookId = await notebookWithSource(user.id);
@@ -330,9 +374,7 @@ describe("a guest who signs in", () => {
         account.id,
         notebookId,
         { type: "audio", options: {} },
-        {
-          audioPerDay: 3,
-        },
+        { perDay: { audio: 3 } },
       ),
     ).rejects.toBeInstanceOf(LimitError);
   });

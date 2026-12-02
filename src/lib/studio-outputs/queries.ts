@@ -12,7 +12,9 @@ import type { Storage } from "@/lib/storage";
 import {
   admitAiRequest,
   type AdmitOptions,
+  DAILY_OUTPUTS,
   DAY_MS,
+  type DailyOutput,
   quotasFor,
   takeQuota,
   userTier,
@@ -122,10 +124,22 @@ async function requireOutput(userId: string, id: string): Promise<schema.StudioO
   return row;
 }
 
+// What a daily quota's message calls them.
+const DAILY_NOUNS: Record<DailyOutput, [string, string]> = {
+  audio: ["audio overview", "audio overviews"],
+  video: ["video overview", "video overviews"],
+  infographic: ["infographic", "infographics"],
+};
+
+function isDailyOutput(type: StudioOutputType): type is DailyOutput {
+  return (DAILY_OUTPUTS as readonly string[]).includes(type);
+}
+
 export type StudioOutputLimits = {
   maxActive?: number;
-  // Audio overviews a day; the user's quota (src/lib/usage/limits.ts) by default.
-  audioPerDay?: number;
+  // Outputs a day by type (audio, video, infographic); the user's quotas
+  // (src/lib/usage/limits.ts) by default.
+  perDay?: Partial<Record<DailyOutput, number>>;
   // The rate limit's and the budget's values; the settings otherwise.
   admit?: AdmitOptions;
 };
@@ -148,7 +162,8 @@ async function checkCap(tx: Tx, userId: string, maxActive: number): Promise<void
  * A new output of the notebook, queued with its job (`studio-<type>`, payload
  * `{ outputId }`). Throws ZodError for invalid options, NotFoundError for a notebook that
  * isn't the user's, StudioOutputError without a ticked ready source or over the cap,
- * LimitError over the user's rate or audio quota or past the daily budget.
+ * LimitError over the user's rate or daily quota (audio, video, infographic) or past
+ * the daily budget.
  */
 export async function createStudioOutput(
   userId: string,
@@ -182,16 +197,18 @@ export async function createStudioOutput(
     }
     // Counted with the output, in its transaction: one refused for another reason isn't
     // counted, and one deleted later stays counted (it was made).
-    if (choice.type === "audio") {
-      const max = limits.audioPerDay ?? quotasFor(tier).audioPerDay;
+    if (isDailyOutput(choice.type)) {
+      const type = choice.type;
+      const max = limits.perDay?.[type] ?? quotasFor(tier).perDay[type];
+      const [one, many] = DAILY_NOUNS[type];
       await takeQuota(
         userId,
-        "audio",
+        type,
         {
           max,
           windowMs: DAY_MS,
           message: withSignInHint(
-            `You can make ${max} audio ${max === 1 ? "overview" : "overviews"} a day.`,
+            `You can make ${max} ${max === 1 ? one : many} a day.`,
             tier,
           ),
         },
@@ -286,7 +303,7 @@ export async function retryStudioOutput(
   const maxActive = limits.maxActive ?? MAX_ACTIVE_OUTPUTS_PER_USER;
   const existing = await requireOutput(userId, id);
   // Made again, with its model calls: the user's rate and today's budget. Not the daily
-  // count of audio overviews: a retry is the one asked for, failed on our side.
+  // counts of audio, video and infographics: a retry is the one asked for, failed on our side.
   if (existing.status === "failed") await admitAiRequest(userId, "studio", limits.admit);
   return getDb().transaction(async (tx) => {
     if (!(await lockNotebook(tx, existing.notebookId, userId))) {
