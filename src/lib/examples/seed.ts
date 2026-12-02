@@ -17,6 +17,7 @@ import {
   setSourceNote,
 } from "@/lib/sources/queries";
 import type { Storage } from "@/lib/storage";
+import { reportResponse, type ReportDeps, type ReportType } from "@/lib/studio/reports";
 import type { CreateStudioOutputInput } from "@/lib/studio-outputs/options";
 import {
   createStudioOutput,
@@ -442,7 +443,71 @@ export async function applyTitles(example: ExampleNotebook): Promise<void> {
   }
 }
 
-export type SeededStudioType = "audio" | "mind_map";
+export type SeededStudioType = "audio" | "mind_map" | "quiz" | "presentation";
+
+/** What `--studio` makes for each example (exploration F1); none without the flag. */
+export const SEEDED_STUDIO_TYPES: readonly SeededStudioType[] = [
+  "audio",
+  "mind_map",
+  "quiz",
+  "presentation",
+];
+
+/**
+ * Writes the example's studio report of this type (a briefing doc) into its notes, as the
+ * studio's report route does, unless it has a ready one; a failed one is deleted first
+ * (visitors can't). Costs a model call, so only with --studio. Null when written, else
+ * why not.
+ */
+export async function seedReport(
+  example: ExampleNotebook,
+  type: ReportType,
+  deps: ReportDeps = {},
+): Promise<string | null> {
+  const { note } = schema;
+  const existing = await getDb()
+    .select({ id: note.id, status: note.status })
+    .from(note)
+    .where(
+      and(
+        eq(note.notebookId, example.id),
+        eq(note.kind, "studio"),
+        eq(note.studioType, type),
+      ),
+    );
+  if (existing.some((row) => row.status === "ready")) return null;
+  for (const failed of existing) {
+    // oxlint-disable-next-line no-await-in-loop -- one after another
+    await deleteNote(EXAMPLE_OWNER_ID, failed.id);
+  }
+  const response = await reportResponse(
+    EXAMPLE_OWNER_ID,
+    example.id,
+    new Request("http://seed.invalid/report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type }),
+    }),
+    deps,
+  );
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { message?: string } | null;
+    return `${type}: ${body?.message ?? `HTTP ${response.status}`}`;
+  }
+  // The stream writes the note as it goes; read to its end, the note is settled.
+  await response.text();
+  const [written] = await getDb()
+    .select({ status: note.status })
+    .from(note)
+    .where(
+      and(
+        eq(note.notebookId, example.id),
+        eq(note.kind, "studio"),
+        eq(note.studioType, type),
+      ),
+    );
+  return written?.status === "ready" ? null : `${type}: the report couldn't be written`;
+}
 
 /**
  * Starts the studio outputs of these types that the notebook has none of (ready or in

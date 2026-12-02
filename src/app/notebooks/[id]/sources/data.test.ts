@@ -152,9 +152,8 @@ test("notes: a label per kind, a studio note by its type", () => {
   expect(noteKindLabel({ kind: "studio", studioType: "study_guide" })).toBe(
     "Study guide",
   );
-  expect(noteKindLabel({ kind: "studio", studioType: "briefing_doc" })).toBe(
-    "Briefing doc",
-  );
+  // The type the report route stores (src/lib/studio/reports.ts).
+  expect(noteKindLabel({ kind: "studio", studioType: "briefing" })).toBe("Briefing doc");
   // A type this list doesn't know yet still reads as words.
   expect(noteKindLabel({ kind: "studio", studioType: "reading_list" })).toBe(
     "Reading list",

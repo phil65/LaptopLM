@@ -8,6 +8,8 @@ import { snapshot } from "../../../test/examples";
 import { storageRoots, stored } from "../../../test/studio-outputs";
 import { createTestUser } from "../../../test/users";
 
+import { createAi } from "@/lib/ai";
+import { mockEmbedding, mockModels } from "@/lib/ai/mock";
 import { getDb, schema } from "@/lib/db";
 import { payloadField } from "@/lib/jobs/queue";
 import { EXAMPLE_OWNER_ID } from "@/lib/notebooks/access";
@@ -19,6 +21,7 @@ import {
   applyTitles,
   progress,
   seedExample,
+  seedReport,
   seedStudio,
   waitUntilSettled,
   type SeedDeps,
@@ -458,6 +461,48 @@ describe("seedStudio", () => {
       ["audio", "queued"],
       ["mind_map", "queued"],
     ]);
+  });
+});
+
+describe("seedReport (exploration F1)", () => {
+  test("writes the briefing doc once, from the ready sources; says why it can't", async () => {
+    const { storage } = roots.fresh();
+    const example = definition();
+    await seedExample(example, fakes(storage));
+    const deps = { streamGenerate: createAi(mockModels()).streamGenerate };
+    // Nothing read yet: no passages to write from.
+    expect(await seedReport(example, "briefing", deps)).toContain("briefing");
+
+    const [source] = await getDb()
+      .update(schema.source)
+      .set({ status: "ready" })
+      .where(eq(schema.source.notebookId, example.id))
+      .returning({ id: schema.source.id });
+    const text = "The AI Act sorts systems by risk.";
+    await getDb()
+      .insert(schema.chunk)
+      .values({
+        sourceId: source!.id,
+        notebookId: example.id,
+        position: 0,
+        text,
+        embedding: mockEmbedding(text),
+        startOffset: 0,
+        endOffset: text.length,
+      });
+    expect(await seedReport(example, "briefing", deps)).toBeNull();
+    const notes = await getDb()
+      .select({ studioType: schema.note.studioType, status: schema.note.status })
+      .from(schema.note)
+      .where(and(eq(schema.note.notebookId, example.id), eq(schema.note.kind, "studio")));
+    expect(notes).toEqual([{ studioType: "briefing", status: "ready" }]);
+    // Again: it's there, nothing is written (a model call would fail the test).
+    const failing = {
+      streamGenerate: (() => {
+        throw new Error("no model call expected");
+      }) as unknown as typeof deps.streamGenerate,
+    };
+    expect(await seedReport(example, "briefing", failing)).toBeNull();
   });
 });
 

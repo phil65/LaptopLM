@@ -11,7 +11,8 @@
 // Options:
 //   --only <slug>     only this example (repeatable; slugs: see --help)
 //   --reset <slug>    delete this example first and build it again ("all" for every one)
-//   --studio          also make an audio overview and a mind map per example (model costs)
+//   --studio          also make an audio overview, a mind map, a quiz, a presentation and
+//                     a briefing doc per example (model costs)
 //   --files <dir>     where PDFs are looked for when their download is refused
 //                     (default: ./example-files); see EXAMPLES' `fileName`s
 //   --no-wait         don't wait for ingestion
@@ -27,6 +28,8 @@ import {
   applyTitles,
   progress,
   seedExample,
+  SEEDED_STUDIO_TYPES,
+  seedReport,
   seedStudio,
   waitUntilSettled,
   type SeedDeps,
@@ -111,7 +114,11 @@ try {
       await applyTitles(example);
       if (values.studio) {
         // oxlint-disable-next-line no-await-in-loop -- as above
-        const { started, refused } = await seedStudio(example, ["audio", "mind_map"]);
+        const { started, refused } = await seedStudio(example, SEEDED_STUDIO_TYPES);
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        const report = await seedReport(example, "briefing");
+        if (report === null) console.log("  studio: briefing doc written");
+        else refused.push(report);
         for (const reason of refused) {
           console.error(`  studio refused: ${reason}`);
           problems++;

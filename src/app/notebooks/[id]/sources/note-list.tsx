@@ -44,7 +44,7 @@ import { useWorkspace } from "./workspace";
 const STUDIO_ICONS: Record<string, LucideIcon> = {
   faq: MessageCircleQuestion,
   study_guide: GraduationCap,
-  briefing_doc: FileText,
+  briefing: FileText,
   timeline: CalendarClock,
 };
 

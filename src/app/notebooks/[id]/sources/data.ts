@@ -72,7 +72,7 @@ export function panelInterval(data: PanelData | undefined): number {
 const STUDIO_LABELS: Record<string, string> = {
   faq: "FAQ",
   study_guide: "Study guide",
-  briefing_doc: "Briefing doc",
+  briefing: "Briefing doc",
   timeline: "Timeline",
   custom: "Report",
 };
