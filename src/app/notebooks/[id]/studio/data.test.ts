@@ -8,6 +8,7 @@ import {
   POLL_MS,
   statusText,
   withEntry,
+  withUpdate,
   type StudioOutputListEntry,
 } from "./data";
 import { checkReport, MAX_REPORT_CUSTOMIZE, MAX_REPORT_FORMAT } from "./report-dialog";
@@ -46,6 +47,22 @@ describe("withEntry", () => {
     expect(withEntry([a, b], c).map((item) => item.title)).toEqual(["C", "A", "B"]);
     const renamed = { ...b, title: "B2" };
     expect(withEntry([a, b], renamed).map((item) => item.title)).toEqual(["A", "B2"]);
+  });
+});
+
+describe("withUpdate (review 3.5)", () => {
+  test("an answer for an output deleted meanwhile doesn't bring it back", () => {
+    const a = entry({ title: "A" });
+    const gone = entry({ title: "Gone" });
+    expect(withUpdate([a], gone)).toEqual([a]);
+  });
+
+  test("an answer older than what a poll showed doesn't undo it", () => {
+    const polled = entry({ status: "running", updatedAt: new Date(2000) });
+    const late = { ...polled, status: "queued" as const, updatedAt: new Date(1000) };
+    expect(withUpdate([polled], late)).toEqual([polled]);
+    const newer = { ...polled, title: "B", updatedAt: new Date(3000) };
+    expect(withUpdate([polled], newer)).toEqual([newer]);
   });
 });
 

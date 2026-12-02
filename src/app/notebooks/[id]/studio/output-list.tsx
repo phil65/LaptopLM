@@ -197,6 +197,7 @@ function RenameDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     const title = String(new FormData(event.currentTarget).get("title") ?? "");
     setSaving(true);
     try {
@@ -207,7 +208,13 @@ function RenameDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // Not closed while saving: the answer closes it (review 3.5).
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!saving) onOpenChange(next);
+      }}
+    >
       <DialogContent>
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
@@ -223,10 +230,11 @@ function RenameDialog({
             aria-label="Title"
             maxLength={200}
             required
+            readOnly={saving}
           />
           <DialogFooter>
             <DialogClose asChild>
-              <Button type="button" variant="outline">
+              <Button type="button" variant="outline" disabled={saving}>
                 Cancel
               </Button>
             </DialogClose>
@@ -254,6 +262,7 @@ function DeleteDialog({
   const [deleting, setDeleting] = useState(false);
 
   async function confirm() {
+    if (deleting) return;
     setDeleting(true);
     try {
       if (await onDelete(entry)) onOpenChange(false);
@@ -263,7 +272,12 @@ function DeleteDialog({
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!deleting) onOpenChange(next);
+      }}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

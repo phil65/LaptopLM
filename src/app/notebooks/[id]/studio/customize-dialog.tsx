@@ -27,7 +27,8 @@ import { LOOKS } from "./output-types";
 // (the same schema), then sent. The server's refusal of a field shows at that field; any
 // other refusal (no ticked source, the cap) closes the dialog and shows in the panel.
 
-export type SubmitResult = { ok: true } | { ok: false; fields: Record<string, string> };
+export type SubmitResult =
+  { ok: true } | { ok: false; fields: Record<string, string>; message: string };
 
 export function CustomizeDialog({
   type,
@@ -42,11 +43,26 @@ export function CustomizeDialog({
     options: StudioOutputOptions,
   ) => Promise<SubmitResult>;
 }) {
+  // Not closed while it's being sent: its answer would close a dialog opened since.
+  const [sending, setSending] = useState(false);
   return (
-    <Dialog open={type !== null} onOpenChange={onOpenChange}>
+    <Dialog
+      open={type !== null}
+      onOpenChange={(open) => {
+        if (!sending) onOpenChange(open);
+      }}
+    >
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         {/* Keyed: each opening starts from the defaults. */}
-        {type && <CustomizeForm key={type} type={type} onSubmit={onSubmit} />}
+        {type && (
+          <CustomizeForm
+            key={type}
+            type={type}
+            onSubmit={onSubmit}
+            sending={sending}
+            setSending={setSending}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -55,8 +71,12 @@ export function CustomizeDialog({
 function CustomizeForm({
   type,
   onSubmit,
+  sending,
+  setSending,
 }: {
   type: StudioOutputType;
+  sending: boolean;
+  setSending: (sending: boolean) => void;
   onSubmit: (
     type: StudioOutputType,
     options: StudioOutputOptions,
@@ -68,8 +88,10 @@ function CustomizeForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   // Checked as the user goes only after a first try: no error for a field not yet typed.
   const [tried, setTried] = useState(false);
-  const [sending, setSending] = useState(false);
+  // The server's refusal when it names no field this form shows.
+  const [general, setGeneral] = useState<string | null>(null);
   const { label } = LOOKS[type];
+  const shown = new Set(fieldsFor(type).map((field) => field.name));
 
   function change(name: string, value: string) {
     const next = { ...values, [name]: value };
@@ -91,8 +113,14 @@ function CustomizeForm({
     }
     setSending(true);
     try {
+      setGeneral(null);
       const result = await onSubmit(type, checked.options);
-      if (!result.ok) setErrors(result.fields);
+      if (!result.ok) {
+        setErrors(result.fields);
+        if (!Object.keys(result.fields).some((name) => shown.has(name))) {
+          setGeneral(result.message);
+        }
+      }
     } finally {
       setSending(false);
     }
@@ -113,9 +141,14 @@ function CustomizeForm({
         errors={errors}
         disabled={sending}
       />
+      {general && (
+        <p role="alert" className="text-sm text-destructive">
+          {general}
+        </p>
+      )}
       <DialogFooter>
         <DialogClose asChild>
-          <Button type="button" variant="outline">
+          <Button type="button" variant="outline" disabled={sending}>
             Cancel
           </Button>
         </DialogClose>

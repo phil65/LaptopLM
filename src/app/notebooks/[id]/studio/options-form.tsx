@@ -126,9 +126,12 @@ function Field({
         rows={3}
         className="max-h-48"
         aria-invalid={Boolean(error)}
-        aria-describedby={[error ? errorId : null, field.maxLength ? counter : null]
-          .filter(Boolean)
-          .join(" ")}
+        aria-required={field.required}
+        aria-describedby={
+          [error ? errorId : null, field.maxLength ? counter : null]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
       />
       <div className="flex items-start gap-2">
         <div className="flex-1">{message}</div>

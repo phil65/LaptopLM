@@ -128,6 +128,22 @@ export function withEntry(
     : [entry, ...list];
 }
 
+/**
+ * The list with a changed output (a rename's or retry's answer) in its place: not added
+ * when it's gone from the list (deleted meanwhile), and not over a newer state a poll
+ * brought while the answer was on its way.
+ */
+export function withUpdate(
+  list: readonly StudioOutputListEntry[],
+  entry: StudioOutputListEntry,
+): StudioOutputListEntry[] {
+  return list.map((item) =>
+    item.id === entry.id && entry.updatedAt.getTime() >= item.updatedAt.getTime()
+      ? entry
+      : item,
+  );
+}
+
 /** What the list says about an output's state, on one line. */
 export function statusText(
   entry: Pick<StudioOutputListEntry, "status" | "progress" | "error">,

@@ -75,6 +75,17 @@ describe("POST /api/notebooks/[id]/studio/outputs", () => {
     expect((await response.json()).error).toBe("bad-request");
   });
 
+  test("a lone surrogate in an instruction is made well-formed, not a 500 (review 3.5)", async () => {
+    const { user, notebook } = await setup();
+    const response = await createOutputResponse(
+      user.id,
+      notebook.id,
+      post('{"type":"quiz","options":{"customize":"Dates \\ud800 first"}}'),
+    );
+    expect(response.status).toBe(201);
+    expect((await response.json()).options.customize).toBe("Dates \uFFFD first");
+  });
+
   test("malformed JSON: 400; a body over the cap: 413, unread", async () => {
     const { user, notebook } = await setup();
     const bad = await createOutputResponse(user.id, notebook.id, post("{"));

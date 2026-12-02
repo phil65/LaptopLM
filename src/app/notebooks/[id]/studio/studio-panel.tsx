@@ -25,6 +25,7 @@ import {
   retryOutput,
   StudioRequestError,
   withEntry,
+  withUpdate,
   type StudioOutputListEntry,
 } from "./data";
 import { startsWithDefaults } from "./option-fields";
@@ -109,6 +110,9 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   useEffect(() => () => reportRun.current?.abort(), []);
   const now = useMinute();
 
+  // SWR's cache has no data until its first load (fallbackData isn't written into it):
+  // the updaters below start from what's shown then, not from nothing (review 3.5).
+
   // An opened output that's gone (deleted here or elsewhere): back to the grid.
   const opened = view.kind === "output" ? outputs.find((o) => o.id === view.id) : null;
   if (view.kind === "output" && !opened) setView({ kind: "grid" });
@@ -118,10 +122,11 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   );
   if (report?.status === "writing") busy.add("reports");
 
-  // A refusal without a field to show it at: the cap in the panel, the rest as a toast.
+  // A refusal without a field to show it at: the cap in the grid's notice (a toast while
+  // a viewer is open, where the notice isn't shown: review 3.5), the rest as a toast.
   function refused(error: unknown, fallback: string) {
     if (error instanceof StudioRequestError) {
-      if (error.code === "limit") setNotice(error.message);
+      if (error.code === "limit" && view.kind === "grid") setNotice(error.message);
       else toast.error(error.message);
       if (error.status === 404) void mutate();
       return;
@@ -132,17 +137,20 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   async function create(
     type: StudioOutputType,
     options: Partial<StudioOutputOptions> = {},
+    fromDialog = false,
   ): Promise<SubmitResult> {
     setNotice(null);
     setStarting((set) => new Set(set).add(type));
     try {
       const input = { type, options } as CreateStudioOutputInput;
       const created = await createOutput(notebookId, input);
-      await mutate((list) => withEntry(list ?? [], entryOf(created)));
+      await mutate((list) => withEntry(list ?? outputs, entryOf(created)));
       return { ok: true };
     } catch (error) {
-      if (error instanceof StudioRequestError && Object.keys(error.fields).length > 0) {
-        return { ok: false, fields: error.fields };
+      // At the option it's about, in the dialog; a tile has no dialog to show it in.
+      const fields = error instanceof StudioRequestError ? error.fields : {};
+      if (fromDialog && Object.keys(fields).length > 0) {
+        return { ok: false, fields, message: (error as StudioRequestError).message };
       }
       refused(error, "Couldn't start it, try again");
       return { ok: true };
@@ -162,7 +170,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
     setRetrying((set) => new Set(set).add(entry.id));
     try {
       const retried = await retryOutput(entry.id);
-      await mutate((list) => withEntry(list ?? [], retried));
+      await mutate((list) => withUpdate(list ?? outputs, retried));
     } catch (error) {
       refused(error, "Couldn't retry, try again");
     } finally {
@@ -173,7 +181,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
   async function rename(entry: StudioOutputListEntry, title: string): Promise<boolean> {
     try {
       const renamed = await renameOutput(entry.id, title);
-      await mutate((list) => withEntry(list ?? [], renamed));
+      await mutate((list) => withUpdate(list ?? outputs, renamed));
       return true;
     } catch (error) {
       refused(error, "Couldn't rename, try again");
@@ -191,7 +199,7 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
         return false;
       }
     }
-    await mutate((list) => (list ?? []).filter((item) => item.id !== entry.id));
+    await mutate((list) => (list ?? outputs).filter((item) => item.id !== entry.id));
     toast.success(`Deleted “${entry.title}”`);
     return true;
   }
@@ -234,6 +242,8 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
         onBack={() => setView({ kind: "grid" })}
         onRetry={(entry) => void retry(entry)}
         retrying={retrying.has(opened.id)}
+        // Deleted elsewhere: the list drops it, and the panel goes back to the grid.
+        onGone={() => void mutate()}
       />
     ) : view.kind === "report" && report ? (
       <ReportView
@@ -354,8 +364,9 @@ export function StudioPanel({ initial }: { initial: StudioOutputListEntry[] }) {
           if (!open) setCustomizing(null);
         }}
         onSubmit={async (type, options) => {
-          const result = await create(type, options);
-          if (result.ok) setCustomizing(null);
+          const result = await create(type, options, true);
+          // Only this type's dialog: one opened since stays (review 3.5).
+          if (result.ok) setCustomizing((current) => (current === type ? null : current));
           return result;
         }}
       />

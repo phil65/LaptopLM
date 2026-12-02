@@ -252,20 +252,23 @@ export async function retryStudioOutput(
     if (!(await lockNotebook(tx, existing.notebookId, userId))) {
       throw new StudioOutputNotFoundError();
     }
+    // Its state first, under the notebook's lock (which settling and deleting take too):
+    // one that isn't failed is refused as such, not as over the cap.
+    const [current] = await tx
+      .select({ status: studioOutput.status })
+      .from(studioOutput)
+      .where(eq(studioOutput.id, existing.id));
+    if (!current) throw new StudioOutputNotFoundError();
+    if (current.status !== "failed") {
+      throw new StudioOutputError("Only a failed output can be tried again.");
+    }
     await checkCap(tx, userId, maxActive);
     const [row] = await tx
       .update(studioOutput)
       .set({ status: "queued", progress: null, error: null })
       .where(and(eq(studioOutput.id, existing.id), eq(studioOutput.status, "failed")))
       .returning();
-    if (!row) {
-      const [current] = await tx
-        .select({ id: studioOutput.id })
-        .from(studioOutput)
-        .where(eq(studioOutput.id, existing.id));
-      if (!current) throw new StudioOutputNotFoundError();
-      throw new StudioOutputError("Only a failed output can be tried again.");
-    }
+    if (!row) throw new StudioOutputError("Only a failed output can be tried again.");
     // The dedupe key only covers queued jobs: the failed one doesn't take this request.
     await enqueue(
       studioJobType(row.type),

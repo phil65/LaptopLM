@@ -24,12 +24,18 @@ export const MAX_CUSTOMIZE_LENGTH = 500;
 export const MAX_COLUMNS_LENGTH = 1000;
 
 // A line break is fine in an instruction; other control characters are not (NUL above
-// all, which Postgres refuses in text).
+// all, which Postgres refuses in text), nor a lone surrogate (valid in JSON, refused by
+// Postgres's JSONB: review 3.5).
 function instruction(max: number) {
   return z
     .string()
     .max(max, `The instruction can have at most ${max} characters`)
-    .transform((text) => text.replaceAll(/[^\P{Cc}\n\t]/gu, " ").trim());
+    .transform((text) =>
+      text
+        .toWellFormed()
+        .replaceAll(/[^\P{Cc}\n\t]/gu, " ")
+        .trim(),
+    );
 }
 const customize = instruction(MAX_CUSTOMIZE_LENGTH).default("");
 

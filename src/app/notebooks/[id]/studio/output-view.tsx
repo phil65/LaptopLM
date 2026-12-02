@@ -7,7 +7,7 @@ import useSWR from "swr";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
-import { retryLoad } from "../sources/data";
+import { FetchError, retryLoad } from "../sources/data";
 import {
   fetchOutput,
   isActive,
@@ -70,17 +70,19 @@ export function OutputView({
   onBack,
   onRetry,
   retrying,
+  onGone,
 }: {
   entry: StudioOutputListEntry;
   onBack: () => void;
   onRetry: (entry: StudioOutputListEntry) => void;
   retrying: boolean;
+  onGone: () => void;
 }) {
   const look = LOOKS[entry.type];
   return (
     <ViewerFrame label={look.label} title={entry.title} onBack={onBack}>
       {entry.status === "ready" ? (
-        <ReadyOutput entry={entry} />
+        <ReadyOutput entry={entry} onGone={onGone} />
       ) : isActive(entry.status) ? (
         <output className="grid gap-2 text-sm">
           <p className="flex items-center gap-2">
@@ -122,11 +124,25 @@ export function OutputView({
 
 // Keyed by the entry's last change too: a rename (or a retry that finished again) loads
 // the output anew.
-function ReadyOutput({ entry }: { entry: StudioOutputListEntry }) {
+function ReadyOutput({
+  entry,
+  onGone,
+}: {
+  entry: StudioOutputListEntry;
+  onGone: () => void;
+}) {
   const { data, error, mutate } = useSWR(
     [outputKey(entry.id), entry.updatedAt.getTime()] as const,
     ([url]) => fetchOutput(url),
-    { shouldRetryOnError: retryLoad, revalidateOnFocus: false },
+    {
+      shouldRetryOnError: retryLoad,
+      revalidateOnFocus: false,
+      // Deleted elsewhere (the list may not be polling): the list learns it, and the
+      // panel leaves the viewer (review 3.5).
+      onError: (failure: unknown) => {
+        if (failure instanceof FetchError && failure.status === 404) onGone();
+      },
+    },
   );
   if (error && !data) {
     return (

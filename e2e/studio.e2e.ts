@@ -167,3 +167,28 @@ test("over the cap on outputs in progress, the panel says so", async ({ page }) 
   await alert.getByRole("button", { name: "Dismiss" }).click();
   await expect(alert).toBeHidden();
 });
+
+test("an output deleted elsewhere: opening it goes back, and the list drops it (review 3.5)", async ({
+  page,
+}) => {
+  const notebookId = await guestNotebook(page);
+  const { studio } = panels(page);
+  await addTextSource(page, "Plate tectonics");
+  await studio
+    .getByRole("group", { name: "Create" })
+    .getByRole("button", { name: "Infographic" })
+    .click();
+  const row = studio.getByRole("list", { name: "Studio outputs" }).getByRole("listitem");
+  // Ready: the list stops polling.
+  await expect(row).toContainText("Mock infographic", WORKER);
+
+  // Deleted in another tab.
+  const list = await page.request.get(`/api/notebooks/${notebookId}/studio/outputs`);
+  const [output] = (await list.json()) as { id: string }[];
+  const deleted = await page.request.delete(`/api/studio-outputs/${output!.id}`);
+  expect(deleted.status()).toBe(204);
+
+  await row.getByRole("button", { name: "Mock infographic", exact: true }).click();
+  await expect(studio.getByRole("list", { name: "Studio outputs" })).toBeHidden();
+  await expect(studio.getByText("Studio outputs are saved here")).toBeVisible();
+});

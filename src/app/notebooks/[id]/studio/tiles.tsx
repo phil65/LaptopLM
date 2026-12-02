@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle, Pencil } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import {
   DropdownMenu,
@@ -94,16 +94,32 @@ function TileContent({ kind, busy }: { kind: TileKind; busy: boolean }) {
   );
 }
 
-function PencilButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+// Named "Customize" (in its tile's group, which names the type) so that the tile's own
+// button is the only one whose name holds the label; described by the label for lists
+// of buttons outside the group (review 3.5).
+function PencilButton({
+  kind,
+  onClick,
+  disabled,
+}: {
+  kind: TileKind;
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  const id = useId();
   return (
     <button
       type="button"
       aria-label="Customize"
+      aria-describedby={id}
       onClick={onClick}
       disabled={disabled}
       className="absolute top-2 right-2 flex size-7 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
     >
       <Pencil className="size-3.5" aria-hidden />
+      <span id={id} className="sr-only">
+        {LOOKS[kind].label}
+      </span>
     </button>
   );
 }
@@ -120,7 +136,9 @@ function OutputTile({
   return (
     <TileFrame
       kind={kind}
-      pencil={<PencilButton onClick={() => onCustomize(kind)} disabled={!enabled} />}
+      pencil={
+        <PencilButton kind={kind} onClick={() => onCustomize(kind)} disabled={!enabled} />
+      }
     >
       <Tooltip>
         <TooltipTrigger asChild>
@@ -147,6 +165,7 @@ function ReportsTile({ enabled, busy, onReport, onCustomizeReport }: Props) {
       kind="reports"
       pencil={
         <PencilButton
+          kind="reports"
           onClick={() => onCustomizeReport("briefing")}
           disabled={!enabled || writing}
         />

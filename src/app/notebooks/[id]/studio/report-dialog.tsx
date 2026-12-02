@@ -89,9 +89,18 @@ function ReportForm({
   const [format, setFormat] = useState("");
   const [customize, setCustomize] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
+  // After a first try, checked as the user types (review 3.5).
+  const [tried, setTried] = useState(false);
+
+  function recheck(next: { format?: string; customize?: string }) {
+    if (!tried) return;
+    const checked = checkReport(type, next.format ?? format, next.customize ?? customize);
+    setFields(checked.ok ? {} : checked.fields);
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setTried(true);
     const checked = checkReport(type, format, customize);
     if (!checked.ok) {
       setFields(checked.fields);
@@ -146,7 +155,11 @@ function ReportForm({
           label="Describe the format"
           placeholder="e.g. A one-page memo for the board, with a recommendation at the end"
           value={format}
-          onChange={setFormat}
+          onChange={(value) => {
+            setFormat(value);
+            recheck({ format: value });
+          }}
+          required
           max={MAX_REPORT_FORMAT}
           error={fields.customFormat}
         />
@@ -157,7 +170,10 @@ function ReportForm({
         optional
         placeholder="A topic to focus on, the audience, the tone…"
         value={customize}
-        onChange={setCustomize}
+        onChange={(value) => {
+          setCustomize(value);
+          recheck({ customize: value });
+        }}
         max={MAX_REPORT_CUSTOMIZE}
         error={fields.customize}
       />
@@ -182,10 +198,12 @@ function TextField({
   onChange,
   max,
   error,
+  required,
 }: {
   id: string;
   label: string;
   optional?: boolean;
+  required?: boolean;
   placeholder: string;
   value: string;
   onChange: (value: string) => void;
@@ -208,6 +226,7 @@ function TextField({
         rows={3}
         className="max-h-48"
         aria-invalid={Boolean(error)}
+        aria-required={required}
         aria-describedby={`${id}-count${error ? ` ${id}-error` : ""}`}
       />
       <div className="flex items-start gap-2">

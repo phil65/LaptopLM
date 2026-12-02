@@ -508,6 +508,14 @@ describe("retrying", () => {
     expect(await outputRow(output.id)).toMatchObject({ status: "failed" });
   });
 
+  test("one that isn't failed: refused as such, also at the cap (review 3.5)", async () => {
+    const { user, notebook } = await setup();
+    const output = await createStudioOutput(user.id, notebook.id, QUIZ);
+    await expect(retryStudioOutput(user.id, output.id, { maxActive: 1 })).rejects.toThrow(
+      "Only a failed output can be tried again.",
+    );
+  });
+
   test("another user's output: not found, and it stays failed", async () => {
     const { output } = await failedOutput();
     const other = await createTestUser();
