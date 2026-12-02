@@ -37,7 +37,7 @@ describe("note autosave", () => {
     expect(statuses).toEqual([]);
   });
 
-  test("sends the whole note, its title normalized; an empty title is left out", async () => {
+  test("sends what changed, the title normalized; an empty title is left out", async () => {
     const { calls, saver, statuses } = setup();
     saver.save({ title: " New\ttitle ", markdown: "Second" });
     expect(statuses).toEqual([{ status: "saving" }]);
@@ -54,6 +54,27 @@ describe("note autosave", () => {
     expect(calls[1]!.changes).toEqual({ markdown: "Third" });
     // An emptied title alone is no change to save.
     expect(saver.isDirty({ title: "", markdown: "Second" })).toBe(false);
+    calls[1]!.answer({ ok: true });
+    await tick();
+
+    // A title alone goes alone.
+    saver.save({ title: "Renamed", markdown: "Third" });
+    expect(calls[2]!.changes).toEqual({ title: "Renamed" });
+  });
+
+  test("a text edit doesn't send the title: a rename made elsewhere stays", async () => {
+    const { calls, saver } = setup();
+    saver.save({ title: "Ideas", markdown: "Body only" });
+    expect(calls[0]!.changes).toEqual({ markdown: "Body only" });
+  });
+
+  test("a title that failed to save goes again with the next save", async () => {
+    const { calls, saver } = setup();
+    saver.save({ title: "Better", markdown: "First" });
+    calls[0]!.answer({ ok: false, error: "Offline" });
+    await tick();
+    saver.save({ title: "Better", markdown: "Second" });
+    expect(calls[1]!.changes).toEqual({ title: "Better", markdown: "Second" });
   });
 
   test("one save at a time: edits made meanwhile go after it, only the latest", async () => {
@@ -113,16 +134,43 @@ describe("note autosave", () => {
     expect(saver.isDirty({ title: "Ideas", markdown: "AB" })).toBe(true);
   });
 
-  test("a note deleted meanwhile says so", async () => {
+  test("a note deleted meanwhile says so once, and nothing more is sent to it", async () => {
     const { calls, saver, statuses } = setup();
     saver.save({ title: "Ideas", markdown: "B" });
     calls[0]!.answer({ ok: false, error: "This note no longer exists.", notFound: true });
     await tick();
-    expect(statuses.at(-1)).toEqual({
-      status: "failed",
-      error: "This note no longer exists.",
-      notFound: true,
-    });
+    expect(statuses).toEqual([
+      { status: "saving" },
+      { status: "failed", error: "This note no longer exists.", notFound: true },
+    ]);
+    // The editor closing flushes: nothing to send to a note that's gone.
+    expect(await saver.flush({ title: "Ideas", markdown: "BC" })).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(statuses).toHaveLength(2);
+  });
+
+  test("a save asked for from a status callback isn't dropped", async () => {
+    const { calls, send } = server();
+    let again = true;
+    const saver: NoteAutosave = new NoteAutosave(
+      { title: "Ideas", markdown: "First" },
+      send,
+      (status) => {
+        if (status.status === "saved" && again) {
+          again = false;
+          saver.save({ title: "Ideas", markdown: "From the callback" });
+        }
+      },
+    );
+    saver.save({ title: "Ideas", markdown: "A" });
+    calls[0]!.answer({ ok: true });
+    await tick();
+    expect(calls.map((call) => call.changes.markdown)).toEqual([
+      "A",
+      "From the callback",
+    ]);
+    calls[1]!.answer({ ok: true });
+    await tick();
   });
 
   test("a rejected send counts as a failed save", async () => {
@@ -174,9 +222,33 @@ describe("note autosave", () => {
     expect(calls).toHaveLength(1);
     expect(statuses).toEqual([{ status: "saving" }]);
 
-    // Not deleted after all: saving goes on.
-    saver.resume();
-    saver.save({ title: "Ideas", markdown: "ABCDE" });
+    // Not deleted after all: saving goes on, from the editor's text.
+    saver.resume({ title: "Ideas", markdown: "ABCDE" });
     expect(calls.map((call) => call.changes.markdown)).toEqual(["A", "ABCDE"]);
+  });
+
+  test("resumed with nothing left to save, the status catches up", async () => {
+    const { calls, saver, statuses } = setup();
+    saver.save({ title: "Ideas", markdown: "A" });
+    saver.stop();
+    // Done while stopped: not reported then.
+    calls[0]!.answer({ ok: true });
+    await tick();
+    expect(statuses).toEqual([{ status: "saving" }]);
+    saver.resume({ title: "Ideas", markdown: "A" });
+    await tick();
+    expect(statuses.at(-1)).toEqual({ status: "saved" });
+    expect(calls).toHaveLength(1);
+  });
+
+  test("resumed after a save failed while stopped, the edit goes again", async () => {
+    const { calls, saver, statuses } = setup();
+    saver.save({ title: "Ideas", markdown: "A" });
+    saver.stop();
+    calls[0]!.answer({ ok: false, error: "Offline" });
+    await tick();
+    saver.resume({ title: "Ideas", markdown: "A" });
+    expect(calls.map((call) => call.changes.markdown)).toEqual(["A", "A"]);
+    expect(statuses.at(-1)).toEqual({ status: "saving" });
   });
 });

@@ -176,7 +176,8 @@ function DeleteDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          {/* Not while deleting: the editor has stopped saving until the outcome. */}
+          <AlertDialogCancel disabled={isPending}>Cancel</AlertDialogCancel>
           <Button variant="destructive" disabled={isPending} onClick={confirm}>
             {isPending ? "Deleting…" : "Delete"}
           </Button>

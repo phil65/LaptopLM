@@ -4,16 +4,17 @@ import { SAVE_FAILED } from "@/lib/call-action";
 // (note-autosave.test.ts). The editor calls save() after a pause in typing and on blur,
 // flush() when it closes.
 //
-// One save at a time, each with the whole note: an edit made while a save is on its way
-// waits, and only the latest edit goes after it. So no older save can land after a newer
-// one and put back text the user has already changed, whatever order the network keeps.
+// One save at a time: an edit made while a save is on its way waits, and only the latest
+// edit goes after it. So no older save can land after a newer one and put back text the
+// user has already changed, whatever order the network keeps. Each save sends what differs
+// from what the server has, so a text edit never puts back a title renamed elsewhere.
 // A failed save never rolls the editor back (that would lose the edit): the text stays,
 // marked unsaved, and the next save sends it.
 
 export type NoteDraft = { title: string; markdown: string };
-// What updateNoteAction takes: the text always, the title unless it's empty (the server
-// refuses an empty one; the note keeps its title).
-export type NoteChanges = { title?: string; markdown: string };
+// What updateNoteAction takes: what changed; never an empty title (the server refuses
+// one; the note keeps its title).
+export type NoteChanges = { title?: string; markdown?: string };
 export type SaveResult = { ok: true } | { ok: false; error: string; notFound?: true };
 export type SaveStatus =
   | { status: "saving" }
@@ -31,9 +32,14 @@ export class NoteAutosave {
   #saved: NoteDraft;
   // The latest edit handed to save(), to be sent once the save on its way is done.
   #wanted: NoteDraft | null = null;
-  #running: Promise<void> | null = null;
+  // Whether a run is going, set and cleared synchronously: a save() from a status
+  // callback, made as a run ends, starts the next run instead of being left behind.
+  #active = false;
+  #done: Promise<void> = Promise.resolve();
   #stopped = false;
-  #status: SaveStatus["status"] | null = null;
+  // The last status reported; "stale" when it may no longer hold (after a stop), so the
+  // next one is reported even if it's the same.
+  #status: SaveStatus["status"] | "stale" | null = null;
 
   constructor(
     initial: NoteDraft,
@@ -46,10 +52,12 @@ export class NoteAutosave {
   #changes(draft: NoteDraft): NoteChanges | null {
     const title = normalTitle(draft.title);
     const titleChanged = title !== "" && title !== this.#saved.title;
-    if (!titleChanged && draft.markdown === this.#saved.markdown) return null;
-    return title === ""
-      ? { markdown: draft.markdown }
-      : { title, markdown: draft.markdown };
+    const textChanged = draft.markdown !== this.#saved.markdown;
+    if (!titleChanged && !textChanged) return null;
+    return {
+      ...(titleChanged && { title }),
+      ...(textChanged && { markdown: draft.markdown }),
+    };
   }
 
   /** The title the server has: what an emptied title field goes back to. */
@@ -74,9 +82,9 @@ export class NoteAutosave {
   save(draft: NoteDraft): void {
     if (this.#stopped) return;
     this.#wanted = draft;
-    this.#running ??= this.#run().finally(() => {
-      this.#running = null;
-    });
+    if (this.#active) return;
+    this.#active = true;
+    this.#done = this.#run();
   }
 
   async #run(): Promise<void> {
@@ -92,6 +100,7 @@ export class NoteAutosave {
         result = { ok: false, error: SAVE_FAILED };
       }
       if (!result.ok) {
+        this.#active = false;
         // Stops here: the edit stays unsaved until the next save() (the next pause,
         // blur or "Try again"), not retried in a loop against a server that refuses.
         this.#report({
@@ -99,13 +108,16 @@ export class NoteAutosave {
           error: result.error,
           notFound: result.notFound === true,
         });
+        // Gone: nothing more can be saved to it (the editor closing would try again).
+        if (result.notFound) this.#stopped = true;
         return;
       }
       this.#saved = {
         title: changes.title ?? this.#saved.title,
-        markdown: changes.markdown,
+        markdown: changes.markdown ?? this.#saved.markdown,
       };
     }
+    this.#active = false;
     // Nothing was ever sent (an edit typed and taken back): nothing to report.
     if (this.#status !== null) this.#report({ status: "saved" });
   }
@@ -118,7 +130,7 @@ export class NoteAutosave {
     this.save(draft);
     // A run that ends can be followed by one a status callback started.
     // oxlint-disable-next-line no-await-in-loop -- waits for each run in turn
-    while (this.#running) await this.#running;
+    while (this.#active) await this.#done;
     return this.#stopped || !this.isDirty(draft);
   }
 
@@ -127,8 +139,14 @@ export class NoteAutosave {
     this.#stopped = true;
   }
 
-  /** Saving again: the note couldn't be deleted after all. */
-  resume(): void {
+  /**
+   * Saving again, from the editor's text: the note couldn't be deleted after all. What
+   * ended while stopped wasn't reported, so the status catches up (saved, or saving again
+   * what didn't get through).
+   */
+  resume(draft: NoteDraft): void {
     this.#stopped = false;
+    if (this.#status !== null) this.#status = "stale";
+    this.save(draft);
   }
 }

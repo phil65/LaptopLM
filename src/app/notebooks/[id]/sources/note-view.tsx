@@ -149,7 +149,22 @@ export function NoteView({
             <Skeleton className="h-4 w-5/6" />
           </div>
         ) : (
-          <ReadOnlyNote note={data} listed={listed} />
+          <>
+            {/* The list moved on (a studio note written), the reload failed. */}
+            {error !== undefined && (
+              <p role="alert" className="mb-4 text-sm text-muted-foreground">
+                Couldn't load the latest version.{" "}
+                <button
+                  type="button"
+                  onClick={reload}
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Try again
+                </button>
+              </p>
+            )}
+            <ReadOnlyNote note={data} listed={listed} />
+          </>
         )}
       </div>
     </div>
@@ -277,8 +292,9 @@ function ReadOnlyNote({
   note: NoteDetail;
   listed: NoteItem | undefined;
 }) {
-  // The list's state is newer than the loaded note's while a studio note is written.
-  const status = listed?.status ?? note.status;
+  // The loaded note's own, with its text: the list's may be newer (a studio note just
+  // written), and the view reloads for it; until then it shows what it has.
+  const status = note.status;
   return (
     <article
       aria-label={note.title}
@@ -395,7 +411,9 @@ function NoteEditor({
         },
         (next) => {
           if (next.status === "failed" && next.notFound) {
+            // The saver stops on its own: no second save (and toast) as the editor closes.
             toast.error(next.error);
+            void refreshList();
             if (mounted.current) leave.current();
             return;
           }
@@ -462,8 +480,17 @@ function NoteEditor({
 
   async function back() {
     clearTimeout(timer.current);
-    // Stays open when the save fails: the indicator says so, the text is still here.
-    if (await saver.flush(draft.current)) onBack();
+    // Until what the user typed while it saved is saved too. Stays open when a save
+    // fails (the indicator says so, the text is still here); closed meanwhile (another
+    // source opened from the chat), it leaves the panel as it is.
+    for (;;) {
+      const saving = draft.current;
+      // oxlint-disable-next-line no-await-in-loop -- each round saves the edits of the last
+      const saved = await saver.flush(saving);
+      if (!saved || !mounted.current) return;
+      if (draft.current === saving) break;
+    }
+    onBack();
   }
 
   function onTitleBlur() {
@@ -559,7 +586,7 @@ function NoteEditor({
           clearTimeout(timer.current);
           saver.stop();
         }}
-        onDeleteFailed={() => saver.resume()}
+        onDeleteFailed={() => saver.resume(draft.current)}
         onDeleted={onBack}
       />
     </div>

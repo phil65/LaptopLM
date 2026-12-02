@@ -28,36 +28,31 @@ function filesOverPanel(event: DragEvent): boolean {
   );
 }
 
-type OpenNote = { id: string; created: boolean };
+// What the panel shows in place of the list. One value, so a note made after the user
+// opened something else meanwhile can tell and leave that open.
+type Open =
+  | { kind: "source"; id: string; target: PassageTarget | null }
+  | { kind: "note"; id: string; created: boolean }
+  | null;
 
 // The left column: the list, or one source or note in its place; the whole panel takes
 // dropped files (NotebookLM's too), which upload as the dialog's Upload tab shows.
 export function SourcesPanel() {
   const { notebookId, data, loadError, mutate, openAdd, upload } = useWorkspace();
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [openNote, setOpenNote] = useState<OpenNote | null>(null);
-  // A cited passage to show in the open source (a chip in the chat: open-source.ts).
-  const [target, setTarget] = useState<PassageTarget | null>(null);
+  const [open, setOpen] = useState<Open>(null);
+  // A cited passage to show in its source (a chip in the chat: open-source.ts); an open
+  // note's editor saves as it closes.
   useOpenSource(
     useCallback((next: PassageTarget) => {
-      // An open note's editor saves as it closes.
-      setOpenNote(null);
-      setOpenId(next.sourceId);
-      setTarget(next);
+      setOpen({ kind: "source", id: next.sourceId, target: next });
     }, []),
   );
-  const openSource = (id: string | null) => {
-    setOpenNote(null);
-    setOpenId(id);
-    setTarget(null);
-  };
-  const showNote = (note: OpenNote | null) => {
-    setOpenId(null);
-    setTarget(null);
-    setOpenNote(note);
-  };
+  const openSource = (id: string) => setOpen({ kind: "source", id, target: null });
+  const openNote = (id: string) => setOpen({ kind: "note", id, created: false });
+  const back = () => setOpen(null);
   const [creating, startCreate] = useTransition();
   function newNote() {
+    const before = open;
     startCreate(async () => {
       const result = await callAction(
         () => createNoteAction({ notebookId, markdown: "" }),
@@ -67,7 +62,8 @@ export function SourcesPanel() {
         toast.error(result.error);
         return;
       }
-      showNote({ id: result.id, created: true });
+      const created: Open = { kind: "note", id: result.id, created: true };
+      setOpen((current) => (current === before ? created : current));
       await mutate();
     });
   }
@@ -150,20 +146,10 @@ export function SourcesPanel() {
             <Link href="/">Back to notebooks</Link>
           </Button>
         </div>
-      ) : openNote !== null ? (
-        <NoteView
-          key={openNote.id}
-          id={openNote.id}
-          created={openNote.created}
-          onBack={() => showNote(null)}
-        />
-      ) : openId !== null ? (
-        <SourceView
-          key={openId}
-          id={openId}
-          target={target?.sourceId === openId ? target : null}
-          onBack={() => openSource(null)}
-        />
+      ) : open?.kind === "note" ? (
+        <NoteView key={open.id} id={open.id} created={open.created} onBack={back} />
+      ) : open?.kind === "source" ? (
+        <SourceView key={open.id} id={open.id} target={open.target} onBack={back} />
       ) : (
         <>
           <div className="grid grid-cols-2 gap-2 px-4 pt-3 pb-1">
@@ -181,10 +167,7 @@ export function SourcesPanel() {
               New note
             </Button>
           </div>
-          <SourceList
-            onOpen={openSource}
-            onOpenNote={(id) => showNote({ id, created: false })}
-          />
+          <SourceList onOpen={openSource} onOpenNote={openNote} />
         </>
       )}
       <AddSourcesDialog />
