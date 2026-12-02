@@ -17,8 +17,26 @@ import type { ChatCitation } from "@/lib/db/schema";
 
 // Removing a definition or a marker can join text into a new definition (`[x[99]]: url`
 // is none until the invented [99] goes); a few passes see that. Text still holding one
-// after them is hostile: every `]:` is escaped then, which no definition survives.
+// after them is hostile: every `]:` is escaped then (code included), which no definition
+// survives, and no marker removed later can make a new one (a marker followed by `:` held
+// a `]:` and was escaped too).
 const MAX_PASSES = 3;
+
+// The chat's resolveCitations replaces the innermost markers of a nesting
+// (`[1[99[99]]]`) one layer per call: called until nothing changes. That ends: a call
+// that changes the text removes brackets, or only respaces lists (`[1,2]` to `[1, 2]`),
+// which the next call leaves as they are.
+function resolveMarkers(
+  text: string,
+  passages: ReadonlyMap<number, ChatCitation>,
+): ResolvedCitations {
+  let resolved = resolveCitations(text, passages);
+  for (;;) {
+    const again = resolveCitations(resolved.text, passages);
+    if (again.text === resolved.text) return again;
+    resolved = again;
+  }
+}
 
 /**
  * Markdown without reference definitions (`[1]: https://…`), so that no `[n]` marker or
@@ -72,13 +90,9 @@ export function resolveStudioCitations(
   const byNumber = new Map(passages.map((passage) => [passage.n, passage]));
   let current = text;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const stripped = withoutDefinitions(current);
-    const resolved = resolveCitations(stripped, byNumber);
-    if (resolved.text === stripped && withoutDefinitions(stripped) === stripped) {
-      return resolved;
-    }
+    const resolved = resolveMarkers(withoutDefinitions(current), byNumber);
+    if (withoutDefinitions(resolved.text) === resolved.text) return resolved;
     current = resolved.text;
   }
-  // Still changing: hostile nesting. No `]:` is left to start a definition.
-  return resolveCitations(withoutDefinitions(current).replaceAll("]:", "]\\:"), byNumber);
+  return resolveMarkers(withoutDefinitions(current).replaceAll("]:", "]\\:"), byNumber);
 }

@@ -1,9 +1,10 @@
 import "server-only";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { passageBlock } from "@/lib/chat/search-tool";
 import { getDb, schema, type Db } from "@/lib/db";
+import type { Tx } from "@/lib/jobs/queue";
 import type { ChatCitation } from "@/lib/db/schema";
 import { newBoundary } from "@/lib/ingest/summarize";
 
@@ -99,14 +100,93 @@ export async function buildStudioContext(
   if (!UUID.test(notebookId)) return empty;
 
   const db = deps.db ?? getDb();
-  const { chunk, source } = schema;
-  const usable = and(
-    eq(source.notebookId, notebookId),
-    eq(source.status, "ready"),
-    eq(source.selected, true),
+  // One snapshot for both reads: a source ticked, unticked or finished between them
+  // would otherwise be counted by one and not the other (and a newly ticked large one
+  // read without the budget check).
+  return db.transaction(
+    (tx) => assemble(tx, { notebookId, budgetTokens, boundary }, empty),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
   );
-  // In the order of the sources list (oldest first).
-  const sources = await db
+}
+
+type SourceRow = {
+  id: string;
+  title: string;
+  site: string | null;
+  publishedDate: string | null;
+  note: string | null;
+  summary: string | null;
+  topics: string[];
+  beginning: string | null;
+  chunkCount: number | string | bigint;
+  chunkChars: number | string | bigint;
+};
+
+// A source as one block: its summary and topics, or without a summary its beginning.
+function summaryBlock(
+  n: number,
+  row: SourceRow,
+  boundary: string,
+): { block: string; passage: ChatCitation } {
+  const summary = row.summary?.trim() || null;
+  const passage = summary ?? row.beginning ?? "";
+  const topics = Array.isArray(row.topics) ? row.topics.join("; ") : "";
+  const lines = summary
+    ? [`Summary: ${summary}`, topics && `Topics: ${topics}`]
+    : [`Beginning: ${passage}`];
+  const text = lines.filter(Boolean).join("\n");
+  return {
+    block: block(
+      n,
+      { ...row, text, page: null, pageLabel: null, sourceId: row.id },
+      boundary,
+    ),
+    passage: {
+      n,
+      sourceId: row.id,
+      sourceTitle: row.title || UNTITLED,
+      page: null,
+      pageLabel: null,
+      passage,
+    },
+  };
+}
+
+// Blocks joined as they come, while they fit the budget.
+class Assembly {
+  readonly blocks: string[] = [];
+  readonly passages: ChatCitation[] = [];
+  private length = 0;
+
+  constructor(private readonly budgetTokens: number) {}
+
+  /** False, and nothing added, when the block would go over the budget. */
+  add(next: string, passage: ChatCitation): boolean {
+    const added = (this.blocks.length > 0 ? BLOCK_SEPARATOR.length : 0) + next.length;
+    if (Math.ceil((this.length + added) / CHARS_PER_TOKEN) > this.budgetTokens) {
+      return false;
+    }
+    this.blocks.push(next);
+    this.passages.push(passage);
+    this.length += added;
+    return true;
+  }
+
+  get text(): string {
+    return this.blocks.join(BLOCK_SEPARATOR);
+  }
+}
+
+async function assemble(
+  tx: Tx,
+  options: { notebookId: string; budgetTokens: number; boundary: string },
+  empty: StudioContext,
+): Promise<StudioContext> {
+  const { notebookId, budgetTokens, boundary } = options;
+  const { chunk, source } = schema;
+  // In the order of the sources list (oldest first). The chunks' sizes come along, so
+  // that a notebook far over the budget never has its chunks read.
+  const sources: SourceRow[] = await tx
     .select({
       id: source.id,
       title: source.title,
@@ -115,102 +195,135 @@ export async function buildStudioContext(
       note: source.note,
       summary: source.summary,
       topics: source.topics,
-      beginning: sql<string | null>`left(${source.markdown}, ${MAX_BEGINNING})`,
+      // Only needed without a summary.
+      beginning: sql<string | null>`case when ${source.summary} is null
+        then left(${source.markdown}, ${MAX_BEGINNING}) end`,
       // bigint: Bun.sql may give a string or a BigInt, Number() takes both.
+      chunkCount: sql<number | string | bigint>`(
+        select count(*) from ${chunk} where ${chunk.sourceId} = ${source.id}
+      )`,
       chunkChars: sql<number | string | bigint>`(
         select coalesce(sum(char_length(${chunk.text})), 0)::bigint
         from ${chunk} where ${chunk.sourceId} = ${source.id}
       )`,
     })
     .from(source)
-    .where(usable)
+    .where(
+      and(
+        eq(source.notebookId, notebookId),
+        eq(source.status, "ready"),
+        eq(source.selected, true),
+      ),
+    )
     .orderBy(asc(source.createdAt), asc(source.id));
   if (sources.length === 0) return empty;
-
-  const budgetChars = budgetTokens * CHARS_PER_TOKEN;
   const result = { boundary, sourceCount: sources.length };
 
-  // The chunks' texts alone over the budget: no need to read them.
-  const chunkChars = sources.reduce((total, row) => total + Number(row.chunkChars), 0);
-  if (chunkChars <= budgetChars) {
-    const rows = await db
-      .select({
-        sourceId: chunk.sourceId,
-        title: source.title,
-        site: source.site,
-        publishedDate: source.publishedDate,
-        note: source.note,
-        text: chunk.text,
-        page: chunk.page,
-        pageLabel: chunk.pageLabel,
-      })
-      .from(chunk)
-      .innerJoin(source, eq(source.id, chunk.sourceId))
-      .where(and(eq(chunk.notebookId, notebookId), usable))
-      .orderBy(asc(source.createdAt), asc(source.id), asc(chunk.position));
-    const blocks = rows.map((row, index) => block(index + 1, row, boundary));
-    const text = blocks.join(BLOCK_SEPARATOR);
-    if (estimateTokens(text) <= budgetTokens) {
-      return {
-        ...result,
-        mode: "chunks",
-        text,
-        passages: rows.map((row, index) => ({
-          n: index + 1,
-          sourceId: row.sourceId,
-          sourceTitle: row.title || UNTITLED,
-          page: row.page,
-          pageLabel: row.pageLabel,
-          passage: row.text,
-        })),
-        omitted: 0,
-      };
-    }
-  }
+  const chunks = await readChunks(tx, notebookId, sources, budgetTokens, boundary);
+  if (chunks !== null) return { ...result, mode: "chunks", ...chunks, omitted: 0 };
 
   // One block per source, whole sources only, as many as fit.
-  const blocks: string[] = [];
-  const passages: ChatCitation[] = [];
-  let length = 0;
+  const assembly = new Assembly(budgetTokens);
   for (const row of sources) {
-    const n = passages.length + 1;
-    const summary = row.summary?.trim() || null;
-    const passage = summary ?? row.beginning ?? "";
-    const topics = Array.isArray(row.topics) ? row.topics.join("; ") : "";
-    const lines = summary
-      ? [`Summary: ${summary}`, topics && `Topics: ${topics}`]
-      : [`Beginning: ${passage}`];
-    const text = lines.filter(Boolean).join("\n");
-    const next = block(
-      n,
-      { ...row, sourceId: row.id, text, page: null, pageLabel: null },
+    const { block: next, passage } = summaryBlock(
+      assembly.passages.length + 1,
+      row,
       boundary,
     );
-    const added = (blocks.length > 0 ? BLOCK_SEPARATOR.length : 0) + next.length;
-    if (Math.ceil((length + added) / CHARS_PER_TOKEN) > budgetTokens) break;
-    blocks.push(next);
-    length += added;
-    passages.push({
-      n,
-      sourceId: row.id,
-      sourceTitle: row.title || UNTITLED,
-      page: null,
-      pageLabel: null,
-      passage,
-    });
+    if (!assembly.add(next, passage)) break;
   }
-  const omitted = sources.length - passages.length;
+  const omitted = sources.length - assembly.passages.length;
+  let text = assembly.text;
   // Outside the budget: one short line, so the model knows the sources aren't complete.
   if (omitted > 0) {
-    const more = passages.length > 0 ? "more " : "";
+    const more = assembly.passages.length > 0 ? "more " : "";
     const are = omitted === 1 ? "source is" : "sources are";
-    blocks.push(`(${omitted} ${more}${are} left out.)`);
+    const line = `(${omitted} ${more}${are} left out.)`;
+    text = text === "" ? line : `${text}${BLOCK_SEPARATOR}${line}`;
   }
-  return {
-    ...result,
-    mode: "summaries",
-    text: blocks.join(BLOCK_SEPARATOR),
-    passages,
-    omitted,
-  };
+  return { ...result, mode: "summaries", text, passages: assembly.passages, omitted };
+}
+
+/**
+ * Every chunk as a numbered block, in source order then position; a source without
+ * chunks (none from ingestion has none, but a note might) as its summary block. Null when
+ * that doesn't fit the budget: checked from the sizes first (the headers counted), then
+ * block by block.
+ */
+async function readChunks(
+  tx: Tx,
+  notebookId: string,
+  sources: SourceRow[],
+  budgetTokens: number,
+  boundary: string,
+): Promise<{ text: string; passages: ChatCitation[] } | null> {
+  const totalChunks = sources.reduce((total, row) => total + Number(row.chunkCount), 0);
+  // The widest number any block gets: its digits are part of every header's length.
+  const widest = totalChunks + sources.length;
+  let estimate = 0;
+  for (const row of sources) {
+    const count = Number(row.chunkCount);
+    if (count === 0) {
+      estimate += summaryBlock(widest, row, boundary).block.length;
+    } else {
+      const header = block(
+        widest,
+        { ...row, sourceId: row.id, text: "", page: null, pageLabel: null },
+        boundary,
+      ).length;
+      estimate += Number(row.chunkChars) + count * (header + BLOCK_SEPARATOR.length);
+    }
+  }
+  // The estimate gives every block the widest number, so it can be a little high: near the
+  // budget, the exact count below decides.
+  if (Math.ceil(estimate / CHARS_PER_TOKEN) > budgetTokens * 1.01) return null;
+
+  const { chunk } = schema;
+  const rows = await tx
+    .select({
+      sourceId: chunk.sourceId,
+      text: chunk.text,
+      page: chunk.page,
+      pageLabel: chunk.pageLabel,
+    })
+    .from(chunk)
+    .where(
+      and(
+        eq(chunk.notebookId, notebookId),
+        inArray(
+          chunk.sourceId,
+          sources.map((row) => row.id),
+        ),
+      ),
+    )
+    .orderBy(asc(chunk.sourceId), asc(chunk.position));
+  const bySource = Map.groupBy(rows, (row) => row.sourceId);
+
+  const assembly = new Assembly(budgetTokens);
+  for (const row of sources) {
+    const own = bySource.get(row.id) ?? [];
+    if (own.length === 0) {
+      const { block: next, passage } = summaryBlock(
+        assembly.passages.length + 1,
+        row,
+        boundary,
+      );
+      if (!assembly.add(next, passage)) return null;
+      continue;
+    }
+    for (const piece of own) {
+      const n = assembly.passages.length + 1;
+      const next = block(n, { ...row, ...piece }, boundary);
+      const passage: ChatCitation = {
+        n,
+        sourceId: row.id,
+        sourceTitle: row.title || UNTITLED,
+        page: piece.page,
+        pageLabel: piece.pageLabel,
+        passage: piece.text,
+      };
+      if (!assembly.add(next, passage)) return null;
+    }
+  }
+  return { text: assembly.text, passages: assembly.passages };
 }

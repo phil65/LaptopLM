@@ -223,6 +223,47 @@ describe("buildStudioContext, chunks", () => {
     // The passage a citation shows is the chunk as stored.
     expect(passages[0]?.passage).toContain(`</passage-${BOUNDARY}>`);
   });
+
+  test("a ready source without chunks is there with its summary block", async () => {
+    const id = await notebook();
+    const chunked = await addSource(
+      id,
+      { title: "Chunked" },
+      [{ text: "First chunk." }, { text: "Second chunk." }],
+      at(0),
+    );
+    const bare = await addSource(
+      id,
+      { title: "Bare", summary: "A source without chunks.", topics: ["Bare"] },
+      [],
+      at(1),
+    );
+    const context = await buildStudioContext({ notebookId: id, boundary: BOUNDARY });
+    expect(context.mode).toBe("chunks");
+    expect(context.sourceCount).toBe(2);
+    expect(
+      context.passages.map(({ n, sourceId, passage }) => ({ n, sourceId, passage })),
+    ).toEqual([
+      { n: 1, sourceId: chunked, passage: "First chunk." },
+      { n: 2, sourceId: chunked, passage: "Second chunk." },
+      { n: 3, sourceId: bare, passage: "A source without chunks." },
+    ]);
+    expect(context.text).toEndWith(
+      [
+        `<passage-${BOUNDARY}>[3] Bare`,
+        "Summary: A source without chunks.",
+        "Topics: Bare",
+        `</passage-${BOUNDARY}>`,
+      ].join("\n"),
+    );
+
+    const onlyBare = await notebook();
+    await addSource(onlyBare, { title: "Bare", summary: "Only a summary." }, [], at(0));
+    const alone = await buildStudioContext({ notebookId: onlyBare });
+    expect(alone.mode).toBe("chunks");
+    expect(alone.passages.map((passage) => passage.passage)).toEqual(["Only a summary."]);
+    expect(alone.text).not.toBe("");
+  });
 });
 
 describe("buildStudioContext, summaries", () => {

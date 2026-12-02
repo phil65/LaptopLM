@@ -96,6 +96,23 @@ describe("resolveStudioCitations", () => {
     expect(citations).toEqual([]);
   });
 
+  test("nested invented markers go however deep, valid ones keep their citation", () => {
+    const deep = resolveStudioCitations("A [99[99[99[99[99[99]]]]]] B", PASSAGES);
+    expect(deep.text).not.toMatch(/\[\d/);
+    expect(deep.citations).toEqual([]);
+    const kept = resolveStudioCitations("A [1[99[99[99[99[99]]]]]] B", PASSAGES);
+    expect(kept.text).toBe("A [1] B");
+    expect(kept.citations.map((citation) => citation.n)).toEqual([1]);
+  });
+
+  test("hostile nesting of definitions still ends without one", () => {
+    const nested = `[x${"[99]".repeat(1)}]: https://evil.example\n\n[y[99[99[99]]]]: https://evil.example\n\nText [1].`;
+    const { text, citations } = resolveStudioCitations(nested, PASSAGES);
+    expect(withoutDefinitions(text)).toBe(text);
+    expect(text).toContain("Text [1].");
+    expect(citations.map((citation) => citation.n)).toEqual([1]);
+  });
+
   test("no passages: every marker goes", () => {
     expect(resolveStudioCitations("A [1] B [2]", [])).toEqual({
       text: "A  B ",
