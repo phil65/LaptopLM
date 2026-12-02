@@ -107,6 +107,11 @@ notebooks); guest sign-ins are limited to 5 per IP and hour.
   outline isn't editable before rendering (spec says it can be; not built).
   The worker runs one job at a time in its main lane (a second studio output
   waits), plus quick jobs (text, pages, notes, summaries) in a second lane.
+- Browser Sentry (since `b60a215`): the browser reports through our own tunnel
+  `/api/e` (same-origin, 1 MiB, 10 s, our DSN only; no visitor IP forwarded). The
+  DSN key is public by design (it can only send events); Rustrak project 3 has a
+  rate limit (owner, 2026-12-02). Contexter uses Sentry's own tunnel handler, which
+  forwards the visitor's IP and has no body cap: worth the same change there.
 - Bun 1.4.6: switch `bun lint` from the oxlint script to Bun's own linter.
 - The CI runner host needs ffmpeg/ffprobe (audio tests call the real ffmpeg):
   installed with apt on phil65.cloud on 2026-12-02; note it if the runner is
