@@ -8,11 +8,9 @@ on:
       - "docs/**"
       - "AGENTS.md"
       - "README.md"
-  # Pull requests from branches of this repository. Fork pull requests don't run on a
-  # private repository by default, and must not: the runner is the owner's server.
-  pull_request:
-    branches: [main]
-    paths-ignore: *docs
+  # No pull_request trigger: the repository is public and the runner is the owner's server.
+  # A fork's PR could still add its own workflow, so every outside contributor's run
+  # needs the owner's approval (repository setting), which is never given.
   workflow_dispatch:
 
 concurrency:

@@ -548,10 +548,12 @@ repository only (its own service, user and folder, next to Contexter's).
 Jobs: types, lint, format check, unit and integration tests (Postgres as a
 service container), build, E2E with mocked models.
 
-A self-hosted runner must never serve a public repository (a pull request
-from a fork could run code on the server). So the reviewers are invited as
-collaborators, and the repository stays private. If it goes public, the
-workflows move to GitHub's runners first.
+The repository is public as a demonstration (owner, 2026-12-09), with the
+runner kept. A pull request from a fork could run code on the server (a PR
+can bring its own workflow), so: CI has no `pull_request` trigger (push to
+`main` and `workflow_dispatch` only), and Actions require approval for every
+outside contributor's run, which the owner never gives. Contributions from
+outside would first need CI on GitHub's runners.
 
 ## Testing
 
